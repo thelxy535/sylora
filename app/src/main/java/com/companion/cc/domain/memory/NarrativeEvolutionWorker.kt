@@ -17,7 +17,7 @@ import java.util.Locale
  *
  * 每日检查每个角色 scope：若当前叙事之后有新对话，则让模型基于
  * "当前叙事 + 近期对话窗口" 判断关系理解是否需要更新；有实质变化时
- * 直接演化写入（版本化 + 证据可追溯）。模型输出不合法时跳过该 scope，不写脏数据。
+ * 只提交待审核候选，用户接受后才关闭旧叙事。模型输出不合法时跳过该 scope，不写脏数据。
  */
 @HiltWorker
 class NarrativeEvolutionWorker @AssistedInject constructor(
@@ -44,8 +44,9 @@ class NarrativeEvolutionWorker @AssistedInject constructor(
             }.getOrNull()
             val latest = sourceDao.findRecentBefore(scopeKey, Long.MAX_VALUE, 1).firstOrNull()
                 ?: return@forEach
-            // 无新对话：叙事保持不变
+            // 无新对话，或已有候选在等用户：不重复打扰。
             if (current != null && latest.occurredAt <= current.updatedAt) return@forEach
+            if (repository.hasPendingNarrativeCandidate(scopeKey)) return@forEach
 
             val window = sourceDao.findRecentBefore(scopeKey, now, WINDOW_SIZE)
             if (window.isEmpty()) return@forEach

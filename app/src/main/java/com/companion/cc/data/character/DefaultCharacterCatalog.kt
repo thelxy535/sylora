@@ -60,8 +60,8 @@ class DefaultCharacterCatalog @Inject constructor(
     }
 
     override suspend fun getCharacter(characterId: String): ChatCharacter? {
-        // Check built-in characters first
-        configLoader.getCompanionConfig(characterId)?.let { config ->
+        // Check built-in characters first; disabled built-ins are absent from the catalog.
+        configLoader.getCompanionConfig(characterId)?.takeIf { it.enabled }?.let { config ->
             return ChatCharacter.BuiltIn(
                 id = config.id,
                 name = config.name,

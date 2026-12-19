@@ -43,15 +43,17 @@ interface MessageDao {
         limit: Int
     ): List<MessageEntity>
 
-    /** All proactive messages remain recallable even after the chat UI window rolls on. */
+    /** Bounded recent proactive messages; older ones stay reachable through search. */
     @Query("""
         SELECT * FROM messages
         WHERE user_id = :userId AND companion_id = :companionId AND origin = 'proactive'
-        ORDER BY timestamp ASC, id ASC
+        ORDER BY timestamp DESC, id DESC
+        LIMIT :limit
     """)
     suspend fun getProactiveMessagesOnce(
         userId: String,
-        companionId: String
+        companionId: String,
+        limit: Int
     ): List<MessageEntity>
 
     @Query("""
@@ -64,18 +66,35 @@ interface MessageDao {
         companionId: String
     ): List<MessageEntity>
 
-    /** Search for context recall without the presentation-layer 50-row cap. */
+    @Query("""
+        SELECT * FROM messages
+        WHERE user_id = :userId AND companion_id = :companionId
+        AND timestamp BETWEEN :fromInclusive AND :toInclusive
+        ORDER BY timestamp ASC, id ASC
+        LIMIT :limit
+    """)
+    suspend fun getMessagesBetween(
+        userId: String,
+        companionId: String,
+        fromInclusive: Long,
+        toInclusive: Long,
+        limit: Int
+    ): List<MessageEntity>
+
+    /** Bounded substring recall for request context; never streams the whole table. */
     @Query("""
         SELECT * FROM messages
         WHERE user_id = :userId
         AND (:companionId IS NULL OR companion_id = :companionId)
         AND content LIKE '%' || :query || '%'
         ORDER BY timestamp DESC, id DESC
+        LIMIT :limit
     """)
     suspend fun searchMessagesOnce(
         userId: String,
         companionId: String?,
-        query: String
+        query: String,
+        limit: Int
     ): List<MessageEntity>
 
     @Query("""
@@ -91,6 +110,10 @@ interface MessageDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<MessageEntity>)
+
+    /** Restore path: never overwrite an existing row's favorites/importance/metadata. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMessagesIgnoringExisting(messages: List<MessageEntity>): List<Long>
 
     @Query("""
         SELECT companion_id FROM messages

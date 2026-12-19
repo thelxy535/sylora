@@ -208,6 +208,13 @@ class AIProviderManager @Inject constructor(
             ?: savedBaseUrl.takeIf { it.isNotBlank() }
             ?: "https://api.siliconflow.cn/v1")
 
+        // Cleartext is disabled app-wide: refuse to send an API key over plain HTTP.
+        if (!effectiveBaseUrl.startsWith("https://", ignoreCase = true)) {
+            return Result.failure(
+                IllegalArgumentException("Base URL 必须使用 HTTPS，HTTP 端点无法安全传输 API Key")
+            )
+        }
+
         android.util.Log.d("AIProviderManager", "使用 Base URL: $effectiveBaseUrl")
 
         // 3. 根据 Base URL 识别供应商

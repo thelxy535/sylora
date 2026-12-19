@@ -1,7 +1,6 @@
 package com.companion.cc.ui.data
 
 import com.companion.cc.ui.designsystem.auroraScreenBackground
-import com.companion.cc.ui.theme.LocalVisualTheme
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -113,9 +112,9 @@ fun ImmersiveDataManagementScreen(
                 val size = context.contentResolver.openAssetFileDescriptor(it, "r")?.use { descriptor ->
                     descriptor.length
                 } ?: -1L
-                require(size < 10L * 1024L * 1024L) { "文件过大，最大支持 10 MB" }
+                if (size >= 0L) require(size < MAX_IMPORT_BYTES) { "文件过大，最大支持 10 MB" }
                 context.contentResolver.openInputStream(it)?.use { input ->
-                    input.reader(Charsets.UTF_8).use { reader -> reader.readText() }
+                    readUtf8Limited(input, MAX_IMPORT_BYTES)
                 } ?: error("无法打开源文件")
             }.onSuccess(viewModel::importData)
                 .onFailure { error ->
@@ -141,9 +140,9 @@ fun ImmersiveDataManagementScreen(
                 val size = context.contentResolver.openAssetFileDescriptor(it, "r")?.use { descriptor ->
                     descriptor.length
                 } ?: -1L
-                require(size < 10L * 1024L * 1024L) { "文件过大，最大支持 10 MB" }
+                if (size >= 0L) require(size < MAX_IMPORT_BYTES) { "文件过大，最大支持 10 MB" }
                 context.contentResolver.openInputStream(it)?.use { input ->
-                    input.reader(Charsets.UTF_8).use { reader -> reader.readText() }
+                    readUtf8Limited(input, MAX_IMPORT_BYTES)
                 } ?: error("无法打开源文件")
             }.onSuccess { jsonData ->
                 viewModel.importMemoryCapsule(jsonData, companionId)
@@ -226,7 +225,7 @@ fun ImmersiveDataManagementScreen(
 
             SceneSection(title = "数据传输", icon = Icons.Default.SwapHoriz) {
                 Text(
-                    text = "数据备份包含当前账户的对话与连接设置；记忆胶囊仅处理当前角色的结构化记忆。",
+                    text = "数据备份包含当前账户的角色、对话与连接设置；记忆胶囊仅处理当前角色的结构化记忆。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -354,6 +353,22 @@ fun ImmersiveDataManagementScreen(
             }
         }
     }
+}
+
+private const val MAX_IMPORT_BYTES = 10L * 1024L * 1024L
+
+private fun readUtf8Limited(input: java.io.InputStream, maxBytes: Long): String {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0L
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        require(total <= maxBytes) { "文件过大，最大支持 10 MB" }
+        output.write(buffer, 0, read)
+    }
+    return output.toString("UTF-8")
 }
 
 @Composable

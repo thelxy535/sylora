@@ -41,6 +41,32 @@ class CharacterMemoryCapsuleBuilderTest {
     }
 
     @Test
+    fun legacyPayloadWithoutUserAuthoredFieldsRestoresSafeDefaults() {
+        val payload = CharacterMemoryCapsuleBuilder().build(character())
+        val root = com.google.gson.JsonParser().parse(payload.serialized).asJsonObject
+        val configuration = root.getAsJsonObject("configuration")
+        listOf(
+            "scenario", "alternateGreetings", "creatorNotes", "creator",
+            "characterVersion", "tags", "systemPromptOverride",
+            "postHistoryInstructions", "characterBook", "rhythm"
+        ).forEach { configuration.remove(it) }
+
+        val restored = CharacterMemoryCapsuleBuilder().restore(
+            root.toString(),
+            userId = "user-1",
+            characterId = "new-character"
+        )
+
+        org.junit.Assert.assertEquals("", restored.scenario)
+        org.junit.Assert.assertTrue(restored.tags.isEmpty())
+        org.junit.Assert.assertEquals("1.0", restored.characterVersion)
+        org.junit.Assert.assertEquals(
+            com.companion.cc.domain.character.CompanionRhythm(),
+            restored.rhythm
+        )
+    }
+
+    @Test
     fun withMemoriesPayloadRoundTripsVersionedMemorySnapshot() {
         val character = character()
         val memory = MemoryCapsuleV2(

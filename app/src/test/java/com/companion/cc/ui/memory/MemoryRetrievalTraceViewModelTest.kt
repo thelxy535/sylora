@@ -48,8 +48,8 @@ class MemoryRetrievalTraceViewModelTest {
         assertEquals("tea", viewModel.state.query)
         assertEquals(
             listOf(
-                MemoryRetrievalTraceSelection("node-1", "lexical=2.0"),
-                MemoryRetrievalTraceSelection("node-2", "recency=1.0")
+                MemoryRetrievalTraceSelection(nodeId = "node-1", explanation = "lexical=2.0"),
+                MemoryRetrievalTraceSelection(nodeId = "node-2", explanation = "recency=1.0")
             ),
             viewModel.state.selections
         )

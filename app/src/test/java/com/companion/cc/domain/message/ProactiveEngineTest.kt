@@ -151,6 +151,18 @@ class ProactiveEngineTest {
     }
 
     @Test
+    fun `restrained character needs more than a day of silence to reach out`() {
+        val decision = ProactiveEngine.decide(
+            temperament = base.copy(interruptionCost = 0.9f),
+            state = defaultState,
+            sinceLastChatMs = 24 * 3_600_000L,
+            nowHour = 14.0
+        )
+
+        assertFalse(decision.shouldReachOut)
+    }
+
+    @Test
     fun `decision exposes bounded interruption cost`() {
         val decision = ProactiveEngine.decide(
             temperament = base.copy(interruptionCost = 0.9f),

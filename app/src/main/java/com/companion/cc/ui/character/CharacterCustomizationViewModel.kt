@@ -228,6 +228,9 @@ class CharacterCustomizationViewModel @Inject constructor(
                     characterBook = _characterBook.value,
                     rhythm = _rhythm.value,
                 )
+                // Keep subsequent saves on the same row instead of creating a second UUID.
+                _currentCharacter.value = saved
+                editingCharacterId = saved.id
                 CharacterSaveState.Success(saved.id)
             } catch (error: Exception) {
                 CharacterSaveState.Failure(error.message ?: "保存角色失败")

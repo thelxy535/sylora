@@ -1,19 +1,13 @@
 package com.companion.cc.di
 
 import android.content.Context
-import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.database.AppDatabase
-import com.companion.cc.data.remote.api.SiliconFlowApi
-import com.companion.cc.domain.manager.AIProviderManager
-import com.companion.cc.domain.manager.CompanionStateManager
-import com.companion.cc.domain.manager.SystemPromptManager
 import com.companion.cc.domain.usecase.*
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Builder
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Transfer
 import com.companion.cc.data.local.repository.MemoryCapsuleV2TransferService
 import com.companion.cc.data.local.repository.MemoryRepository
-import com.companion.cc.data.local.repository.MemorySourceWriter
 import com.companion.cc.data.local.repository.ReflectionJobScheduler
 import com.companion.cc.domain.memory.MemoryGraphRepository
 import com.companion.cc.domain.memory.RoomMemoryGraphRepository
@@ -38,7 +32,6 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import okhttp3.OkHttpClient
 import javax.inject.Singleton
 
 @Module
@@ -163,11 +156,6 @@ object AppModule {
     @Singleton
     fun provideMemoryReviewDao(database: AppDatabase): com.companion.cc.data.local.dao.MemoryReviewDao =
         database.memoryReviewDao()
-
-    @Provides
-    @Singleton
-    fun provideMemorySourceWriter(database: AppDatabase): MemorySourceWriter =
-        MemorySourceWriter(database.memorySourceDao())
 
     @Provides
     @Singleton
@@ -314,7 +302,9 @@ object AppModule {
         builder: com.companion.cc.domain.character.CharacterMemoryCapsuleBuilder,
         tokenSource: CharacterMemoryCapsuleTokenSource,
         cipher: CharacterMemoryCapsuleCipher,
-        memorySnapshotProvider: com.companion.cc.domain.character.CharacterMemoryCapsuleMemoryProvider
+        memorySnapshotProvider: com.companion.cc.domain.character.CharacterMemoryCapsuleMemoryProvider,
+        cacheCleaner: com.companion.cc.domain.manager.DefaultCharacterRuntimeCacheCleaner,
+        cleanupProcessor: com.companion.cc.domain.character.CharacterCleanupProcessor
     ): com.companion.cc.domain.character.CharacterDeletionService =
         com.companion.cc.domain.character.CharacterDeletionService(
             characterRepository = characterRepository,
@@ -322,44 +312,9 @@ object AppModule {
             capsuleBuilder = builder,
             tokenSource = tokenSource,
             cipher = cipher,
-            memorySnapshotProvider = memorySnapshotProvider
+            memorySnapshotProvider = memorySnapshotProvider,
+            cacheCleaner = cacheCleaner,
+            cleanupProcessor = cleanupProcessor
         )
 
-    @Provides
-    @Singleton
-    fun provideSystemPromptManager(
-        @ApplicationContext context: Context
-    ): SystemPromptManager = SystemPromptManager(context)
-
-    @Provides
-    @Singleton
-    fun provideMuseColdnessEngine(): MuseColdnessEngine = MuseColdnessEngine()
-
-    @Provides
-    @Singleton
-    fun provideXiaoCanWarmthEngine(): XiaoCanWarmthEngine = XiaoCanWarmthEngine()
-
-    @Provides
-    @Singleton
-    fun provideMoodStatePersistence(
-        database: AppDatabase
-    ): MoodStatePersistence = MoodStatePersistence(database)
-
-    @Provides
-    @Singleton
-    fun provideCompanionStateManager(
-        persistence: MoodStatePersistence,
-        museEngine: MuseColdnessEngine,
-        xiaoCanEngine: XiaoCanWarmthEngine
-    ): CompanionStateManager = CompanionStateManager(
-        persistence, museEngine, xiaoCanEngine
-    )
-
-    @Provides
-    @Singleton
-    fun provideAIProviderManager(
-        settingsManager: SettingsManager,
-        okHttpClient: OkHttpClient,
-        gson: Gson
-    ): AIProviderManager = AIProviderManager(settingsManager, okHttpClient, gson)
 }

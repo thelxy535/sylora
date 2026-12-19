@@ -62,6 +62,7 @@ fun MemoryTreeScreen(
     onNavigateBack: () -> Unit,
     onNavigateToReview: () -> Unit = {},
     onNavigateToLibrary: () -> Unit = {},
+    onNavigateToDetail: (String) -> Unit = {},
     viewModel: MemoryTreeViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -196,11 +197,13 @@ fun MemoryTreeScreen(
                 else -> when (viewMode) {
                     MemoryTreeMode.GRAPH -> MemoryGraphView(
                         graph = viewModel.graph.collectAsState().value,
-                        modifier = Modifier.fillMaxWidth().weight(1f)
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        onNodeClick = onNavigateToDetail
                     )
                     MemoryTreeMode.TIMELINE -> MemoryTimelineView(
                         graph = viewModel.graph.collectAsState().value,
-                        modifier = Modifier.fillMaxWidth().weight(1f)
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        onNodeClick = onNavigateToDetail
                     )
                     MemoryTreeMode.RECORDS -> TreeVisualizedMemoryList(
                         messagesByDate = messagesByDate,

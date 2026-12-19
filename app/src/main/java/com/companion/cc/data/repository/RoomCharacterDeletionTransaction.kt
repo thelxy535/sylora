@@ -30,6 +30,9 @@ class RoomCharacterDeletionTransaction @Inject constructor(
 
             database.tagDao().deleteMessageTagsForCompanion(userId, characterId)
             database.messageDao().deleteMessagesByCompanion(userId, characterId)
+            // Queued commitments must not resurrect a deleted character as a ghost reply.
+            database.scheduleDao().deleteAllForUserAndCompanion(userId, characterId)
+            database.moodStateDao().deleteState(userId, characterId)
             database.vectorMemoryDao().deleteAll(userId, characterId)
             database.userEventDao().deleteAllForUserAndCompanion(userId, characterId)
             database.interactionTimeDao().deleteAllForUserAndCompanion(userId, characterId)

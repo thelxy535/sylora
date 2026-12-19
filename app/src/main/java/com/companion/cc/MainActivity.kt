@@ -82,18 +82,6 @@ class MainActivity : ComponentActivity() {
         insetsController.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-        // V7 通知闭环：App 启动时检查（偏好开启 + 距上次提醒≥24h → 发聊天提醒）
-        val sharedPrefs = getSharedPreferences("cc_v7_prefs", Context.MODE_PRIVATE)
-        val lastReminder = sharedPrefs.getLong("last_reminder_at", 0L)
-        val now = System.currentTimeMillis()
-        lifecycleScope.launch {
-            val prefOn = settingsManager.isNotificationEnabled()
-            if (prefOn && now - lastReminder >= 24 * 60 * 60 * 1000L) {
-                com.companion.cc.util.NotificationHelper.sendChatReminderNotification(applicationContext)
-                sharedPrefs.edit().putLong("last_reminder_at", now).apply()
-            }
-        }
-
         setContent {
             val themeMode by settingsManager.themeModeFlow.collectAsState(initial = "system")
             val fontSize by settingsManager.fontSizeFlow.collectAsState(initial = "medium")
@@ -146,7 +134,7 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
         ) return
-        if (!SettingsManager.isNotificationPrefEnabled(this)) return
+        if (!SettingsManager.isNotificationPrefEnabled()) return
 
         val prefs = getSharedPreferences("cc_v7_prefs", Context.MODE_PRIVATE)
         if (prefs.getBoolean("notification_permission_prompted", false)) return

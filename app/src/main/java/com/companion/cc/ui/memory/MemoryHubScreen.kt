@@ -72,7 +72,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class MemoryHubViewModel @Inject constructor(
     characterCatalog: CharacterCatalog,
     settingsManager: com.companion.cc.data.local.SettingsManager,
-    private val memoryDao: com.companion.cc.data.local.dao.MemoryDao,
+    private val memoryNodeDao: com.companion.cc.data.local.dao.MemoryNodeDao,
     private val currentUserProvider: com.companion.cc.domain.identity.CurrentUserProvider
 ) : ViewModel() {
     val characters = characterCatalog.observeCharacters()
@@ -84,7 +84,7 @@ class MemoryHubViewModel @Inject constructor(
 
     // 记忆库磁贴的真实条数（设计稿规格："N 条 · 搜索与筛选"）
     val memoryCount: kotlinx.coroutines.flow.StateFlow<Int> = currentUserProvider.userId
-        .flatMapLatest { uid -> memoryDao.observeMemoryCount(uid) }
+        .flatMapLatest { uid -> memoryNodeDao.observeActiveCount(uid) }
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, 0)
 
     // 选中角色：跨导航保留（跳转记忆库/树/回顾后返回仍是原选中）

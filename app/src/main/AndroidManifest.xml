@@ -12,13 +12,15 @@
 
     <application
         android:name=".CCApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher_sylora_blue"
         android:label="@string/app_name_nexus"
         android:roundIcon="@mipmap/ic_launcher_sylora_blue_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.CC"
-        android:usesCleartextTraffic="true">
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"

@@ -525,6 +525,16 @@ val APP_MIGRATION_18_19 = object : Migration(18, 19) {
     }
 }
 
+/** Chat, home and worker queries all filter by (user, companion) and sort by timestamp. */
+val APP_MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_messages_user_id_companion_id_timestamp " +
+                "ON messages(user_id, companion_id, timestamp)"
+        )
+    }
+}
+
 val APP_MIGRATION_15_16 = object : Migration(15, 16) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL("""

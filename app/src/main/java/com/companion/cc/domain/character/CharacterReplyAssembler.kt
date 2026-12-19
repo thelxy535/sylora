@@ -209,13 +209,6 @@ class CharacterReplyAssembler @Inject constructor(
         return sb.toString()
     }
 
-    private fun defaultRhythmFor(companionId: String): CompanionRhythm = when {
-        companionId.contains("muse", ignoreCase = true) -> CompanionRhythm.nightOwl()
-        companionId.contains("xiaocan", ignoreCase = true) -> CompanionRhythm(
-            socialBattery = 0.82f,
-            memoryStickiness = 0.58f,
-            recoverySpeed = 0.72f
-        )
-        else -> CompanionRhythm()
-    }
+    private fun defaultRhythmFor(companionId: String): CompanionRhythm =
+        CompanionRhythmDefaults.forCharacter(companionId)
 }

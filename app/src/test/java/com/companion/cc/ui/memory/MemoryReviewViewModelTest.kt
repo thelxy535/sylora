@@ -63,7 +63,9 @@ class MemoryReviewViewModelTest {
                 eq(review.id),
                 eq("user"),
                 eq("user"),
-                any()
+                actor = any(),
+                note = any(),
+                now = any()
             )
         } finally {
             Dispatchers.resetMain()

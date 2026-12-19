@@ -99,7 +99,14 @@ class ReflectionWorker @AssistedInject constructor(
         reviews.filter { it.status == "pending" && preference.mayAutoCapture(it.kind, it.confidence) }
             .forEach { review ->
                 runCatching {
-                    memoryRepository.acceptReview(scopeKey, review.id, "user", "user").getOrThrow()
+                    memoryRepository.acceptReview(
+                        scopeKey = scopeKey,
+                        reviewId = review.id,
+                        subjectRole = "user",
+                        subjectKey = "user",
+                        actor = "policy:auto-capture",
+                        note = "auto-captured under the user's memory preference"
+                    ).getOrThrow()
                 }
             }
     }

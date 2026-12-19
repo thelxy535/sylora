@@ -1,7 +1,7 @@
 package com.companion.cc.di
 
+import com.companion.cc.BuildConfig
 import com.companion.cc.data.remote.api.SiliconFlowApi
-import com.companion.cc.data.remote.api.StreamChatService
 import com.companion.cc.data.remote.interceptor.AuthInterceptor
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -44,14 +44,18 @@ object NetworkModule {
     fun provideOkHttpClient(
         authInterceptor: AuthInterceptor
     ): OkHttpClient {
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .addInterceptor(authInterceptor)
-            .addInterceptor(
+            .connectTimeout(30, TimeUnit.SECONDS)
+        // BODY logging prints Authorization headers and full chat payloads; debug only.
+        if (BuildConfig.DEBUG) {
+            builder.addInterceptor(
                 HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.BODY
                 }
             )
-            .connectTimeout(30, TimeUnit.SECONDS)
+        }
+        return builder
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
@@ -73,11 +77,4 @@ object NetworkModule {
         return retrofit.create(SiliconFlowApi::class.java)
     }
 
-    @Provides
-    @Singleton
-    fun provideStreamChatService(
-        okHttpClient: OkHttpClient
-    ): StreamChatService {
-        return StreamChatService(okHttpClient)
-    }
 }

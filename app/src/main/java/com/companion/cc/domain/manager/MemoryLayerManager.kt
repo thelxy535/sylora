@@ -4,7 +4,6 @@ import com.companion.cc.domain.model.*
 import com.companion.cc.domain.repository.MessageRepository
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.ConcurrentHashMap
-import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
@@ -19,7 +18,7 @@ import javax.inject.Singleton
  * 参考 Moeru-AI 的多层记忆架构
  */
 @Singleton
-class MemoryLayerManager @Inject constructor(
+class MemoryLayerManager(
     private val messageRepository: MessageRepository,
     private val vectorMemoryManager: VectorMemoryManager,
     private val midTermMemoryManager: MidTermMemoryManager,
@@ -212,8 +211,13 @@ class MemoryLayerManager @Inject constructor(
         return memories
     }
 
-    fun invalidateCharacter(userId: String, companionId: String) {
+    fun invalidateCharacter(
+        userId: String,
+        companionId: String,
+        clearMidTerm: Boolean = true
+    ) {
         permanentMemoryCache.remove("permanent-$userId-$companionId")
+        if (clearMidTerm) midTermMemoryManager.clearCache(userId, companionId)
     }
 
     /**

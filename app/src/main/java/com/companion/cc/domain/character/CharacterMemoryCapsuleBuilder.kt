@@ -127,7 +127,17 @@ class CharacterMemoryCapsuleBuilder(
         greetingMessage = greetingMessage,
         exampleDialogues = exampleDialogues,
         voiceConfig = voiceConfig,
-        behaviorRules = behaviorRules
+        behaviorRules = behaviorRules,
+        scenario = scenario,
+        alternateGreetings = alternateGreetings,
+        creatorNotes = creatorNotes,
+        creator = creator,
+        characterVersion = characterVersion,
+        tags = tags,
+        systemPromptOverride = systemPromptOverride,
+        postHistoryInstructions = postHistoryInstructions,
+        characterBook = characterBook,
+        rhythm = rhythm
     )
 }
 
@@ -151,7 +161,19 @@ private data class CapsuleCharacterConfiguration(
     val greetingMessage: String,
     val exampleDialogues: List<ExampleDialogue>,
     val voiceConfig: VoiceConfig?,
-    val behaviorRules: BehaviorRules?
+    val behaviorRules: BehaviorRules?,
+    // Nullable: capsules written before schema 2 did not carry these fields, and Gson
+    // bypasses Kotlin default arguments when deserializing.
+    val scenario: String? = null,
+    val alternateGreetings: List<String>? = null,
+    val creatorNotes: String? = null,
+    val creator: String? = null,
+    val characterVersion: String? = null,
+    val tags: List<String>? = null,
+    val systemPromptOverride: String? = null,
+    val postHistoryInstructions: String? = null,
+    val characterBook: List<com.companion.cc.domain.model.CharacterBookEntry>? = null,
+    val rhythm: com.companion.cc.domain.character.CompanionRhythm? = null
 ) {
     fun toCharacter(userId: String, characterId: String) = CustomCharacter(
         id = characterId,
@@ -164,6 +186,16 @@ private data class CapsuleCharacterConfiguration(
         greetingMessage = greetingMessage,
         exampleDialogues = exampleDialogues,
         voiceConfig = voiceConfig,
-        behaviorRules = behaviorRules
+        behaviorRules = behaviorRules,
+        scenario = scenario.orEmpty(),
+        alternateGreetings = alternateGreetings.orEmpty(),
+        creatorNotes = creatorNotes.orEmpty(),
+        creator = creator.orEmpty(),
+        characterVersion = characterVersion ?: "1.0",
+        tags = tags.orEmpty(),
+        systemPromptOverride = systemPromptOverride.orEmpty(),
+        postHistoryInstructions = postHistoryInstructions.orEmpty(),
+        characterBook = characterBook.orEmpty(),
+        rhythm = rhythm ?: com.companion.cc.domain.character.CompanionRhythm()
     )
 }

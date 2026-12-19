@@ -13,6 +13,7 @@ import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.CharacterVoiceResolver
 import com.companion.cc.domain.character.CharacterPromptResolver
+import com.companion.cc.domain.character.CharacterSessionCaches
 import com.companion.cc.domain.character.TemperamentDirective
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.UnknownCharacterException
@@ -69,10 +70,6 @@ data class ActiveStreamState(
  * - 人格配置系统
  * - 语音交互系统
  */
-/** V9PM：会话内消息缓存（进程级）——重进同一聊天零空窗，DB 后台刷新校正 */
-object ChatMessageMemory {
-    val lastMessages = mutableMapOf<String, List<com.companion.cc.domain.model.Message>>()
-}
 
 @HiltViewModel
 
@@ -122,7 +119,6 @@ class ChatViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
-    private val drafts = mutableMapOf<String, String>()
     private val stateCache = mutableMapOf<String, Any>()
 
     // 使用 CurrentUserProvider 提供的真实用户ID
@@ -140,7 +136,7 @@ class ChatViewModel @Inject constructor(
     ): ResolvedCharacterPrompt {
         val resolved = characterPromptResolver.resolve(companionId)
         personalityManager.cacheResolvedConfig(resolved.config)
-        memoryLayerManager.invalidateCharacter(userId, companionId)
+        memoryLayerManager.invalidateCharacter(userId, companionId, clearMidTerm = false)
         return resolved
     }
 
@@ -362,6 +358,8 @@ class ChatViewModel @Inject constructor(
     // Task 6 新增：统一的角色模型
     private val _currentCharacter = MutableStateFlow<ChatCharacter?>(null)
     val currentCharacter: StateFlow<ChatCharacter?> = _currentCharacter.asStateFlow()
+    private val _characterMissing = MutableStateFlow(false)
+    val characterMissing: StateFlow<Boolean> = _characterMissing.asStateFlow()
 
     init {
     android.util.Log.i("ChatPerf", "vm-init-start " + System.currentTimeMillis())
@@ -386,6 +384,7 @@ class ChatViewModel @Inject constructor(
     fun setCharacter(characterId: String) {
         _currentCharacterId.value = characterId
         _currentCompanionId.value = characterId
+        _characterMissing.value = false
 
         // 加载角色的聊天历史
         loadMessages(characterId)
@@ -404,8 +403,10 @@ class ChatViewModel @Inject constructor(
                 if (character != null) {
                     val config = resolved?.config
                     if (config != null) personalityManager.cacheResolvedConfig(config)
-                    memoryLayerManager.invalidateCharacter(userId, characterId)
+                    // 进聊天只需刷新人格/永久记忆；中期摘要不必每次重算。
+                    memoryLayerManager.invalidateCharacter(userId, characterId, clearMidTerm = false)
                     _currentCharacter.value = character
+                    _characterMissing.value = false
 
                     // 根据角色类型更新状态
                     when (character) {
@@ -428,12 +429,17 @@ class ChatViewModel @Inject constructor(
                 } else {
                     Logger.w("ChatViewModel", "Character not found or access denied: $characterId")
                     _currentCharacter.value = null
+                    _currentCharacterId.value = null
+                    _currentCompanionId.value = null
+                    _characterMissing.value = true
                     _error.value = ChatError.CharacterNotFound
                 }
             } catch (e: UnknownCharacterException) {
                 Logger.w("ChatViewModel", "Character prompt not found: $characterId")
                 _currentCharacter.value = null
                 _currentCharacterId.value = null
+                _currentCompanionId.value = null
+                _characterMissing.value = true
                 _error.value = ChatError.CharacterNotFound
             } catch (e: Exception) {
                 Logger.e("ChatViewModel", "Failed to load character", e)
@@ -453,15 +459,13 @@ class ChatViewModel @Inject constructor(
     // ==================== 草稿功能 ====================
 
     fun saveDraft(companionId: String, text: String) {
-        drafts[companionId] = text
+        CharacterSessionCaches.saveDraft(companionId, text)
     }
 
-    fun getDraft(companionId: String): String {
-        return drafts[companionId] ?: ""
-    }
+    fun getDraft(companionId: String): String = CharacterSessionCaches.draft(companionId)
 
     fun clearDraft(companionId: String) {
-        drafts.remove(companionId)
+        CharacterSessionCaches.clearDraft(companionId)
     }
 
     // ==================== 消息重试 ====================
@@ -479,7 +483,8 @@ class ChatViewModel @Inject constructor(
             Logger.d("ChatViewModel", "【重试】重试发送消息")
             discardActivePartialResponse()
             _error.value = null  // 清除错误
-            sendMessage(companionId, content)
+            // The failed attempt already persisted the user message; never insert it twice.
+            sendMessage(companionId, content, persistUserMessage = false)
         } ?: run {
             Logger.w("ChatViewModel", "【重试】没有可重试的消息")
         }
@@ -552,19 +557,21 @@ class ChatViewModel @Inject constructor(
             try {
                 // 设置当前 companionId，用于加载对应的头像
                 _currentCompanionId.value = companionId
-        android.util.Log.i("ChatPerf", "load-start " + System.currentTimeMillis())
+                android.util.Log.i("ChatPerf", "load-start " + System.currentTimeMillis())
+                val userId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val uid0 = getUserId()
+                    // 设置当前会话
+                    contextManager.setCurrentSession(uid0, companionId)
+                    emotionalEngine.setCurrentSession(uid0, companionId)
+                    uid0
+                }
+                val cacheKey = "$userId:$companionId"
                 // V9PM：缓存优先——重进聊天立即显示上次内容，消除空白期
-                ChatMessageMemory.lastMessages[companionId]?.let { cached ->
+                CharacterSessionCaches.messages[cacheKey]?.let { cached ->
                     if (_messages.value.isEmpty()) _messages.value = cached
                 }
 
-                val userId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    val uid0 = getUserId()
-                // 设置当前会话
-                contextManager.setCurrentSession(uid0, companionId)
-                emotionalEngine.setCurrentSession(uid0, companionId)
-                    uid0
-                }                // V9 造人：恢复 TA 的内在状态并按时间衰减（重启不失忆）
+                // V9 造人：恢复 TA 的内在状态并按时间衰减（重启不失忆）
                 viewModelScope.launch {
                     val restored = EmotionalStateCodec.decode(settingsManager.loadEmotionSnapshot("$userId:$companionId"))
                     if (restored != null) {
@@ -576,7 +583,7 @@ class ChatViewModel @Inject constructor(
                 // V9 造人：自定义角色脾气参数接线（Big Five → 脾气五参，入库角色即刻生效）
                 viewModelScope.launch {
                     runCatching {
-                        customCharacterRepository.getCharacterById(companionId)?.personality
+                        customCharacterRepository.getCharacterByIdForUser(companionId, userId)?.personality
                     }.getOrNull()?.let { traits ->
                         emotionalEngine.setTemperament(
                             companionId,
@@ -589,7 +596,7 @@ class ChatViewModel @Inject constructor(
                     var lastMarkedReadAt = 0L
                     getMessagesUseCase(userId, companionId).collect { messageList ->
                     _messages.value = messageList
-                    ChatMessageMemory.lastMessages[companionId] = messageList
+                    CharacterSessionCaches.messages[cacheKey] = messageList
 
                     // 进入聊天后同步已读游标，覆盖首页点击和异步回复之间的竞态。
                     val latestTimestamp = messageList.lastOrNull()?.timestamp ?: 0L
@@ -623,6 +630,10 @@ class ChatViewModel @Inject constructor(
      */
     fun sendMessageWithImage(companionId: String, text: String, imageUri: Uri): Boolean {
         if (_isLoading.value || activeSendJob?.isActive == true) return false
+        if (_characterMissing.value) {
+            _error.value = ChatError.CharacterNotFound
+            return false
+        }
         Logger.d("ChatViewModel", "========== 开始发送带图片的消息 ==========")
         Logger.d("ChatViewModel", "companionId: $companionId, text: $text, imageUri: $imageUri")
 
@@ -955,10 +966,21 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun sendMessage(companionId: String, content: String): Boolean {
-        if (content.isBlank() || _isLoading.value || activeSendJob?.isActive == true) return false
+    fun sendMessage(companionId: String, content: String): Boolean =
+        sendMessage(companionId, content, persistUserMessage = true)
 
-        // 发送任务绑定 ViewModel 生命周期，离开页面时自动取消网络流
+    private fun sendMessage(
+        companionId: String,
+        content: String,
+        persistUserMessage: Boolean
+    ): Boolean {
+        if (content.isBlank() || _isLoading.value || activeSendJob?.isActive == true) return false
+        if (_characterMissing.value) {
+            _error.value = ChatError.CharacterNotFound
+            return false
+        }
+
+        // 应用级 scope：切换页面不打断已开始的回复，stopSending()/清空会话时显式取消。
         activePartialResponse = ""
         _sendState.value = ChatSendState.Sending(companionId)
         activeSendJob = applicationScope.launch(Dispatchers.Main) {
@@ -1014,10 +1036,12 @@ class ChatViewModel @Inject constructor(
                     replyToId = replyTargetId
                 )
 
-                // 保存用户消息
-                messageRepository.saveMessage(userMessage)
-                retainMemorySource(userMessage)
-                _messages.value = _messages.value + userMessage
+                // 保存用户消息（重试沿用已入库的那条）
+                if (persistUserMessage) {
+                    messageRepository.saveMessage(userMessage)
+                    retainMemorySource(userMessage)
+                    _messages.value = _messages.value + userMessage
+                }
 
                 // === 4. 多层记忆系统 ===
                 val memoryContext = memoryLayerManager.getMemoryContext(

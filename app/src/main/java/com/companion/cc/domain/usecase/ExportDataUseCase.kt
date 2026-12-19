@@ -11,7 +11,8 @@ import javax.inject.Inject
 
 class ExportDataUseCase @Inject constructor(
     private val messageRepository: MessageRepository,
-    private val settingsManager: SettingsManager
+    private val settingsManager: SettingsManager,
+    private val characterRepository: com.companion.cc.domain.repository.CustomCharacterRepository
 ) {
     private val json = Json {
         prettyPrint = true
@@ -25,12 +26,14 @@ class ExportDataUseCase @Inject constructor(
         val model = settingsManager.modelFlow.first()
 
         val allMessages = messageRepository.getAllMessages(userId).first()
+        val characters = characterRepository.getCharactersByUser(userId).first()
 
         val exportData = ExportData(
-            version = "1.0",
+            version = "2.0",
             exportDate = Instant.now().toString(),
             userId = userId,
             messages = allMessages.map { it.toExportMessage() },
+            characters = characters,
             settings = ExportSettings(
                 apiKey = apiKey,
                 baseURL = baseUrl,
@@ -51,6 +54,13 @@ class ExportDataUseCase @Inject constructor(
         emotion = emotion,
         mentionedOther = mentionedOther,
         isDualConversation = isDualConversation,
-        replyToId = replyToId
+        replyToId = replyToId,
+        createdAt = createdAt,
+        importance = importance,
+        action = action,
+        isFavorited = isFavorited,
+        imageUrl = imageUrl,
+        imageAnalysis = imageAnalysis,
+        origin = origin
     )
 }

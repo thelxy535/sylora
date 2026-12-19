@@ -66,6 +66,8 @@ class RoomMemoryGraphRepositoryTest {
                 override suspend fun deleteByScope(scopeKey: String) = 0
                 override suspend fun findAllInScope(scopeKey: String) = nodes.filter { it.scopeKey == scopeKey }
                 override suspend fun findByIdForScope(scopeKey: String, id: String) = nodes.find { it.scopeKey == scopeKey && it.id == id }
+                override suspend fun findByIdsForScope(scopeKey: String, ids: List<String>) =
+                    nodes.filter { it.scopeKey == scopeKey && it.id in ids }
                 override suspend fun findById(id: String) = nodes.find { it.id == id }
                 override suspend fun findActiveByKindAndSubject(
                     scopeKey: String,

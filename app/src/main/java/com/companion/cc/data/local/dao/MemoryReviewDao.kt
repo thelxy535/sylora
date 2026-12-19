@@ -19,6 +19,9 @@ interface MemoryReviewDao {
     @Query("SELECT COUNT(*) FROM memory_reviews WHERE scopeKey = :scopeKey AND status IN ('pending', 'conflict')")
     suspend fun countPending(scopeKey: String): Int
 
+    @Query("SELECT COUNT(*) FROM memory_reviews WHERE scopeKey = :scopeKey AND kind = :kind AND status IN ('pending', 'conflict')")
+    suspend fun countPendingOfKind(scopeKey: String, kind: String): Int
+
     @Query("SELECT * FROM memory_reviews WHERE scopeKey = :scopeKey AND status = 'deferred' ORDER BY createdAt DESC")
     fun observeDeferred(scopeKey: String): Flow<List<MemoryReviewEntity>>
 

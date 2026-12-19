@@ -32,7 +32,8 @@ interface MessageRepository {
 
     suspend fun getProactiveMessagesOnce(
         userId: String,
-        companionId: String
+        companionId: String,
+        limit: Int = 40
     ): List<Message> = emptyList()
 
     suspend fun getAllMessagesOnce(
@@ -40,16 +41,29 @@ interface MessageRepository {
         companionId: String
     ): List<Message> = getMessages(userId, companionId, limit = Int.MAX_VALUE).first()
 
+    /** Bounded messages in an inclusive day range; used by mid-term summaries. */
+    suspend fun getMessagesBetweenOnce(
+        userId: String,
+        companionId: String,
+        fromInclusive: Long,
+        toInclusive: Long,
+        limit: Int = 400
+    ): List<Message> = emptyList()
+
     suspend fun searchMessagesOnce(
         userId: String,
         companionId: String?,
-        query: String
+        query: String,
+        limit: Int = 20
     ): List<Message> = searchMessages(userId, companionId, query).first()
 
     fun getAllMessages(userId: String): Flow<List<Message>>
 
     suspend fun saveMessage(message: Message)
     suspend fun saveMessages(messages: List<Message>)
+
+    /** Inserts only rows whose IDs do not exist yet; returns the inserted count. */
+    suspend fun saveMessagesIgnoringExisting(messages: List<Message>): Int = 0
 
     suspend fun getLatestCompanionId(userId: String): String?
 

@@ -19,6 +19,17 @@ fun interface CharacterMemoryCapsuleCipher {
     fun encrypt(value: String): String
 }
 
+/** Process-local persona/memory caches that must not outlive the deleted character. */
+fun interface CharacterRuntimeCacheCleaner {
+    suspend fun invalidate(userId: String, characterId: String)
+
+    companion object {
+        val NO_OP = object : CharacterRuntimeCacheCleaner {
+            override suspend fun invalidate(userId: String, characterId: String) = Unit
+        }
+    }
+}
+
 data class CharacterDeletionResult(
     val capsuleId: String,
     val revivalToken: String
@@ -41,6 +52,8 @@ class CharacterDeletionService(
     private val cipher: CharacterMemoryCapsuleCipher,
     private val memorySnapshotProvider: CharacterMemoryCapsuleMemoryProvider =
         CharacterMemoryCapsuleMemoryProvider { _, _ -> null },
+    private val cacheCleaner: CharacterRuntimeCacheCleaner = CharacterRuntimeCacheCleaner.NO_OP,
+    private val cleanupProcessor: CharacterCleanupProcessor? = null,
     private val now: () -> Long = { System.currentTimeMillis() }
 ) {
     suspend fun delete(
@@ -87,6 +100,9 @@ class CharacterDeletionService(
                 cleanupTask = cleanupTask
             )
         ) {
+            runCatching { cacheCleaner.invalidate(userId, characterId) }
+            // 删除成功后立即清理头像/本地状态；失败则留在任务表里由后续 worker 重试。
+            runCatching { cleanupProcessor?.processPending(userId, now) }
             Result.success(CharacterDeletionResult(capsuleId, token))
         } else {
             Result.failure(IllegalStateException("Character deletion was not committed"))

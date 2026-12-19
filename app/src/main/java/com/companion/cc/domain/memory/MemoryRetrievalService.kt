@@ -24,11 +24,18 @@ class MemoryRetrievalService(
     suspend fun retrieve(query: String, scopeKey: String, limit: Int = 8): RetrievalResult = withContext(Dispatchers.IO) {
         val startedAt = elapsedMillis()
         val asOf = now()
-        val candidateLimit = candidateLimitFor(limit)
+        // A full chat message is never a substring of a memory node; use it only as a filter
+        // for short lookups and rank a recent candidate pool by token overlap otherwise.
+        val recallQuery = queryForRecall(query)
+        val candidateLimit = if (recallQuery.isEmpty()) {
+            maxOf(candidateLimitFor(limit), FALLBACK_CANDIDATE_LIMIT)
+        } else {
+            candidateLimitFor(limit)
+        }
         val candidates = repository.observeRecallCandidates(
             scopeKey,
             now = asOf,
-            query = query,
+            query = recallQuery,
             limit = candidateLimit
         ).first()
         val feedback = repository.getRetrievalFeedback(
@@ -70,7 +77,32 @@ class MemoryRetrievalService(
         private const val POSITIVE_FEEDBACK_WEIGHT = 0.25
         private const val NEGATIVE_FEEDBACK_WEIGHT = 1.0
 
+        private const val MAX_LIKE_QUERY_LENGTH = 16
+        private const val FALLBACK_CANDIDATE_LIMIT = 60
+        private const val MAX_RELEVANCE_TOKENS = 16
+        private val latinWord = Regex("[a-z0-9]{2,}")
+        private val cjkRun = Regex("[\\u4e00-\\u9fff]+")
+
         fun candidateLimitFor(limit: Int): Int = limit.coerceIn(1, 100)
+
+        fun queryForRecall(query: String): String =
+            query.trim().takeIf { it.length <= MAX_LIKE_QUERY_LENGTH } ?: ""
+
+        /** Character bigrams for CJK, words for Latin: a message-level relevance signal. */
+        fun relevanceTokens(normalizedQuery: String): List<String> {
+            if (normalizedQuery.isEmpty()) return emptyList()
+            val tokens = LinkedHashSet<String>()
+            latinWord.findAll(normalizedQuery).forEach { tokens += it.value }
+            cjkRun.findAll(normalizedQuery).forEach { match ->
+                val run = match.value
+                if (run.length == 1) {
+                    tokens += run
+                } else {
+                    for (i in 0 until run.length - 1) tokens += run.substring(i, i + 2)
+                }
+            }
+            return tokens.take(MAX_RELEVANCE_TOKENS)
+        }
 
         fun rank(
             query: String,
@@ -79,13 +111,24 @@ class MemoryRetrievalService(
             feedback: Map<String, RetrievalFeedbackSummary> = emptyMap()
         ): List<RetrievedMemory> {
             val normalized = query.trim().lowercase()
+            val tokens = relevanceTokens(normalized)
             return nodes.filter { node ->
                 node.status == "active" &&
                     node.validFrom <= now &&
                     (node.validUntil == null || node.validUntil > now)
             }.map { node ->
-                val titleMatch = if (normalized.isNotEmpty() && node.title.lowercase().contains(normalized)) 2.0 else 0.0
-                val contentMatch = if (normalized.isNotEmpty() && node.content.lowercase().contains(normalized)) 1.0 else 0.0
+                val titleText = node.title.lowercase()
+                val contentText = node.content.lowercase()
+                val titleMatch = when {
+                    normalized.isEmpty() -> 0.0
+                    titleText.contains(normalized) -> 2.0
+                    else -> tokenMatchWeight(tokens, titleText, 2.0)
+                }
+                val contentMatch = when {
+                    normalized.isEmpty() -> 0.0
+                    contentText.contains(normalized) -> 1.0
+                    else -> tokenMatchWeight(tokens, contentText, 1.0)
+                }
                 val recency = TemporalMemoryPolicy.weight(node.updatedAt, now)
                 val nodeFeedback = feedback[node.id] ?: RetrievalFeedbackSummary()
                 val feedbackAdjustment =
@@ -105,6 +148,13 @@ class MemoryRetrievalService(
                     .thenByDescending { it.node.updatedAt }
                     .thenBy { it.node.id }
             )
+        }
+
+        private fun tokenMatchWeight(tokens: List<String>, text: String, weight: Double): Double {
+            if (tokens.isEmpty()) return 0.0
+            val hits = tokens.count { text.contains(it) }
+            // Saturating overlap: a long message should not need every bigram to be relevant.
+            return weight * hits / (hits + 2.0)
         }
     }
 }

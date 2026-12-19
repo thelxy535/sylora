@@ -28,15 +28,24 @@ class CharacterCleanupProcessor(
             val result = runCatching { cleaner.cleanup(task) }
             processedCount += 1
             if (result.isFailure) failedCount += 1
+            val attempts = task.attempts + 1
             dao.update(
                 task.copy(
-                    status = if (result.isSuccess) "completed" else "pending",
-                    attempts = task.attempts + 1,
+                    status = when {
+                        result.isSuccess -> "completed"
+                        attempts >= MAX_ATTEMPTS -> "failed"
+                        else -> "pending"
+                    },
+                    attempts = attempts,
                     lastError = result.exceptionOrNull()?.message,
                     updatedAt = now
                 )
             )
         }
         return CharacterCleanupResult(processedCount, failedCount)
+    }
+
+    private companion object {
+        const val MAX_ATTEMPTS = 5
     }
 }

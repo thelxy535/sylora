@@ -189,7 +189,14 @@ class DataManagementViewModel @Inject constructor(
             try {
                 when (val result = importDataUseCase(jsonData)) {
                     is ImportResult.Success -> {
-                        _resultMessage.value = "成功导入 ${result.messagesImported} 条消息"
+                        val parts = buildList {
+                            add("${result.messagesImported} 条消息")
+                            if (result.charactersImported > 0) add("${result.charactersImported} 个角色")
+                            if (result.messagesSkipped > 0) add("跳过 ${result.messagesSkipped} 条已存在消息")
+                            if (result.ownerRebound) add("已绑定到当前本地身份")
+                            result.settingsError?.let { add("连接设置未完全恢复：$it") }
+                        }
+                        _resultMessage.value = "成功导入 " + parts.joinToString("，")
                     }
                     is ImportResult.Error -> {
                         _resultMessage.value = "导入失败: ${result.message}"

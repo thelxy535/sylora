@@ -122,6 +122,7 @@ fun NaturalChatScreen(
     val activeStream by viewModel.activeStream.collectAsState()
     val sendState by viewModel.sendState.collectAsState()
     val customCharacterName by viewModel.customCharacterName.collectAsState()
+    val characterMissing by viewModel.characterMissing.collectAsState()
 
     // 头像状态
     val userAvatar by viewModel.userAvatar.collectAsState()
@@ -284,6 +285,17 @@ fun NaturalChatScreen(
                     )
                 }
 
+                if (characterMissing) {
+                    Text(
+                        text = "角色不存在或无权访问",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
                 ChatInputBar(
                     message = inputText,
                     onMessageChange = { inputText = it },
@@ -323,6 +335,7 @@ fun NaturalChatScreen(
                     selectedImageUri = selectedImageUri,
                     onClearImage = { selectedImageUri = null },
                     isSending = isLoading,
+                    enabled = !characterMissing,
                     showVoiceButton = true
                 )
             }
@@ -1095,6 +1108,7 @@ private fun ChatInputBar(
     onImageClick: () -> Unit = {},
     onVoiceClick: () -> Unit = {},
     isSending: Boolean,
+    enabled: Boolean = true,
     showVoiceButton: Boolean = false,
     selectedImageUri: Uri? = null,
     onClearImage: () -> Unit = {}
@@ -1123,6 +1137,7 @@ private fun ChatInputBar(
                     icon = Icons.Default.Photo,
                     contentDescription = "选择图片",
                     onClick = onImageClick,
+                    enabled = enabled,
                     size = 48.dp,
                     iconSize = 20.dp,
                     shape = smoothCorner(18.dp),
@@ -1135,6 +1150,7 @@ private fun ChatInputBar(
                         icon = Icons.Default.Mic,
                         contentDescription = "语音输入",
                         onClick = onVoiceClick,
+                        enabled = enabled,
                         size = 48.dp,
                         iconSize = 20.dp,
                         shape = smoothCorner(18.dp),
@@ -1172,6 +1188,7 @@ private fun ChatInputBar(
                             color = MaterialTheme.colorScheme.onSurface
                         ),
                         maxLines = 5,
+                        readOnly = !enabled,
                         decorationBox = { innerTextField ->
                             Box {
                                 if (message.isEmpty()) {
@@ -1187,7 +1204,7 @@ private fun ChatInputBar(
                     )
                 }
 
-                val canSend = (message.isNotBlank() || selectedImageUri != null) && !isSending
+                val canSend = enabled && (message.isNotBlank() || selectedImageUri != null) && !isSending
                 V9PMIconButton(
                     icon = if (isSending) Icons.Default.HourglassTop else Icons.Default.Send,
                     contentDescription = if (isSending) "正在发送" else "发送",

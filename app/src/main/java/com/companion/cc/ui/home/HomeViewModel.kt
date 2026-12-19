@@ -151,14 +151,15 @@ class HomeViewModel @Inject constructor(
             val userId = getUserId()
             companionIds.forEach { cid ->
                 currentCoroutineContext().ensureActive()
-                if (cid in prewarmedCompanions || com.companion.cc.ui.chat.ChatMessageMemory.lastMessages[cid] != null) {
+                val cacheKey = com.companion.cc.domain.character.CharacterSessionCaches.messageKey(userId, cid)
+                if (cid in prewarmedCompanions || com.companion.cc.domain.character.CharacterSessionCaches.messages[cacheKey] != null) {
                     prewarmedCompanions += cid
                     return@forEach
                 }
                 runCatching {
                     messageRepository.getMessages(userId, cid).first()
                 }.getOrNull()?.let { list ->
-                    com.companion.cc.ui.chat.ChatMessageMemory.lastMessages[cid] = list
+                    com.companion.cc.domain.character.CharacterSessionCaches.messages[cacheKey] = list
                     prewarmedCompanions += cid
                 }
             }

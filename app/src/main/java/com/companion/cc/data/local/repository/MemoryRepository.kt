@@ -69,8 +69,8 @@ class MemoryRepository(
     ): Int = reviewDao.restoreDueDeferred(scopeKey, now - cooldownMs)
 
     /**
-     * 叙事定期自演化（V9PM 深度②）：直接写入新的关系叙事并取代旧叙事。
-     * 与审核接受路径同级的审计保障：版本记录 + 证据绑定，旧叙事可追溯。
+     * 叙事自演化只提交候选，不直接改写关系理解。
+     * 用户在接受审核时才会关闭旧叙事并写入新版本，AI 不能替用户决定过去。
      */
     suspend fun evolveNarrative(
         scopeKey: String,
@@ -79,67 +79,35 @@ class MemoryRepository(
         sourceIds: List<String>,
         now: Long = System.currentTimeMillis()
     ): Result<Unit> = runCatching {
-        database.withTransaction {
-            require(content.isNotBlank()) { "narrative content must not be blank" }
-            // 取代旧的 active 关系叙事
-            nodeDao.findActiveByKindAndSubject(
-                scopeKey,
-                com.companion.cc.domain.memory.NarrativeKinds.RELATIONSHIP,
-                "relationship",
-                "pair"
-            ).forEach { previous ->
-                nodeDao.update(
-                    previous.copy(status = "superseded", validUntil = now, updatedAt = now)
-                )
-            }
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(("$scopeKey|narrative|$now|$content").toByteArray(Charsets.UTF_8))
-                .joinToString("") { byte -> "%02x".format(byte) }
-            val nodeId = "node:$digest"
-            val node = MemoryNodeEntity(
-                id = nodeId,
+        require(content.isNotBlank()) { "narrative content must not be blank" }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$scopeKey|narrative|$content".toByteArray(Charsets.UTF_8))
+            .joinToString("") { byte -> "%02x".format(byte) }
+        reviewDao.insert(
+            MemoryReviewEntity(
+                id = "review:$digest",
                 scopeKey = scopeKey,
                 kind = com.companion.cc.domain.memory.NarrativeKinds.RELATIONSHIP,
-                subjectRole = "relationship",
-                subjectKey = "pair",
-                title = "关系理解",
+                title = "关系理解候选",
                 content = content,
                 confidence = confidence,
-                validFrom = now,
-                createdAt = now,
-                updatedAt = now
+                sourceIdsJson = sourceIds.take(5).joinToString(",", "[", "]") { "\"$it\"" },
+                proposalHash = digest,
+                createdAt = now
             )
-            nodeDao.insert(node)
-            sourceIds.take(5).forEach { sourceId ->
-                sourceDao.findByIdForScope(scopeKey, sourceId)?.let {
-                    evidenceDao.insertAll(listOf(
-                        com.companion.cc.data.local.entity.MemoryEvidenceEntity(
-                            nodeId = nodeId,
-                            sourceId = sourceId,
-                            summarySnapshot = content,
-                            createdAt = now
-                        )
-                    ))
-                }
-            }
-            versionDao.insert(
-                com.companion.cc.data.local.entity.MemoryVersionEntity(
-                    nodeId = nodeId,
-                    version = 1,
-                    kind = node.kind,
-                    title = node.title,
-                    content = node.content,
-                    importance = node.importance,
-                    confidence = node.confidence,
-                    validFrom = node.validFrom,
-                    validUntil = node.validUntil,
-                    changeReason = "periodic auto evolution",
-                    actor = "system-evolution",
-                    createdAt = now
-                )
-            )
-        }
+        )
     }
+
+    /** True while an AI narrative candidate is already waiting for the user. */
+    suspend fun hasPendingNarrativeCandidate(scopeKey: String): Boolean =
+        reviewDao.countPendingOfKind(
+            scopeKey,
+            com.companion.cc.domain.memory.NarrativeKinds.RELATIONSHIP
+        ) > 0
+
+    /** Bounded node hydration for retrieval traces. */
+    suspend fun getNodesByIds(scopeKey: String, ids: List<String>): List<MemoryNodeEntity> =
+        if (ids.isEmpty()) emptyList() else nodeDao.findByIdsForScope(scopeKey, ids)
 
     /** 读取当前生效的指定类型节点（供 Prompt 注入等一次性读取）。 */
     suspend fun getActiveNodesByKind(
@@ -250,6 +218,8 @@ class MemoryRepository(
         reviewId: String,
         subjectRole: String,
         subjectKey: String,
+        actor: String = "user",
+        note: String = "accepted",
         now: Long = System.currentTimeMillis()
     ): Result<String> = runCatching {
         database.withTransaction {
@@ -301,10 +271,10 @@ class MemoryRepository(
                     nodeId = nodeId, version = 1, kind = node.kind, title = node.title,
                     content = node.content, importance = node.importance, confidence = node.confidence,
                     validFrom = node.validFrom, validUntil = node.validUntil,
-                    changeReason = "review accepted", actor = "user", createdAt = now
+                    changeReason = note, actor = actor, createdAt = now
                 )
             )
-            reviewDao.update(review.copy(status = "accepted", resolvedAt = now, resolutionNote = "accepted"))
+            reviewDao.update(review.copy(status = "accepted", resolvedAt = now, resolutionNote = note))
             nodeId
         }
     }
@@ -595,7 +565,7 @@ class MemoryRepository(
     companion object {
         fun nodeIdFor(scopeKey: String, proposalHash: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
-                .digest("$scopeKey $proposalHash".toByteArray(Charsets.UTF_8))
+                .digest("$scopeKey\u0000$proposalHash".toByteArray(Charsets.UTF_8))
             return "node:" + digest.joinToString("") { byte ->
                 "%02x".format(byte.toInt() and 0xff)
             }

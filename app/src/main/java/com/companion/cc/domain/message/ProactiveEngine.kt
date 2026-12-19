@@ -70,8 +70,8 @@ object ProactiveEngine {
         val recencyFactor = ((elapsed / HOUR_MS).toFloat() / 72f).coerceIn(0f, 1f) // 0-3天线性
         val tooSoon = elapsed < 2 * HOUR_MS
 
-        // 6) 静默时段：22-8 不主动（强制）
-        val inQuietHours = nowHour >= quietHoursStart || nowHour < quietHoursEnd
+        // 6) 静默时段（强制）
+        val inQuietHours = isInQuietHours(nowHour, quietHoursStart, quietHoursEnd)
 
         // Personality only nudges the decision. It never forces a message by itself.
         val socialImpulse = (temperament.shareImpulse - temperament.interruptionCost) * 0.2f
@@ -82,13 +82,20 @@ object ProactiveEngine {
         val batteryFactor = if (innerState.socialBattery < 0.25f) 0.45f else 1f
         val adjustedIntensity = (intensity * batteryFactor - batteryPenalty).coerceIn(0f, 1f)
 
-        val shouldHoldBack = !inQuietHours && !tooSoon && adjustedIntensity < 0.5f && intensity >= 0.5f
-        val shouldReachOut = !inQuietHours && !tooSoon && adjustedIntensity >= 0.5f
+        // 打扰成本高的角色需要更强的理由才开口；默认 0.5 → 0.575 门槛。
+        val threshold = (0.5f + temperament.interruptionCost.coerceIn(0f, 1f) * 0.15f)
+            .coerceIn(0.5f, 0.8f)
+        val shouldHoldBack = !inQuietHours && !tooSoon && adjustedIntensity < threshold && intensity >= threshold
+        val shouldReachOut = !inQuietHours && !tooSoon && adjustedIntensity >= threshold
 
         val reason = when {
             !shouldReachOut && inQuietHours -> "现在是休息时段，不想打扰"
             !shouldReachOut && tooSoon -> "刚聊过不久，不想显得黏人"
-            shouldHoldBack -> "有点想说，但今天的社交电量不太够，不想打扰"
+            shouldHoldBack -> if (innerState.socialBattery < 0.25f) {
+                "有点想说，但今天的社交电量不太够，不想打扰"
+            } else {
+                "有点想开口，但怕打扰你，先忍住了"
+            }
             innerState.unfinishedThought.isNotBlank() -> "刚才有一点没说完，想接着告诉你"
             state.mood == Mood.EXCITED -> "有点兴奋，想第一时间跟你说"
             state.mood == Mood.SAD -> "有点低落，想听你说话"
@@ -107,5 +114,11 @@ object ProactiveEngine {
             motivation = reason,
             interruptionCost = temperament.interruptionCost.coerceIn(0f, 1f)
         )
+    }
+
+    internal fun isInQuietHours(hour: Double, start: Int, end: Int): Boolean {
+        if (start == end) return false
+        return if (start < end) hour >= start && hour < end
+        else hour >= start || hour < end
     }
 }

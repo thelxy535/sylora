@@ -13,7 +13,7 @@ import android.annotation.SuppressLint
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.companion.cc.MainActivity
-import com.companion.cc.R
+import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.domain.memory.MemoryInboxNotificationPolicy
 
 /**
@@ -24,7 +24,10 @@ object NotificationHelper {
 
     private const val CHANNEL_ID = "cc_switch_chat_v2"
     private const val CHANNEL_NAME = "弦曜消息"
-    private const val CHANNEL_DESCRIPTION = "角色消息、主动联系和记忆提醒"
+    private const val CHANNEL_DESCRIPTION = "角色回复、主动联系和记忆提醒"
+    private const val PROACTIVE_CHANNEL_ID = "cc_switch_proactive_v1"
+    private const val PROACTIVE_CHANNEL_NAME = "主动消息"
+    private const val PROACTIVE_CHANNEL_DESCRIPTION = "TA 想找你说话时的低打扰提醒"
 
     /**
      * 创建通知渠道（Android 8.0+）
@@ -49,37 +52,18 @@ object NotificationHelper {
 
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.createNotificationChannel(channel)
-    }
-
-    /**
-     * 发送聊天提醒通知
-     */
-    @SuppressLint("NotificationPermission")
-    fun sendChatReminderNotification(context: Context) {
-        // V7 设置页通知开关门控
-        if (!com.companion.cc.data.local.SettingsManager.isNotificationPrefEnabled(context)) return
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        // 主动消息不抢占注意力：无声、无振动、不弹横幅。
+        notificationManager.createNotificationChannel(
+            NotificationChannel(
+                PROACTIVE_CHANNEL_ID,
+                PROACTIVE_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = PROACTIVE_CHANNEL_DESCRIPTION
+                enableVibration(false)
+                setSound(null, null)
+            }
         )
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("今天还没聊天哦 💬")
-            .setContentText("和小璨聊聊天，分享你的心情吧~")
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .build()
-
-        if (!canPostNotifications(context)) return
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(1001, notification)
     }
 
     /**
@@ -92,30 +76,33 @@ object NotificationHelper {
         content: String,
         companionId: String? = null
     ) {
-        if (!com.companion.cc.data.local.SettingsManager.isNotificationPrefEnabled(context)) return
+        if (!SettingsManager.isNotificationPrefEnabled()) return
+        if (isAppInForeground(context)) return
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
             companionId?.takeIf { it.isNotBlank() }?.let { putExtra("open_companion_id", it) }
         }
+        val notificationId = notificationIdFor(PROACTIVE_ID_BASE, companionId)
         val pendingIntent = PendingIntent.getActivity(
             context,
-            1003,
+            notificationId,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, PROACTIVE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(companionName)
             .setContentText(content)
             .setStyle(NotificationCompat.BigTextStyle().bigText(content))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
         if (!canPostNotifications(context)) return
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(1003, notification)
+        notificationManager.notify(notificationId, notification)
     }
 
     /** Shows a completed reply only when the user has left the app. */
@@ -126,16 +113,17 @@ object NotificationHelper {
         content: String,
         companionId: String
     ) {
-        if (!com.companion.cc.data.local.SettingsManager.isNotificationPrefEnabled(context)) return
+        if (!SettingsManager.isNotificationPrefEnabled()) return
         if (isAppInForeground(context) || !canPostNotifications(context)) return
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
             putExtra("open_companion_id", companionId)
         }
+        val notificationId = notificationIdFor(REPLY_ID_BASE, companionId)
         val pendingIntent = PendingIntent.getActivity(
             context,
-            1005,
+            notificationId,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -151,7 +139,7 @@ object NotificationHelper {
             .build()
 
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
-            ?.notify(1005, notification)
+            ?.notify(notificationId, notification)
     }
 
     /**
@@ -160,7 +148,7 @@ object NotificationHelper {
     @SuppressLint("NotificationPermission")
     fun sendMemoryReviewNotification(context: Context, memoryCount: Int, daysAgo: Int) {
         // V7 设置页通知开关门控
-        if (!com.companion.cc.data.local.SettingsManager.isNotificationPrefEnabled(context)) return
+        if (!SettingsManager.isNotificationPrefEnabled()) return
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
@@ -195,7 +183,7 @@ object NotificationHelper {
         cooldownMs: Long = MemoryInboxNotificationPolicy.DEFAULT_COOLDOWN_MS,
         now: Long = System.currentTimeMillis()
     ) {
-        if (!com.companion.cc.data.local.SettingsManager.isNotificationPrefEnabled(context)) return
+        if (!SettingsManager.isNotificationPrefEnabled()) return
         val preferences = context.getSharedPreferences("memory_inbox_notifications", Context.MODE_PRIVATE)
         val key = "last:$scopeKey"
         val lastNotifiedAt = preferences.getLong(key, 0L)
@@ -226,6 +214,13 @@ object NotificationHelper {
             ?.let { (it as NotificationManager).notify(1004, notification) }
         preferences.edit().putLong(key, now).apply()
     }
+
+    private const val PROACTIVE_ID_BASE = 2_000
+    private const val REPLY_ID_BASE = 3_000
+
+    /** Keeps notifications from different companions from overwriting each other. */
+    private fun notificationIdFor(base: Int, key: String?): Int =
+        if (key.isNullOrBlank()) base else base + (key.hashCode() and 0x1FF)
 
     internal fun canPostNotifications(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||

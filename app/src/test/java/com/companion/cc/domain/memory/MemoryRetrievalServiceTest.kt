@@ -104,6 +104,33 @@ class MemoryRetrievalServiceTest {
 
 
     @Test
+    fun longMessageFallsBackToRecentCandidatePool() = runTest {
+        val repository = mock<MemoryRepository>()
+        val query = "今天天气不错，我们一起去公园散步吧"
+        whenever(repository.observeRecallCandidates("companion:a", now = 1000L, query = "", limit = 60))
+            .thenReturn(flowOf(emptyList<MemoryNodeEntity>()))
+        val service = MemoryRetrievalService(repository, now = { 1000L })
+
+        service.retrieve(query, "companion:a")
+
+        verify(repository).observeRecallCandidates("companion:a", now = 1000L, query = "", limit = 60)
+    }
+
+    @Test
+    fun longMessageRanksTokenOverlapAboveRecency() {
+        val relevant = node("relevant", "周末", "用户周末常去公园散步")
+        val irrelevant = node("irrelevant", "工作", "工作日志", updatedAt = 900L)
+
+        val result = MemoryRetrievalService.rank(
+            query = "今天天气不错，我们一起去公园散步吧",
+            nodes = listOf(irrelevant, relevant),
+            now = 1000L
+        )
+
+        assertEquals("relevant", result.first().node.id)
+    }
+
+    @Test
     fun retrievalTraceStoresValidJsonForNodeIds() = runTest {
         val repository = mock<MemoryRepository>()
         val nodeId = "node:\"quoted\nvalue"

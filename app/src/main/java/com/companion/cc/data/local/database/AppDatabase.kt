@@ -66,7 +66,7 @@ import com.companion.cc.domain.usecase.MoodStateEntity
         MemoryScopeQuarantineEntity::class,
         ReflectionJobEntity::class
     ],
-    version = 19,
+    version = 20,
 )
 @TypeConverters(VectorMemoryConverters::class, AppTypeConverters::class)
 abstract class AppDatabase : RoomDatabase() {
@@ -123,9 +123,9 @@ abstract class AppDatabase : RoomDatabase() {
                         APP_MIGRATION_15_16,
                         APP_MIGRATION_16_17,
                         APP_MIGRATION_17_18,
-                        APP_MIGRATION_18_19
+                        APP_MIGRATION_18_19,
+                        APP_MIGRATION_19_20
                     )
-                    .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                 INSTANCE = instance
                 instance

@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.companion.cc.domain.model.BackdropTarget
 import com.companion.cc.ui.components.UtilityDivider
@@ -58,6 +59,8 @@ fun SettingsScreen(
 ) {
     val apiKey by viewModel.apiKey.collectAsStateWithLifecycle()
     val notificationsOn by viewModel.notificationsEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val quietHoursStart by viewModel.quietHoursStart.collectAsStateWithLifecycle()
+    val quietHoursEnd by viewModel.quietHoursEnd.collectAsStateWithLifecycle()
     val baseUrl by viewModel.baseUrl.collectAsStateWithLifecycle()
     val model by viewModel.model.collectAsStateWithLifecycle()
     val availableModels by viewModel.availableModels.collectAsStateWithLifecycle()
@@ -99,6 +102,7 @@ fun SettingsScreen(
     var selfHostedPairingCode by remember { mutableStateOf("") }
     var backdropPickerTarget by remember { mutableStateOf<BackdropTarget?>(null) }
     var avatarDialog by remember { mutableStateOf<AvatarTarget?>(null) }
+    var showQuietHoursDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(apiKey) { apiKeyInput = apiKey.orEmpty() }
     LaunchedEffect(baseUrl) { baseUrlInput = baseUrl }
@@ -178,7 +182,7 @@ fun SettingsScreen(
                             isValidating = isValidating,
                             validationMessage = validationMessage,
                             currentProvider = currentProvider,
-                            onValidate = { viewModel.validateAndConfigureApiKey(apiKeyInput, null) }
+                            onValidate = { viewModel.validateAndConfigureApiKey(apiKeyInput, baseUrlInput) }
                         )
                         AdvancedSettingsSection(baseUrlInput) { baseUrlInput = it }
                     }
@@ -524,9 +528,81 @@ fun SettingsScreen(
                             enabled = true
                         )
                     }
+                    UtilityDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pressableV5({ showQuietHoursDialog = true }, isNight = night)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "免打扰时段",
+                                fontSize = (14.5f * com.companion.cc.ui.theme.LocalFontScale.current).sp,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = (19f * com.companion.cc.ui.theme.LocalFontScale.current).sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "${hourLabel(quietHoursStart)} – ${hourLabel(quietHoursEnd)} · 这段时间 TA 不会主动开口",
+                                fontSize = (11.5f * com.companion.cc.ui.theme.LocalFontScale.current).sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             item { Spacer(Modifier.height(16.dp)) }
+        }
+
+        if (showQuietHoursDialog) {
+            var startHour by remember { mutableFloatStateOf(quietHoursStart.toFloat()) }
+            var endHour by remember { mutableFloatStateOf(quietHoursEnd.toFloat()) }
+            AlertDialog(
+                onDismissRequest = { showQuietHoursDialog = false },
+                title = { Text("免打扰时段") },
+                text = {
+                    Column {
+                        Text("开始：${hourLabel(startHour.roundToInt())}")
+                        Slider(
+                            value = startHour,
+                            onValueChange = { startHour = it },
+                            valueRange = 0f..23f,
+                            steps = 22
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("结束：${hourLabel(endHour.roundToInt())}")
+                        Slider(
+                            value = endHour,
+                            onValueChange = { endHour = it },
+                            valueRange = 0f..23f,
+                            steps = 22
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "这段时间内不会发送主动消息；你自己发起的对话不受影响。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.saveQuietHours(startHour.roundToInt(), endHour.roundToInt())
+                        showQuietHoursDialog = false
+                    }) { Text("保存") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showQuietHoursDialog = false }) { Text("取消") }
+                }
+            )
         }
 
         avatarDialog?.let { target ->
@@ -691,3 +767,5 @@ private fun V7SRow(
         }
     }
 }
+
+private fun hourLabel(hour: Int): String = "%02d:00".format(hour.coerceIn(0, 23))

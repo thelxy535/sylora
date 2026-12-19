@@ -11,10 +11,9 @@ import com.companion.cc.domain.memory.ReflectionWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import javax.inject.Inject
 
 /** Enqueues one recoverable reflection job per source cursor and policy version. */
-class ReflectionJobScheduler @Inject constructor(
+class ReflectionJobScheduler(
     private val jobDao: ReflectionJobDao,
     @ApplicationContext private val context: Context?
 ) {

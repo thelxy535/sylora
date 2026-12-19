@@ -12,7 +12,7 @@
 - 聊天上下文与界面展示窗口解耦，历史消息不会因显示窗口滚动而直接丢失
 - API 配置支持 OpenAI 兼容 Base URL，并补充本地测试和错误处理
 
-### ✅ 验证
+### 验证（发布前在具备 JDK 17 与 Android SDK 的机器运行）
 
 - `:app:testDebugUnitTest`
 - `:app:lintDebug`

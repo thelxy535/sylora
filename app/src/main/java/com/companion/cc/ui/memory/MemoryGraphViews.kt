@@ -2,6 +2,7 @@ package com.companion.cc.ui.memory
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,7 +42,11 @@ internal enum class MemoryTreeMode(val label: String) {
 }
 
 @Composable
-internal fun MemoryGraphView(graph: GraphSnapshot?, modifier: Modifier = Modifier) {
+internal fun MemoryGraphView(
+    graph: GraphSnapshot?,
+    modifier: Modifier = Modifier,
+    onNodeClick: (String) -> Unit = {},
+) {
     if (graph == null || graph.nodes.isEmpty()) {
         EmptyMemoryGraph(modifier)
         return
@@ -79,7 +84,7 @@ internal fun MemoryGraphView(graph: GraphSnapshot?, modifier: Modifier = Modifie
                 }
 
                 Canvas(Modifier.fillMaxSize()) {
-                    graph.edges.forEach { edge ->
+                    graph.edges.filter { it.status == "active" }.forEach { edge ->
                         val from = nodes.indexOfFirst { it.id == edge.fromNodeId }
                         val to = nodes.indexOfFirst { it.id == edge.toNodeId }
                         if (from >= 0 && to >= 0) {
@@ -101,6 +106,7 @@ internal fun MemoryGraphView(graph: GraphSnapshot?, modifier: Modifier = Modifie
                         title = node.title,
                         subtitle = "${node.kind} · ${node.confidence.formatPercent()}",
                         width = cardWidth,
+                        onClick = { onNodeClick(node.id) },
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .offset(
@@ -123,7 +129,11 @@ private fun graphCardWidth(
     .coerceAtMost(176.dp)
 
 @Composable
-internal fun MemoryTimelineView(graph: GraphSnapshot?, modifier: Modifier = Modifier) {
+internal fun MemoryTimelineView(
+    graph: GraphSnapshot?,
+    modifier: Modifier = Modifier,
+    onNodeClick: (String) -> Unit = {},
+) {
     if (graph == null || graph.nodes.isEmpty()) {
         EmptyMemoryGraph(modifier)
         return
@@ -135,7 +145,7 @@ internal fun MemoryTimelineView(graph: GraphSnapshot?, modifier: Modifier = Modi
     ) {
         items(graph.nodes, key = { it.id }) { node ->
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().clickable { onNodeClick(node.id) }.padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -165,9 +175,16 @@ private fun EmptyMemoryGraph(modifier: Modifier) {
 }
 
 @Composable
-private fun MemoryGraphNodeCard(title: String, subtitle: String, width: Dp, modifier: Modifier) {
+private fun MemoryGraphNodeCard(
+    title: String,
+    subtitle: String,
+    width: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
     Column(
         modifier = modifier
+            .clickable(onClick = onClick)
             .width(width)
             .height(84.dp)
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))

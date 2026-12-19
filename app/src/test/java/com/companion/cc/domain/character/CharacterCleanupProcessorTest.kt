@@ -57,6 +57,20 @@ class CharacterCleanupProcessorTest {
     }
 
     @Test
+    fun exhaustingRetriesMarksTaskFailedInsteadOfRetryingForever() = runTest {
+        val task = task().copy(attempts = 4)
+        whenever(dao.findPending("user-1")).thenReturn(listOf(task))
+        whenever(cleaner.cleanup(task)).thenThrow(IllegalStateException("avatar unavailable"))
+
+        processor.processPending("user-1", now = 35L)
+
+        val updated = argumentCaptor<CharacterCleanupTaskEntity>()
+        verify(dao).update(updated.capture())
+        assertEquals("failed", updated.firstValue.status)
+        assertEquals(5, updated.firstValue.attempts)
+    }
+
+    @Test
     fun processPendingReportsWhetherRetryWorkRemains() = runTest {
         val successful = task().copy(id = "success")
         val failed = task().copy(id = "failed")

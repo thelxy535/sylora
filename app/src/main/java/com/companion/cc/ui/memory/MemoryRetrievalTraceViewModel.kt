@@ -16,6 +16,8 @@ import javax.inject.Inject
 
 data class MemoryRetrievalTraceSelection(
     val nodeId: String,
+    val title: String = "",
+    val content: String = "",
     val explanation: String
 )
 
@@ -53,11 +55,24 @@ class MemoryRetrievalTraceViewModel @Inject constructor(
                 state = MemoryRetrievalTraceState()
                 return@launch
             }
+            val parsed = parseSelections(trace.selectedNodeIdsJson, trace.explanationJson)
+            val nodes = runCatching {
+                repository.getNodesByIds(
+                    MemoryScopeKey.forCharacter(userId, companionId),
+                    parsed.map { it.nodeId }
+                ).associateBy { it.id }
+            }.getOrDefault(emptyMap())
             state = MemoryRetrievalTraceState(
                 traceId = trace.id,
                 query = trace.query,
                 durationMs = trace.durationMs,
-                selections = parseSelections(trace.selectedNodeIdsJson, trace.explanationJson)
+                selections = parsed.map { selection ->
+                    val node = nodes[selection.nodeId]
+                    selection.copy(
+                        title = node?.title.orEmpty(),
+                        content = node?.content.orEmpty()
+                    )
+                }
             )
         }
     }
@@ -102,7 +117,10 @@ class MemoryRetrievalTraceViewModel @Inject constructor(
             Gson().fromJson(explanationJson, Array<String>::class.java)?.toList().orEmpty()
         }.getOrDefault(emptyList())
         return nodeIds.mapIndexed { index, nodeId ->
-            MemoryRetrievalTraceSelection(nodeId, explanations.getOrElse(index) { "" })
+            MemoryRetrievalTraceSelection(
+                nodeId = nodeId,
+                explanation = explanations.getOrElse(index) { "" }
+            )
         }
     }
 }

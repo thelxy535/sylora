@@ -73,6 +73,18 @@ class SettingsViewModel @Inject constructor(
         true
     )
 
+    val quietHoursStart = settingsManager.quietHoursStartFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        22
+    )
+
+    val quietHoursEnd = settingsManager.quietHoursEndFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        8
+    )
+
     val tactileIntensity = settingsManager.tactileIntensityFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -200,13 +212,18 @@ class SettingsViewModel @Inject constructor(
      */
     fun saveVisionApiKey(visionApiKey: String) {
         viewModelScope.launch {
-            settingsManager.saveVisionApiKey(visionApiKey)
-            _visionApiKeySaved.value = true
-            android.util.Log.d("SettingsViewModel", "视觉 API Key 已保存")
+            try {
+                settingsManager.saveVisionApiKey(visionApiKey)
+                _visionApiKeySaved.value = true
+                android.util.Log.d("SettingsViewModel", "视觉 API Key 已保存")
 
-            // 3秒后重置状态
-            kotlinx.coroutines.delay(3000)
-            _visionApiKeySaved.value = false
+                // 3秒后重置状态
+                kotlinx.coroutines.delay(3000)
+                _visionApiKeySaved.value = false
+            } catch (error: Exception) {
+                _visionApiKeySaved.value = false
+                _validationMessage.value = "❌ 视觉 API Key 保存失败：${error.message}"
+            }
         }
     }
 
@@ -254,13 +271,17 @@ class SettingsViewModel @Inject constructor(
      */
     fun setCustomProvider(provider: AIProvider, apiKey: String, baseUrl: String) {
         viewModelScope.launch {
-            settingsManager.saveApiKey(apiKey)
-            settingsManager.saveBaseUrl(baseUrl)
-            _currentProvider.value = provider
-            _availableModels.value = provider.models
+            try {
+                settingsManager.saveApiKey(apiKey)
+                settingsManager.saveBaseUrl(baseUrl)
+                _currentProvider.value = provider
+                _availableModels.value = provider.models
 
-            if (provider.models.isNotEmpty()) {
-                settingsManager.saveModel(provider.models.first())
+                if (provider.models.isNotEmpty()) {
+                    settingsManager.saveModel(provider.models.first())
+                }
+            } catch (error: Exception) {
+                _validationMessage.value = "❌ 配置保存失败：${error.message}"
             }
         }
     }
@@ -367,6 +388,12 @@ class SettingsViewModel @Inject constructor(
     fun saveNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsManager.saveNotificationsEnabled(enabled)
+        }
+    }
+
+    fun saveQuietHours(startHour: Int, endHour: Int) {
+        viewModelScope.launch {
+            settingsManager.saveQuietHours(startHour, endHour)
         }
     }
 

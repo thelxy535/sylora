@@ -34,6 +34,7 @@ fun MemoryRetrievalTraceScreen(
     companionId: String,
     traceId: String,
     onNavigateBack: () -> Unit,
+    onOpenDetail: (String) -> Unit = {},
     viewModel: MemoryRetrievalTraceViewModel = hiltViewModel()
 ) {
     LaunchedEffect(companionId, traceId) { viewModel.load(companionId, traceId) }
@@ -72,7 +73,11 @@ fun MemoryRetrievalTraceScreen(
                     }
                 }
                 items(state.selections, key = { it.nodeId }) { selection ->
-                    UtilitySection(title = selection.nodeId) {
+                    UtilitySection(title = selection.title.ifBlank { selection.nodeId }) {
+                        if (selection.content.isNotBlank()) {
+                            Text(selection.content)
+                            UtilityDivider()
+                        }
                         if (selection.explanation.isNotBlank()) {
                             Text(selection.explanation)
                             UtilityDivider()
@@ -91,6 +96,12 @@ fun MemoryRetrievalTraceScreen(
                                     height = 40.dp,
                                     destructive = true
                                 )
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenDetail(selection.nodeId) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("查看记忆详情")
                             }
                     }
                 }

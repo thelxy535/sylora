@@ -2,9 +2,13 @@ package com.companion.cc.data.local.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "messages")
+@Entity(
+    tableName = "messages",
+    indices = [Index(value = ["user_id", "companion_id", "timestamp"])]
+)
 data class MessageEntity(
     @PrimaryKey
     val id: String,

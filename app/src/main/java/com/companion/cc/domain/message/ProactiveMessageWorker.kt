@@ -8,7 +8,7 @@ import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.CharacterReplyAssembler
 import com.companion.cc.domain.character.InnerStateRepository
-import com.companion.cc.domain.character.CompanionRhythm
+import com.companion.cc.domain.character.CompanionRhythmDefaults
 import com.companion.cc.domain.character.CompanionMindEngine
 import com.companion.cc.domain.character.SceneContinuityPolicy
 import com.companion.cc.domain.character.ActionContinuityPolicy
@@ -25,15 +25,14 @@ import com.companion.cc.util.NotificationHelper
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.time.LocalDateTime
-import kotlinx.coroutines.flow.first
 
 /**
- * V9PM 主动消息 v1：TA 先开口
+ * V9PM 主动消息 v2：TA 先开口
  *
- * 触发规则：时段窗口 9–11 / 20–22；静默 22:30–8:00（窗口外一律不打扰）；
- * 24h ≤2 条且间隔 ≥4h；总开关 SettingsManager.isNotificationPrefEnabled。
+ * 触发条件由角色自身的清醒节奏、用户静默时段、打扰成本、未回复次数共同决定；
+ * 每个角色独立计数，默认 24h ≤2 条且间隔 ≥5h，打扰成本高的角色更少更慢。
  * 消息以 ASSISTANT 角色入库（timestamp=now），用户打开 App 时已在对话流里；
- * 通知文案 = 消息内容本身（像微信）。
+ * 通知文案 = 消息内容本身（像微信），前台不重复提示。
  */
 @HiltWorker
 class ProactiveMessageWorker @AssistedInject constructor(
@@ -47,75 +46,95 @@ class ProactiveMessageWorker @AssistedInject constructor(
     private val emotionalEngine: EmotionalEngine,
     private val characterRepository: CustomCharacterRepository,
     private val innerStateRepository: InnerStateRepository,
+    private val settingsManager: SettingsManager,
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
         val context = applicationContext
-        if (!SettingsManager.isNotificationPrefEnabled(context)) return Result.success()
-
-        val now = LocalDateTime.now()
-        val hourOfDay = now.hour + now.minute / 60.0
-
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val today = now.toLocalDate().toString()
-        val sentToday = if (prefs.getString(KEY_DATE, null) == today) prefs.getInt(KEY_COUNT, 0) else 0
-        if (sentToday >= MAX_PER_DAY) return Result.success()
-        val lastAt = prefs.getLong(KEY_LAST_AT, 0L)
-        if (System.currentTimeMillis() - lastAt < MIN_GAP_MS) return Result.success()
+        if (!settingsManager.isNotificationEnabled()) return Result.success()
 
         val userId = runCatching { currentUserProvider.requireUserId() }.getOrNull()
             ?: return Result.success()
-
-        // v1：发给最近对话过的那个 TA（多角色轮换策略留给 v2）
+        // 只评估最近对话过的角色；每个角色有独立的节奏、额度和冷却。
         val companionId = messageRepository.getLatestCompanionId(userId)
             ?: return Result.success()
 
-        // V9PM 可靠性修复：脾气是内存态，进程重启后为默认值——主动决策前按角色人格重新注册
-        runCatching {
-            characterRepository.getCharacterByIdForUser(companionId, userId)?.let { custom ->
-                emotionalEngine.setTemperament(
-                    companionId,
-                    TemperamentProfile.fromPersonality(custom.personality)
-                )
-            }
+        val customCharacter = runCatching {
+            characterRepository.getCharacterByIdForUser(companionId, userId)
+        }.getOrNull()
+        // 脾气是内存态，进程重启后为默认值——主动决策前按角色人格重新注册。
+        customCharacter?.let { custom ->
+            emotionalEngine.setTemperament(
+                companionId,
+                TemperamentProfile.fromPersonality(custom.personality)
+            )
+        }
+        val temperament = emotionalEngine.temperamentFor(companionId)
+        val rhythm = customCharacter?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId)
+
+        val now = LocalDateTime.now()
+        val hourOfDay = now.hour + now.minute / 60.0
+        // 先尊重角色自己的睡眠窗口，再叠加用户设置的静默时段。
+        if (rhythm.isRestingAt(hourOfDay.toFloat())) return Result.success()
+        val (quietStart, quietEnd) = settingsManager.quietHours()
+        if (ProactiveEngine.isInQuietHours(hourOfDay, quietStart, quietEnd)) return Result.success()
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val scopedKey = "$userId:$companionId"
+        val today = now.toLocalDate().toString()
+        val dailyCap = when {
+            temperament.interruptionCost >= 0.7f -> 1
+            temperament.interruptionCost >= 0.4f -> 2
+            else -> 3
+        }
+        val sentToday = if (prefs.getString(scoped(scopedKey, KEY_DATE), null) == today) {
+            prefs.getInt(scoped(scopedKey, KEY_COUNT), 0)
+        } else 0
+        if (sentToday >= dailyCap) return Result.success()
+
+        // getLatestMessagesOnce 按时间升序返回，这里从最新一条向前看。
+        val recentNewestFirst = messageRepository
+            .getLatestMessagesOnce(userId, companionId, limit = 8)
+            .asReversed()
+        // 连续两条主动消息都没得到回应时，先停下来，避免把沉默变成压力。
+        val unanswered = recentNewestFirst.takeWhile { it.role != MessageRole.USER }
+            .count { it.origin == "proactive" }
+        if (unanswered >= 2) return Result.success()
+
+        val baseGapHours = (4.0 + temperament.interruptionCost * 3.0 - temperament.shareImpulse)
+            .coerceIn(3.0, 8.0)
+        val gapHours = baseGapHours * (1.0 + unanswered * 0.5)
+        val lastProactiveAt = prefs.getLong(scoped(scopedKey, KEY_LAST_AT), 0L)
+        if (System.currentTimeMillis() - lastProactiveAt < (gapHours * 3_600_000L).toLong()) {
+            return Result.success()
         }
 
-        // 主动性决策：由脾气（粘人度）+ 心情/态度/压力 + 距离上次聊天时长共同决定
-        val temperament = emotionalEngine.temperamentFor(companionId)
+        // 主动消息不重置“多久没聊天”；只以真实对话计时。
+        val sinceLastChatMs = recentNewestFirst.firstOrNull { it.origin != "proactive" }
+            ?.let { System.currentTimeMillis() - it.timestamp } ?: 0L
         val emotionalState = emotionalEngine.getEmotionalState(userId, companionId)
-        val latestChatAt = messageRepository.observeLatestMessage(userId, companionId).first()?.timestamp ?: 0L
-        val sinceLastMs = System.currentTimeMillis() - latestChatAt
         val innerState = innerStateRepository.load(userId, companionId)
-        val rhythm = runCatching {
-            characterRepository.getCharacterByIdForUser(companionId, userId)?.rhythm
-        }.getOrNull() ?: when {
-            companionId.contains("muse", ignoreCase = true) -> CompanionRhythm.nightOwl()
-            companionId.contains("xiaocan", ignoreCase = true) -> CompanionRhythm(
-                socialBattery = 0.82f,
-                memoryStickiness = 0.58f,
-                recoverySpeed = 0.72f
-            )
-            else -> CompanionRhythm()
-        }
         val advanced = CompanionMindEngine.advance(
             previous = innerState,
             emotionalState = emotionalState,
             rhythm = rhythm,
             nowHour = hourOfDay,
-            elapsedMs = sinceLastMs
+            elapsedMs = sinceLastChatMs.coerceAtLeast(0L)
         )
         innerStateRepository.save(userId, companionId, advanced.state)
         val decision = ProactiveEngine.decide(
             temperament = temperament,
             state = emotionalState,
-            sinceLastChatMs = sinceLastMs.coerceAtLeast(0L),
+            sinceLastChatMs = sinceLastChatMs.coerceAtLeast(0L),
             nowHour = hourOfDay,
+            quietHoursStart = quietStart,
+            quietHoursEnd = quietEnd,
             rhythm = rhythm,
             innerState = advanced.state
         )
         if (!decision.shouldReachOut) return Result.success()
 
-        val used = prefs.getString(KEY_USED, "")
+        val used = prefs.getString(scoped(scopedKey, KEY_USED), "")
             ?.split(SEP)
             ?.filter { it.isNotBlank() }
             .orEmpty()
@@ -157,15 +176,15 @@ class ProactiveMessageWorker @AssistedInject constructor(
         )
 
         prefs.edit()
-            .putLong(KEY_LAST_AT, System.currentTimeMillis())
-            .putString(KEY_DATE, today)
-            .putInt(KEY_COUNT, sentToday + 1)
-            .putString(KEY_USED, (used + parsed.dialogue).takeLast(10).joinToString(SEP))
+            .putLong(scoped(scopedKey, KEY_LAST_AT), System.currentTimeMillis())
+            .putString(scoped(scopedKey, KEY_DATE), today)
+            .putInt(scoped(scopedKey, KEY_COUNT), sentToday + 1)
+            .putString(scoped(scopedKey, KEY_USED), (used + parsed.dialogue).takeLast(10).joinToString(SEP))
             .apply()
 
         NotificationHelper.sendProactiveMessageNotification(
             context,
-            pickedCompanionName(companionId),
+            displayName(customCharacter?.name, companionId),
             parsed.dialogue,
             companionId
         )
@@ -223,11 +242,16 @@ class ProactiveMessageWorker @AssistedInject constructor(
         ).trim().takeIf { it.isNotBlank() && it.length <= 160 }
     }.getOrNull()
 
-    private fun pickedCompanionName(companionId: String): String = when {
-        companionId.contains("muse", ignoreCase = true) -> "缪斯"
-        companionId.contains("xiaocan", ignoreCase = true) -> "小璨"
-        else -> "TA"
+    private fun displayName(customName: String?, companionId: String): String {
+        if (!customName.isNullOrBlank()) return customName
+        return when {
+            companionId.contains("muse", ignoreCase = true) -> "缪斯"
+            companionId.contains("xiaocan", ignoreCase = true) -> "小璨"
+            else -> "TA"
+        }
     }
+
+    private fun scoped(key: String, field: String) = "$key:$field"
 
     private companion object {
         const val PREFS_NAME = "proactive_messages"
@@ -236,7 +260,5 @@ class ProactiveMessageWorker @AssistedInject constructor(
         const val KEY_COUNT = "proactive_count_today"
         const val KEY_USED = "proactive_used_recent"
         const val SEP = "\u0001"
-        const val MAX_PER_DAY = 2
-        const val MIN_GAP_MS = 4L * 3_600_000L
     }
 }

@@ -12,9 +12,27 @@ data class CompanionRhythm(
     val memoryStickiness: Float = 0.5f,
     val recoverySpeed: Float = 0.5f
 ) {
+    /** True inside the character's sleep window, including windows that cross midnight. */
+    fun isRestingAt(hour: Float): Boolean =
+        if (sleepHour > wakeHour) hour >= sleepHour || hour < wakeHour
+        else hour >= sleepHour && hour < wakeHour
+
     companion object {
         fun earlyRiser() = CompanionRhythm(wakeHour = 6.5f, sleepHour = 22f, socialBattery = 0.65f, recoverySpeed = 0.65f)
         fun nightOwl() = CompanionRhythm(wakeHour = 10f, sleepHour = 2f, socialBattery = 0.7f, memoryStickiness = 0.65f)
+    }
+}
+
+/** Single source of truth for built-in character rhythms. */
+object CompanionRhythmDefaults {
+    fun forCharacter(companionId: String): CompanionRhythm = when {
+        companionId.contains("muse", ignoreCase = true) -> CompanionRhythm.nightOwl()
+        companionId.contains("xiaocan", ignoreCase = true) -> CompanionRhythm(
+            socialBattery = 0.82f,
+            memoryStickiness = 0.58f,
+            recoverySpeed = 0.72f
+        )
+        else -> CompanionRhythm()
     }
 }
 
@@ -29,9 +47,7 @@ object CompanionMindEngine {
         elapsedMs: Long
     ): MindAdvanceResult {
         val hour = nowHour.toFloat()
-        val isRestWindow = if (rhythm.sleepHour > rhythm.wakeHour) {
-            hour >= rhythm.sleepHour || hour < rhythm.wakeHour
-        } else hour >= rhythm.sleepHour && hour < rhythm.wakeHour
+        val isRestWindow = rhythm.isRestingAt(hour)
         val elapsedHours = (elapsedMs.coerceAtLeast(0L) / 3_600_000f).coerceAtMost(24f)
         val targetEnergy = if (isRestWindow) 0.28f else 0.72f
         val energy = (emotionalState.energy * 0.55f + targetEnergy * 0.45f - elapsedHours * 0.008f)

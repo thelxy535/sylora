@@ -44,19 +44,17 @@ class CharacterCascadeDeletionTest {
     }
 
     @Test
-    fun `deleteCharacter delegates to atomic service before clearing runtime caches`() = runTest {
+    fun `deleteCharacter delegates runtime cache invalidation to the deletion service`() = runTest {
         whenever(deletionService.delete(testUserId, testCharacterId)).thenReturn(
             Result.success(CharacterDeletionResult("capsule-1", "token"))
         )
 
         manager.deleteCharacter(testUserId, testCharacterId)
 
-        inOrder(deletionService, personalityManager, memoryLayerManager, vectorMemoryManager) {
-            verify(deletionService).delete(testUserId, testCharacterId)
-            verify(personalityManager).removeResolvedConfig(testCharacterId)
-            verify(memoryLayerManager).invalidateCharacter(testUserId, testCharacterId)
-            verify(vectorMemoryManager).clear(testUserId, testCharacterId)
-        }
+        verify(deletionService).delete(testUserId, testCharacterId)
+        verify(personalityManager, org.mockito.kotlin.never()).removeResolvedConfig(testCharacterId)
+        verify(memoryLayerManager, org.mockito.kotlin.never()).invalidateCharacter(testUserId, testCharacterId)
+        verify(vectorMemoryManager, org.mockito.kotlin.never()).clear(testUserId, testCharacterId)
     }
 
     @Test

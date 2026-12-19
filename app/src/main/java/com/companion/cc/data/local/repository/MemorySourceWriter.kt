@@ -6,8 +6,10 @@ import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.Message
 import java.security.MessageDigest
 import javax.inject.Inject
+import javax.inject.Singleton
 
 /** Persists immutable conversation episodes as auditable memory sources. */
+@Singleton
 class MemorySourceWriter @Inject constructor(
     private val sourceDao: MemorySourceDao
 ) {

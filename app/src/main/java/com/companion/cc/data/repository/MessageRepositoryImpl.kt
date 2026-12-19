@@ -45,8 +45,9 @@ class MessageRepositoryImpl @Inject constructor(
 
     override suspend fun getProactiveMessagesOnce(
         userId: String,
-        companionId: String
-    ): List<Message> = messageDao.getProactiveMessagesOnce(userId, companionId)
+        companionId: String,
+        limit: Int
+    ): List<Message> = messageDao.getProactiveMessagesOnce(userId, companionId, limit)
         .map { it.toDomain() }
 
     override suspend fun getAllMessagesOnce(
@@ -55,11 +56,26 @@ class MessageRepositoryImpl @Inject constructor(
     ): List<Message> = messageDao.getAllMessagesOnce(userId, companionId)
         .map { it.toDomain() }
 
+    override suspend fun getMessagesBetweenOnce(
+        userId: String,
+        companionId: String,
+        fromInclusive: Long,
+        toInclusive: Long,
+        limit: Int
+    ): List<Message> = messageDao.getMessagesBetween(
+        userId = userId,
+        companionId = companionId,
+        fromInclusive = fromInclusive,
+        toInclusive = toInclusive,
+        limit = limit
+    ).map { it.toDomain() }
+
     override suspend fun searchMessagesOnce(
         userId: String,
         companionId: String?,
-        query: String
-    ): List<Message> = messageDao.searchMessagesOnce(userId, companionId, query)
+        query: String,
+        limit: Int
+    ): List<Message> = messageDao.searchMessagesOnce(userId, companionId, query, limit)
         .map { it.toDomain() }
         .reversed()
 
@@ -72,6 +88,12 @@ class MessageRepositoryImpl @Inject constructor(
 
     override suspend fun saveMessages(messages: List<Message>) {
         messageDao.insertMessages(messages.map { it.toEntity() })
+    }
+
+    override suspend fun saveMessagesIgnoringExisting(messages: List<Message>): Int {
+        if (messages.isEmpty()) return 0
+        return messageDao.insertMessagesIgnoringExisting(messages.map { it.toEntity() })
+            .count { it != -1L }
     }
 
     override suspend fun getLatestCompanionId(userId: String): String? =

@@ -14,7 +14,8 @@ import org.mockito.kotlin.whenever
 class ExportDataUseCaseTest {
     private val repository = mock<MessageRepository>()
     private val settings = mock<SettingsManager>()
-    private val useCase = ExportDataUseCase(repository, settings)
+    private val characters = mock<com.companion.cc.domain.repository.CustomCharacterRepository>()
+    private val useCase = ExportDataUseCase(repository, settings, characters)
 
     @Test
     fun exportDoesNotIncludeApiKey() = runTest {
@@ -23,6 +24,7 @@ class ExportDataUseCaseTest {
         whenever(settings.baseUrlFlow).thenReturn(flowOf("https://example.test"))
         whenever(settings.modelFlow).thenReturn(flowOf("model"))
         whenever(repository.getAllMessages("user-1")).thenReturn(flowOf(emptyList()))
+        whenever(characters.getCharactersByUser("user-1")).thenReturn(flowOf(emptyList()))
 
         val export = useCase()
         val payload = Json.decodeFromString(ExportData.serializer(), export)

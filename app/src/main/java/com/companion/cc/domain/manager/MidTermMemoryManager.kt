@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,7 +27,7 @@ class MidTermMemoryManager @Inject constructor(
 ) {
     // 摘要缓存
     // Key: "userId:companionId:date"
-    private val summaryCache = mutableMapOf<String, MemoryLayered.MidTerm>()
+    private val summaryCache = ConcurrentHashMap<String, MemoryLayered.MidTerm>()
 
     /**
      * 获取中期记忆（最近N天的摘要）
@@ -83,13 +84,14 @@ class MidTermMemoryManager @Inject constructor(
         startTime: Long,
         endTime: Long
     ): MemoryLayered.MidTerm? {
-        // 获取这一天的所有消息
-        val messages = messageRepository.getAllMessagesOnce(
+        // 只读取这一天的有界区间；不再全表加载后再过滤。
+        val messages = messageRepository.getMessagesBetweenOnce(
             userId = userId,
-            companionId = companionId
-        ).filter { message ->
-            message.timestamp in startTime..endTime
-        }
+            companionId = companionId,
+            fromInclusive = startTime,
+            toInclusive = endTime,
+            limit = MAX_MESSAGES_PER_DAY
+        )
 
         if (messages.isEmpty()) {
             return null
@@ -249,8 +251,10 @@ class MidTermMemoryManager @Inject constructor(
         val ranges = mutableListOf<Triple<String, Long, Long>>()
         val calendar = Calendar.getInstance()
         val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        // 今天仍在进行中，摘要只覆盖已经结束的完整日期，避免跨午夜缓存过期。
+        calendar.add(Calendar.DAY_OF_MONTH, -1)
 
-        for (i in 0 until days) {
+        for (i in 0 until days.coerceIn(1, 14)) {
             // 设置为当天的开始
             calendar.set(Calendar.HOUR_OF_DAY, 0)
             calendar.set(Calendar.MINUTE, 0)
@@ -295,5 +299,9 @@ class MidTermMemoryManager @Inject constructor(
      */
     fun clearAllCache() {
         summaryCache.clear()
+    }
+
+    private companion object {
+        const val MAX_MESSAGES_PER_DAY = 400
     }
 }

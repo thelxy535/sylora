@@ -174,7 +174,10 @@ fun NavGraph(
                     companionId = companionId,
                     onNavigateBack = { navController.navigateUp() },
                     onNavigateToReview = { navController.navigate(Screen.MemoryReview.createRoute(companionId)) },
-                    onNavigateToLibrary = { navController.navigate(Screen.MemoryLibrary.createRoute(companionId)) }
+                    onNavigateToLibrary = { navController.navigate(Screen.MemoryLibrary.createRoute(companionId)) },
+                    onNavigateToDetail = { nodeId ->
+                        navController.navigate(Screen.MemoryDetail.createRoute(companionId, nodeId))
+                    }
                 )
             }
         }
@@ -247,7 +250,10 @@ fun NavGraph(
                 MemoryRetrievalTraceScreen(
                     companionId = companionId,
                     traceId = traceId,
-                    onNavigateBack = { navController.navigateUp() }
+                    onNavigateBack = { navController.navigateUp() },
+                    onOpenDetail = { nodeId ->
+                        navController.navigate(Screen.MemoryDetail.createRoute(companionId, nodeId))
+                    }
                 )
             }
         }

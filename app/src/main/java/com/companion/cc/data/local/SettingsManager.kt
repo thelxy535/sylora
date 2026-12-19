@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -38,19 +39,53 @@ class SettingsManager @Inject constructor(
 ) {
     companion object {
         const val ENCRYPTED_VALUE_PREFIX = "keystore:"
-            private val NOTIFICATIONS_ENABLED_KEY = booleanPreferencesKey("notifications_enabled")
 
-            /**
-             * V7 设置页通知开关（同步读取，供通知发送方门控）。
-             * DataStore 实例与 SettingsManager 相同（"settings" 文件），超时兜底返回 true。
-             */
-            fun isNotificationPrefEnabled(context: Context): Boolean = try {
-                kotlinx.coroutines.runBlocking {
-                    kotlinx.coroutines.withTimeoutOrNull(500) {
-                        context.dataStore.data.first()[NOTIFICATIONS_ENABLED_KEY] ?: true
-                    } ?: true
-                }
-            } catch (e: Exception) { true }
+        @Volatile private var cachedApiKey: String? = null
+        @Volatile private var apiKeyCacheReady = false
+        @Volatile private var notificationsEnabledCache = true
+        @Volatile private var notificationsCacheReady = false
+
+        /**
+         * Sync gate for notification senders. Reads a process-local cache so callers never
+         * block on DataStore I/O (the old implementation did runBlocking on the caller thread,
+         * including the main thread during startup).
+         */
+        fun isNotificationPrefEnabled(): Boolean = notificationsEnabledCache
+
+        internal fun cacheNotificationPreference(enabled: Boolean) {
+            notificationsEnabledCache = enabled
+            notificationsCacheReady = true
+        }
+    }
+
+    /** Warm the caches used by synchronous callers (AuthInterceptor, notification gates). */
+    suspend fun primeCaches() {
+        if (!apiKeyCacheReady) {
+            val loaded = runCatching { apiKeyFlow.first() }.getOrNull()?.takeIf { it.isNotBlank() }
+            // A saveApiKey() may have landed while this read was in flight; never overwrite it.
+            if (!apiKeyCacheReady) {
+                cachedApiKey = loaded
+                apiKeyCacheReady = true
+            }
+        }
+        if (!notificationsCacheReady) {
+            val loaded = runCatching { notificationsEnabledFlow.first() }.getOrDefault(true)
+            if (!notificationsCacheReady) {
+                notificationsEnabledCache = loaded
+                notificationsCacheReady = true
+            }
+        }
+    }
+
+    /** Non-blocking API-key read for OkHttp interceptors; reads DataStore at most once per process. */
+    fun currentApiKey(): String? {
+        if (!apiKeyCacheReady) {
+            cachedApiKey = runCatching {
+                kotlinx.coroutines.runBlocking { apiKeyFlow.first() }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            apiKeyCacheReady = true
+        }
+        return cachedApiKey
     }
 
     private object Keys {
@@ -67,6 +102,8 @@ class SettingsManager @Inject constructor(
         val TACTILE_INTENSITY = stringPreferencesKey("tactile_intensity")
         val MATERIAL_STYLE = stringPreferencesKey("material_style")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val QUIET_HOURS_START = intPreferencesKey("quiet_hours_start")
+        val QUIET_HOURS_END = intPreferencesKey("quiet_hours_end")
         val VISUAL_CUSTOMIZATION = stringPreferencesKey("visual_customization")
         val USER_AVATAR = stringPreferencesKey("user_avatar")  // 用户头像 URL
         val COMPANION_AVATAR_PREFIX = "companion_avatar_"  // AI 伴侣头像前缀
@@ -182,6 +219,27 @@ class SettingsManager @Inject constructor(
         preferences[Keys.NOTIFICATIONS_ENABLED] ?: true
     }
 
+    /** User do-not-disturb window; proactive contact never crosses it. */
+    val quietHoursStartFlow: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[Keys.QUIET_HOURS_START] ?: 22).coerceIn(0, 23)
+    }
+    val quietHoursEndFlow: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[Keys.QUIET_HOURS_END] ?: 8).coerceIn(0, 23)
+    }
+
+    suspend fun quietHours(): Pair<Int, Int> {
+        val preferences = context.dataStore.data.first()
+        return ((preferences[Keys.QUIET_HOURS_START] ?: 22).coerceIn(0, 23)) to
+            ((preferences[Keys.QUIET_HOURS_END] ?: 8).coerceIn(0, 23))
+    }
+
+    suspend fun saveQuietHours(startHour: Int, endHour: Int) {
+        context.dataStore.edit { preferences ->
+            preferences[Keys.QUIET_HOURS_START] = startHour.coerceIn(0, 23)
+            preferences[Keys.QUIET_HOURS_END] = endHour.coerceIn(0, 23)
+        }
+    }
+
     val tactileIntensityFlow: Flow<TactileIntensityPreference> = context.dataStore.data.map { preferences ->
         TactileIntensityPreferenceCodec.fromStoredValue(preferences[Keys.TACTILE_INTENSITY])
     }
@@ -254,17 +312,19 @@ class SettingsManager @Inject constructor(
     }
 
     suspend fun saveApiKey(apiKey: String) {
+        if (apiKey.isBlank()) {
+            cachedApiKey = null
+            apiKeyCacheReady = true
+            context.dataStore.edit { preferences -> preferences.remove(Keys.API_KEY) }
+            return
+        }
+        val encrypted = encryptionHelper.encrypt(apiKey)
+            ?: throw IllegalStateException("API Key 加密失败，请检查系统密钥服务后重试")
+        cachedApiKey = apiKey
+        apiKeyCacheReady = true
         context.dataStore.edit { preferences ->
-            // 加密 API Key
-            val encrypted = encryptionHelper.encrypt(apiKey)
-            if (encrypted != null) {
-                preferences[Keys.API_KEY] = encrypted
-                Logger.d("SettingsManager", "【加密】API Key 已加密保存")
-            } else {
-                // 加密失败，保存明文（降级处理）
-                Logger.w("SettingsManager", "【加密】API Key 加密失败，保存明文")
-                preferences[Keys.API_KEY] = apiKey
-            }
+            preferences[Keys.API_KEY] = encrypted
+            Logger.d("SettingsManager", "【加密】API Key 已加密保存")
         }
     }
 
@@ -281,17 +341,15 @@ class SettingsManager @Inject constructor(
     }
 
     suspend fun saveVisionApiKey(apiKey: String) {
+        if (apiKey.isBlank()) {
+            context.dataStore.edit { preferences -> preferences.remove(Keys.VISION_API_KEY) }
+            return
+        }
+        val encrypted = encryptionHelper.encrypt(apiKey)
+            ?: throw IllegalStateException("视觉 API Key 加密失败，请检查系统密钥服务后重试")
         context.dataStore.edit { preferences ->
-            // 加密 Vision API Key
-            val encrypted = encryptionHelper.encrypt(apiKey)
-            if (encrypted != null) {
-                preferences[Keys.VISION_API_KEY] = encrypted
-                Logger.d("SettingsManager", "【加密】视觉 API Key 已加密保存")
-            } else {
-                // 加密失败，保存明文（降级处理）
-                Logger.w("SettingsManager", "【加密】视觉 API Key 加密失败，保存明文")
-                preferences[Keys.VISION_API_KEY] = apiKey
-            }
+            preferences[Keys.VISION_API_KEY] = encrypted
+            Logger.d("SettingsManager", "【加密】视觉 API Key 已加密保存")
         }
     }
 
@@ -354,6 +412,7 @@ class SettingsManager @Inject constructor(
         context.dataStore.data.first()[Keys.NOTIFICATIONS_ENABLED] ?: true
 
     suspend fun saveNotificationsEnabled(enabled: Boolean) {
+        cacheNotificationPreference(enabled)
         context.dataStore.edit { preferences ->
             preferences[Keys.NOTIFICATIONS_ENABLED] = enabled
         }
@@ -452,20 +511,63 @@ class SettingsManager @Inject constructor(
         }
     }
 
-    /** Reset user preferences without changing the stable local identity. */
+    /** Remove every per-character DataStore value after a character is deleted. */
+    suspend fun clearCharacterData(userId: String, characterId: String) {
+        val scope = "$userId:$characterId"
+        val usagePrefix = "usage:$scope:"
+        val capabilityPrefix = "capability:$scope:"
+        val exactKeys = setOf(
+            "emotion_$scope",
+            "inner_state_$scope",
+            "${Keys.COMPANION_AVATAR_PREFIX}$characterId",
+            "${Keys.CONVERSATION_READ_AT_PREFIX}${userId}_${characterId}"
+        )
+        context.dataStore.edit { preferences ->
+            preferences.asMap().keys
+                .filter { key ->
+                    key.name in exactKeys ||
+                        key.name.startsWith(usagePrefix) ||
+                        key.name.startsWith(capabilityPrefix)
+                }
+                .forEach { key ->
+                    @Suppress("UNCHECKED_CAST")
+                    preferences.remove(key as Preferences.Key<Any>)
+                }
+        }
+    }
+
+    /** Reset connection/display preferences; per-character state is preserved. */
     suspend fun resetUserPreferences() {
         context.dataStore.edit { preferences ->
-            val userId = preferences[Keys.USER_ID]
-            val installationId = preferences[Keys.INSTALLATION_ID]
-            preferences.clear()
-            userId?.let { preferences[Keys.USER_ID] = it }
-            installationId?.let { preferences[Keys.INSTALLATION_ID] = it }
+            preferences.remove(Keys.API_KEY)
+            preferences.remove(Keys.BASE_URL)
+            preferences.remove(Keys.MODEL)
+            preferences.remove(Keys.VISION_API_KEY)
+            preferences.remove(Keys.VISION_SERVICE_MODE)
+            preferences.remove(Keys.SELF_HOSTED_DEVICE_TOKEN)
+            preferences.remove(Keys.THEME_MODE)
+            preferences.remove(Keys.FONT_SIZE)
+            preferences.remove(Keys.TACTILE_INTENSITY)
+            preferences.remove(Keys.MATERIAL_STYLE)
+            preferences.remove(Keys.NOTIFICATIONS_ENABLED)
+            preferences.remove(Keys.QUIET_HOURS_START)
+            preferences.remove(Keys.QUIET_HOURS_END)
+            preferences.remove(Keys.VISUAL_CUSTOMIZATION)
+            preferences.remove(Keys.USER_AVATAR)
         }
+        cachedApiKey = null
+        apiKeyCacheReady = true
+        notificationsEnabledCache = true
+        notificationsCacheReady = true
     }
 
     suspend fun clearAllSettings() {
         context.dataStore.edit { preferences ->
             preferences.clear()
         }
+        cachedApiKey = null
+        apiKeyCacheReady = true
+        notificationsEnabledCache = true
+        notificationsCacheReady = true
     }
 }

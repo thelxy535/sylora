@@ -136,7 +136,9 @@ object MemoryCapsuleV2Validator {
         }
         capsule.nodes.forEach { node ->
             require(node.id.isNotBlank()) { "Memory capsule node ID is required" }
-            require(node.status in setOf("active", "do_not_recall", "deleted")) {
+            require(node.status in setOf(
+                "active", "do_not_recall", "deleted", "superseded", "expired", "revoked"
+            )) {
                 "Memory capsule node has an invalid status"
             }
             require(node.scopeKey == capsule.scopeKey) {

@@ -24,4 +24,7 @@ interface ScheduleDao {
 
     @Query("SELECT * FROM schedules WHERE userId = :userId AND characterId = :characterId AND status = 'ACTIVE' AND nextRunAt <= :now ORDER BY nextRunAt ASC")
     suspend fun due(userId: String, characterId: String, now: Long): List<ScheduleEntity>
+
+    @Query("DELETE FROM schedules WHERE userId = :userId AND characterId = :characterId")
+    suspend fun deleteAllForUserAndCompanion(userId: String, characterId: String): Int
 }

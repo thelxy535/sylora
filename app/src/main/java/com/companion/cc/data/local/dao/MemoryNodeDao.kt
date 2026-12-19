@@ -25,6 +25,9 @@ interface MemoryNodeDao {
     @Query("SELECT * FROM memory_nodes WHERE scopeKey = :scopeKey AND id = :id")
     suspend fun findByIdForScope(scopeKey: String, id: String): MemoryNodeEntity?
 
+    @Query("SELECT * FROM memory_nodes WHERE scopeKey = :scopeKey AND id IN (:ids)")
+    suspend fun findByIdsForScope(scopeKey: String, ids: List<String>): List<MemoryNodeEntity>
+
     @Query("SELECT * FROM memory_nodes WHERE id = :id")
     suspend fun findById(id: String): MemoryNodeEntity?
 

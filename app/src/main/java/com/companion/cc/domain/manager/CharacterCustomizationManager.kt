@@ -91,24 +91,21 @@ class CharacterCustomizationManager @Inject constructor(
      */
     suspend fun updateCharacter(character: CustomCharacter): CustomCharacter {
         characterRepository.updateCharacter(character)
+        // A stale persona cache would keep speaking with the pre-edit configuration.
+        personalityManager.removeResolvedConfig(character.id)
+        memoryLayerManager.invalidateCharacter(character.userId, character.id)
         return character
     }
 
     /**
      * 删除角色（级联删除所有相关数据）
      *
-     * 清理：
-     * 1. 角色的所有消息
-     * 2. 角色的所有向量记忆
-     * 3. PersonalityManager 缓存
-     * 4. MemoryLayerManager 缓存
-     * 5. 角色本身
+     * 角色消息、情绪、日程、向量记忆与运行时缓存的清理都发生在
+     * CharacterDeletionService 的同一事务/清理流程内。
      */
     suspend fun deleteCharacter(userId: String, characterId: String) {
+        // 删除服务成功后统一失效人格/记忆/向量/会话缓存，避免多处各清一半。
         deletionService.delete(userId, characterId).getOrThrow()
-        personalityManager.removeResolvedConfig(characterId)
-        memoryLayerManager.invalidateCharacter(userId, characterId)
-        vectorMemoryManager.clear(userId, characterId)
     }
 
     /**

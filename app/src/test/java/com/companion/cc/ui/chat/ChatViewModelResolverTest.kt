@@ -267,7 +267,7 @@ class ChatViewModelResolverTest {
 
         verify(characterPromptResolver).resolve(testCharacterId)
         verify(personalityManager).cacheResolvedConfig(mockConfig)
-        verify(memoryLayerManager).invalidateCharacter(testUserId, testCharacterId)
+        verify(memoryLayerManager).invalidateCharacter(testUserId, testCharacterId, clearMidTerm = false)
 
         job.cancel()
     }
