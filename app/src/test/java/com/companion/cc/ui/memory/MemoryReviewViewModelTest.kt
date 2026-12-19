@@ -30,10 +30,12 @@ class MemoryReviewViewModelTest {
             whenever(repository.observePendingReviews(any())).thenReturn(flowOf(emptyList()))
             whenever(
                 repository.acceptReview(
-                    scopeKey = any(),
-                    reviewId = any(),
-                    subjectRole = any(),
-                    subjectKey = any(),
+                    scopeKey = eq("user:user-1:companion:character-1"),
+                    reviewId = eq("review-1"),
+                    subjectRole = eq("user"),
+                    subjectKey = eq("user"),
+                    actor = any(),
+                    note = any(),
                     now = any()
                 )
             ).thenReturn(Result.success("node:review"))

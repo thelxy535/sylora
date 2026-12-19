@@ -10,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -74,8 +75,8 @@ class ImportDataUseCaseTest {
         val capsule = argumentCaptor<com.companion.cc.domain.memory.MemoryCapsuleV2>()
         verify(memoryImporter).importCapsule(
             capsule.capture(),
-            "user:local-user:companion:custom-character",
-            true
+            eq("user:local-user:companion:custom-character"),
+            eq(true)
         )
         assertEquals(
             "user:other-user:companion:custom-character",

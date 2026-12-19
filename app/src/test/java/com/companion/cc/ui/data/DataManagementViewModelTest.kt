@@ -140,7 +140,8 @@ class DataManagementViewModelTest {
 
         verify(transfer).importCapsuleJson(
             "{\"format\":\"cc-switch.memory-capsule\"}",
-            "user:user-1:companion:character-1"
+            "user:user-1:companion:character-1",
+            true
         )
         assertEquals(report, viewModel.lastCapsuleImportReport.value)
     }
