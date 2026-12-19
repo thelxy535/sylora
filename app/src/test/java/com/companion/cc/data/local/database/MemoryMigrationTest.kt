@@ -26,6 +26,13 @@ class MemoryMigrationTest {
     }
 
     @Test
+    fun messageIndexMigrationUsesVersion20() {
+        assertEquals(APP_DATABASE_VERSION, 20)
+        assertEquals(19, APP_MIGRATION_19_20.startVersion)
+        assertEquals(20, APP_MIGRATION_19_20.endVersion)
+    }
+
+    @Test
     fun migration10To11IsRegistered() {
         assertEquals(10, APP_MIGRATION_10_11.startVersion)
         assertEquals(11, APP_MIGRATION_10_11.endVersion)

@@ -225,7 +225,7 @@ fun ImmersiveDataManagementScreen(
 
             SceneSection(title = "数据传输", icon = Icons.Default.SwapHoriz) {
                 Text(
-                    text = "数据备份包含当前账户的角色、对话与连接设置；记忆胶囊仅处理当前角色的结构化记忆。",
+                    text = "数据备份包含当前账户的角色、对话、结构化记忆与连接设置；记忆胶囊可导入到当前选择的角色。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

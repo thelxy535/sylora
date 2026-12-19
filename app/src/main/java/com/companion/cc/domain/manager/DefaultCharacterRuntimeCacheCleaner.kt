@@ -9,13 +9,11 @@ import javax.inject.Singleton
 @Singleton
 class DefaultCharacterRuntimeCacheCleaner @Inject constructor(
     private val personalityManager: PersonalityManager,
-    private val memoryLayerManager: MemoryLayerManager,
-    private val vectorMemoryManager: VectorMemoryManager
+    private val memoryLayerManager: MemoryLayerManager
 ) : CharacterRuntimeCacheCleaner {
     override suspend fun invalidate(userId: String, characterId: String) {
         personalityManager.removeResolvedConfig(characterId)
         memoryLayerManager.invalidateCharacter(userId, characterId)
-        vectorMemoryManager.clear(userId, characterId)
         CharacterSessionCaches.clearForCharacter(userId, characterId)
     }
 }

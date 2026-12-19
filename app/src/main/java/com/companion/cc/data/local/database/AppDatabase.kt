@@ -40,6 +40,9 @@ import com.companion.cc.data.local.entity.ReflectionJobEntity
 import com.companion.cc.domain.usecase.MoodStateDao
 import com.companion.cc.domain.usecase.MoodStateEntity
 
+/** Single source of truth for the exported Room schema and migration gates. */
+const val APP_DATABASE_VERSION = 20
+
 @Database(
     entities = [
         MessageEntity::class,
@@ -66,7 +69,7 @@ import com.companion.cc.domain.usecase.MoodStateEntity
         MemoryScopeQuarantineEntity::class,
         ReflectionJobEntity::class
     ],
-    version = 20,
+    version = APP_DATABASE_VERSION,
 )
 @TypeConverters(VectorMemoryConverters::class, AppTypeConverters::class)
 abstract class AppDatabase : RoomDatabase() {

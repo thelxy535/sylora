@@ -8,7 +8,6 @@ import com.companion.cc.domain.repository.MessageRepository
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
-import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -19,7 +18,6 @@ class CharacterCascadeDeletionTest {
     private lateinit var personalityManager: PersonalityManager
     private lateinit var messageRepository: MessageRepository
     private lateinit var memoryLayerManager: MemoryLayerManager
-    private lateinit var vectorMemoryManager: VectorMemoryManager
     private lateinit var deletionService: CharacterDeletionService
 
     private val testUserId = "user-123"
@@ -31,14 +29,12 @@ class CharacterCascadeDeletionTest {
         personalityManager = mock()
         messageRepository = mock()
         memoryLayerManager = mock()
-        vectorMemoryManager = mock()
         deletionService = mock()
         manager = CharacterCustomizationManager(
             characterRepository = characterRepository,
             personalityManager = personalityManager,
             messageRepository = messageRepository,
             memoryLayerManager = memoryLayerManager,
-            vectorMemoryManager = vectorMemoryManager,
             deletionService = deletionService
         )
     }
@@ -54,7 +50,6 @@ class CharacterCascadeDeletionTest {
         verify(deletionService).delete(testUserId, testCharacterId)
         verify(personalityManager, org.mockito.kotlin.never()).removeResolvedConfig(testCharacterId)
         verify(memoryLayerManager, org.mockito.kotlin.never()).invalidateCharacter(testUserId, testCharacterId)
-        verify(vectorMemoryManager, org.mockito.kotlin.never()).clear(testUserId, testCharacterId)
     }
 
     @Test
@@ -67,6 +62,5 @@ class CharacterCascadeDeletionTest {
 
         verify(personalityManager, org.mockito.kotlin.never()).removeResolvedConfig(testCharacterId)
         verify(memoryLayerManager, org.mockito.kotlin.never()).invalidateCharacter(testUserId, testCharacterId)
-        verify(vectorMemoryManager, org.mockito.kotlin.never()).clear(testUserId, testCharacterId)
     }
 }

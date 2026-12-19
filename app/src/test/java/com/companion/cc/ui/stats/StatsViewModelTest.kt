@@ -4,7 +4,6 @@ import com.companion.cc.MainDispatcherRule
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.dao.MemoryDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
-import com.companion.cc.data.local.dao.VectorMemoryDao
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.repository.MessageRepository
@@ -29,7 +28,6 @@ class StatsViewModelTest {
         val messages = mock<MessageRepository>()
         val memoryDao = mock<MemoryDao>()
         val memoryNodeDao = mock<MemoryNodeDao>()
-        val vectorMemoryDao = mock<VectorMemoryDao>()
         val settingsManager = mock<SettingsManager>()
         val users = mock<CurrentUserProvider>()
         val userId = "user-1"
@@ -43,13 +41,11 @@ class StatsViewModelTest {
         whenever(memoryDao.observeMemoryCount(userId)).thenReturn(flowOf(0))
         whenever(memoryNodeDao.observeFiltered(scopedMemory)).thenReturn(flowOf(emptyList()))
         whenever(memoryNodeDao.observeFiltered(legacyScope)).thenReturn(flowOf(emptyList()))
-        whenever(vectorMemoryDao.observeCount(userId, characterId)).thenReturn(flowOf(0))
 
         val viewModel = StatsViewModel(
             messages,
             memoryDao,
             memoryNodeDao,
-            vectorMemoryDao,
             settingsManager,
             users
         )

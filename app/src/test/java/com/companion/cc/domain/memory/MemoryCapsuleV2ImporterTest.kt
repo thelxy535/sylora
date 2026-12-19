@@ -63,6 +63,23 @@ class MemoryCapsuleV2ImporterTest {
     }
 
     @Test
+    fun scopeRebindImportsIntoTargetScopeWhenExplicitlyAllowed() = runTest {
+        val capsule = capsuleWithSourceAndNode()
+        val target = "user:user-2:companion:character-1"
+
+        val result = MemoryCapsuleV2Importer(database).importCapsule(
+            capsule,
+            target,
+            allowScopeRebind = true
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, result.getOrThrow().insertedNodes)
+        assertEquals(target, database.memoryNodeDao().findByIdForScope(target, "node-1")?.scopeKey)
+        assertEquals(0, database.memoryNodeDao().observeFiltered(scope).first().size)
+    }
+
+    @Test
     fun aRepeatedIdenticalImportIsIdempotent() = runTest {
         val capsule = capsuleWithSourceAndNode()
         val importer = MemoryCapsuleV2Importer(database)

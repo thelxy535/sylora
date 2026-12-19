@@ -26,6 +26,10 @@ class MemoryCapsuleV2Builder(
     private val database: AppDatabase,
     private val gson: Gson = Gson()
 ) {
+    /** Companion scopes that currently hold formal memory, even if chat history was cleared. */
+    suspend fun scopesForUser(userId: String): List<String> =
+        database.memoryNodeDao().findScopesForUser(userId)
+
     suspend fun build(scopeKey: String): Result<MemoryCapsuleV2> = runCatching {
         val capsule = MemoryCapsuleV2(
             scopeKey = scopeKey,

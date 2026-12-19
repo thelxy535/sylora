@@ -3,7 +3,7 @@ package com.companion.cc.domain.model
 /**
  * 记忆层级
  *
- * 定义了记忆系统的4个层级，从短期到永久
+ * 短期/中期/永久三层；正式长期记忆由 Memory 2.0 的 MemoryNode 检索负责。
  */
 enum class MemoryLayer {
     /**
@@ -21,14 +21,6 @@ enum class MemoryLayer {
      * - 用途：回忆最近的事件
      */
     MID_TERM,
-
-    /**
-     * 长期记忆（Long-term Memory）
-     * - 容量：无限制（向量数据库）
-     * - 时长：永久
-     * - 用途：语义搜索、知识积累
-     */
-    LONG_TERM,
 
     /**
      * 永久记忆（Permanent Memory）
@@ -53,25 +45,8 @@ data class MemoryLayerConfig(
     val summaryFrequencyHours: Int = 24,       // 摘要生成频率（小时）
     val summaryMinMessages: Int = 10,          // 最少消息数才生成摘要
 
-    // 长期记忆配置
-    val longTermThreshold: Float = 0.7f,       // 长期记忆重要性阈值
-    val vectorDimension: Int = 384,            // 向量维度（默认384，适合sentence-transformers）
-    val searchTopK: Int = 5,                   // 搜索返回数量
-    val similarityThreshold: Float = 0.5f,     // 相似度阈值
-
     // 永久记忆配置
     val permanentMemoryEnabled: Boolean = true // 是否启用永久记忆
-)
-
-/**
- * 记忆查询结果
- *
- * 包含记忆内容和相似度分数
- */
-data class MemoryLayerSearchResult(
-    val memory: MemoryLayered,
-    val score: Float,               // 相似度分数 (0-1)
-    val layer: MemoryLayer          // 来自哪个层级
 )
 
 /**
@@ -82,7 +57,6 @@ data class MemoryLayerSearchResult(
 data class CompleteMemoryContext(
     val shortTerm: List<MemoryLayered.ShortTerm>,      // 短期记忆
     val midTerm: List<MemoryLayered.MidTerm>,          // 中期记忆
-    val longTerm: List<MemoryLayered.LongTerm>,        // 长期记忆
     val permanent: List<MemoryLayered.Permanent>       // 永久记忆
 ) {
     /**
@@ -99,15 +73,6 @@ data class CompleteMemoryContext(
                 traits.forEach { trait ->
                     parts.add("- ${trait.trait}")
                 }
-            }
-            parts.add("")
-        }
-
-        // 长期记忆（重要知识）
-        if (longTerm.isNotEmpty()) {
-            parts.add("# 重要记忆")
-            longTerm.sortedByDescending { it.importance }.forEach { memory ->
-                parts.add("- ${memory.content}")
             }
             parts.add("")
         }

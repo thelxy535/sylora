@@ -14,7 +14,11 @@ class MemoryCapsuleV2TransferServiceTest {
             codec = mock()
         )
 
-        val result = service.importCapsuleJson("x".repeat(10 * 1024 * 1024 + 1), "user:u:companion:c")
+        val result = service.importCapsuleJson(
+            "x".repeat(10 * 1024 * 1024 + 1),
+            "user:u:companion:c",
+            allowScopeRebind = false
+        )
 
         assertTrue(result.isFailure)
     }

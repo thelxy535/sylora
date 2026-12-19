@@ -1,6 +1,8 @@
 package com.companion.cc.domain.usecase
 
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
+import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.*
 import com.companion.cc.domain.repository.CustomCharacterRepository
 import com.companion.cc.domain.repository.MessageRepository
@@ -11,7 +13,8 @@ import javax.inject.Inject
 class ImportDataUseCase @Inject constructor(
     private val messageRepository: MessageRepository,
     private val settingsManager: SettingsManager,
-    private val characterRepository: CustomCharacterRepository
+    private val characterRepository: CustomCharacterRepository,
+    private val memoryCapsuleImporter: MemoryCapsuleV2Importer
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -60,6 +63,28 @@ class ImportDataUseCase @Inject constructor(
             }
             val messagesImported = messageRepository.saveMessagesIgnoringExisting(messages)
 
+            var memoryCapsulesImported = 0
+            var memoriesImported = 0
+            var memoryError: String? = null
+            exportData.memoryCapsules.forEach { capsule ->
+                val companionId = MemoryScopeKey.companionId(capsule.scopeKey)
+                if (companionId == null) {
+                    if (memoryError == null) memoryError = "记忆胶囊缺少角色标识"
+                    return@forEach
+                }
+                try {
+                    val report = memoryCapsuleImporter.importCapsule(
+                        capsule = capsule,
+                        targetScopeKey = MemoryScopeKey.forCharacter(currentUserId, companionId),
+                        allowScopeRebind = true
+                    ).getOrThrow()
+                    memoryCapsulesImported += 1
+                    memoriesImported += report.insertedNodes
+                } catch (e: Exception) {
+                    if (memoryError == null) memoryError = e.message
+                }
+            }
+
             var settingsImported = false
             var settingsError: String? = null
             suspend fun applySetting(block: suspend () -> Unit) {
@@ -85,8 +110,11 @@ class ImportDataUseCase @Inject constructor(
                 settingsImported = settingsImported,
                 charactersImported = charactersImported,
                 messagesSkipped = (messages.size - messagesImported).coerceAtLeast(0),
+                memoryCapsulesImported = memoryCapsulesImported,
+                memoriesImported = memoriesImported,
                 ownerRebound = ownerRebound,
-                settingsError = settingsError
+                settingsError = settingsError,
+                memoryError = memoryError
             )
 
         } catch (e: Exception) {
@@ -95,7 +123,7 @@ class ImportDataUseCase @Inject constructor(
     }
 
     private companion object {
-        val SUPPORTED_VERSIONS = setOf("1.0", "2.0")
+        val SUPPORTED_VERSIONS = setOf("1.0", "2.0", "2.1")
     }
 }
 
@@ -105,8 +133,11 @@ sealed class ImportResult {
         val settingsImported: Boolean,
         val charactersImported: Int = 0,
         val messagesSkipped: Int = 0,
+        val memoryCapsulesImported: Int = 0,
+        val memoriesImported: Int = 0,
         val ownerRebound: Boolean = false,
-        val settingsError: String? = null
+        val settingsError: String? = null,
+        val memoryError: String? = null
     ) : ImportResult()
 
     data class Error(val message: String) : ImportResult()

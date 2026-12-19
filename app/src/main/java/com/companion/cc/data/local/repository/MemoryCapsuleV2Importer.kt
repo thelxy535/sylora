@@ -20,6 +20,7 @@ import com.companion.cc.domain.memory.MemoryCapsuleSource
 import com.companion.cc.domain.memory.MemoryCapsuleV2
 import com.companion.cc.domain.memory.MemoryCapsuleVersion
 import com.companion.cc.domain.memory.MemoryCapsuleV2Validator
+import com.companion.cc.domain.memory.reboundTo
 
 class MemoryCapsuleV2Importer(
     private val database: AppDatabase
@@ -36,11 +37,17 @@ class MemoryCapsuleV2Importer(
         val skippedRecords: Int = 0
     )
 
-    suspend fun importCapsule(capsule: MemoryCapsuleV2, targetScopeKey: String): Result<Report> = runCatching {
+    suspend fun importCapsule(
+        capsule: MemoryCapsuleV2,
+        targetScopeKey: String,
+        allowScopeRebind: Boolean = false
+    ): Result<Report> = runCatching {
         MemoryCapsuleV2Validator.validate(capsule).getOrThrow()
-        require(capsule.scopeKey == targetScopeKey) {
+        require(capsule.scopeKey == targetScopeKey || allowScopeRebind) {
             "Memory capsule scope does not match import target"
         }
+        val capsuleToImport = capsule.reboundTo(targetScopeKey)
+        MemoryCapsuleV2Validator.validate(capsuleToImport).getOrThrow()
 
         database.withTransaction {
             var insertedSources = 0
@@ -53,7 +60,7 @@ class MemoryCapsuleV2Importer(
             var insertedFeedback = 0
             var skippedRecords = 0
 
-            capsule.sources.forEach { source ->
+            capsuleToImport.sources.forEach { source ->
                 val existing = database.memorySourceDao().findById(source.id)
                 if (existing != null) {
                     require(existing.scopeKey == targetScopeKey) {
@@ -74,7 +81,7 @@ class MemoryCapsuleV2Importer(
                 }
             }
 
-            capsule.nodes.forEach { node ->
+            capsuleToImport.nodes.forEach { node ->
                 val existing = database.memoryNodeDao().findById(node.id)
                 if (existing != null) {
                     require(existing.scopeKey == targetScopeKey) {
@@ -90,7 +97,7 @@ class MemoryCapsuleV2Importer(
                 }
             }
 
-            capsule.reviews.forEach { review ->
+            capsuleToImport.reviews.forEach { review ->
                 val existing = database.memoryReviewDao().findById(review.id)
                 if (existing != null) {
                     require(existing.scopeKey == targetScopeKey) {
@@ -106,7 +113,7 @@ class MemoryCapsuleV2Importer(
                 }
             }
 
-            capsule.evidence.forEach { evidence ->
+            capsuleToImport.evidence.forEach { evidence ->
                 val existing = database.memoryEvidenceDao()
                     .findForNodeInScope(targetScopeKey, evidence.nodeId)
                     .firstOrNull { it.sourceId == evidence.sourceId }
@@ -121,7 +128,7 @@ class MemoryCapsuleV2Importer(
                 }
             }
 
-            capsule.versions.forEach { version ->
+            capsuleToImport.versions.forEach { version ->
                 val existing = database.memoryVersionDao()
                     .findForNodeInScope(targetScopeKey, version.nodeId)
                     .firstOrNull { it.version == version.version }
@@ -136,7 +143,7 @@ class MemoryCapsuleV2Importer(
                 }
             }
 
-            capsule.relations.forEach { relation ->
+            capsuleToImport.relations.forEach { relation ->
                 val existing = database.memoryRelationDao().findForKeyInScope(
                     targetScopeKey,
                     relation.fromNodeId,
@@ -154,7 +161,7 @@ class MemoryCapsuleV2Importer(
                 }
             }
 
-            capsule.retrievalTraces.forEach { trace ->
+            capsuleToImport.retrievalTraces.forEach { trace ->
                 val existing = database.memoryRetrievalDao()
                     .findTraceByIdInScope(targetScopeKey, trace.id)
                 if (existing != null) {
@@ -168,7 +175,7 @@ class MemoryCapsuleV2Importer(
                 }
             }
 
-            capsule.retrievalFeedback.forEach { feedback ->
+            capsuleToImport.retrievalFeedback.forEach { feedback ->
                 val existing = database.memoryRetrievalDao()
                     .findFeedbackForNodes(targetScopeKey, listOf(feedback.nodeId))
                     .firstOrNull { it.traceId == feedback.traceId }

@@ -64,6 +64,8 @@ class RoomMemoryGraphRepositoryTest {
             nodeDao = object : MemoryNodeDao {
                 override suspend fun insert(node: MemoryNodeEntity) = Unit
                 override suspend fun deleteByScope(scopeKey: String) = 0
+                override suspend fun findScopesForUser(userId: String) =
+                    nodes.map { it.scopeKey }.distinct().filter { it.startsWith("user:$userId:companion:") }
                 override suspend fun findAllInScope(scopeKey: String) = nodes.filter { it.scopeKey == scopeKey }
                 override suspend fun findByIdForScope(scopeKey: String, id: String) = nodes.find { it.scopeKey == scopeKey && it.id == id }
                 override suspend fun findByIdsForScope(scopeKey: String, ids: List<String>) =

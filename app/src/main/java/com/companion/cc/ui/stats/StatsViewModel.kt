@@ -2,7 +2,6 @@ package com.companion.cc.ui.stats
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.companion.cc.data.local.dao.VectorMemoryDao
 import com.companion.cc.data.local.dao.MemoryDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
 import com.companion.cc.domain.model.EmotionalState
@@ -29,7 +28,6 @@ class StatsViewModel @Inject constructor(
     private val messageRepository: MessageRepository,
     private val memoryDao: MemoryDao,
     private val memoryNodeDao: MemoryNodeDao,
-    private val vectorMemoryDao: VectorMemoryDao,
     private val settingsManager: SettingsManager,
     private val currentUserProvider: CurrentUserProvider
 ) : ViewModel() {
@@ -67,10 +65,9 @@ class StatsViewModel @Inject constructor(
                     memoryDao.observeMemoryCount(userId),
                     memoryNodeDao.observeFiltered(
                         MemoryScopeKey.forCharacter(userId, companionId)
-                    ),
-                    vectorMemoryDao.observeCount(userId, companionId)
-                ) { messages, legacyCount, nodes, vectorCount ->
-                    StatsSnapshot(messages, legacyCount + nodes.size, vectorCount)
+                    )
+                ) { messages, legacyCount, nodes ->
+                    StatsSnapshot(messages, legacyCount + nodes.size)
                 }.collectLatest { snapshot ->
                 val messages = snapshot.messages
                 _isLoading.value = false
@@ -139,7 +136,6 @@ class StatsViewModel @Inject constructor(
                     currentTopics = topics,
                     topTraits = topTraits,
                     sessionStartTime = messages.firstOrNull()?.timestamp ?: System.currentTimeMillis(),
-                    vectorMemoryCount = snapshot.vectorMemoryCount,
                     emotionalScore = emotionalScore
                 )
                     }
@@ -153,8 +149,7 @@ class StatsViewModel @Inject constructor(
 
     private data class StatsSnapshot(
         val messages: List<com.companion.cc.domain.model.Message>,
-        val memoryCount: Int,
-        val vectorMemoryCount: Int
+        val memoryCount: Int
     )
 
     /**

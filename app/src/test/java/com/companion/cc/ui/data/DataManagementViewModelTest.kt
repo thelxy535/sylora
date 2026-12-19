@@ -5,7 +5,6 @@ import com.companion.cc.MainDispatcherRule
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.dao.MemoryDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
-import com.companion.cc.data.local.dao.VectorMemoryDao
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Transfer
 import com.companion.cc.domain.identity.CurrentUserProvider
@@ -127,7 +126,8 @@ class DataManagementViewModelTest {
         whenever(
             transfer.importCapsuleJson(
                 "{\"format\":\"cc-switch.memory-capsule\"}",
-                "user:user-1:companion:character-1"
+                "user:user-1:companion:character-1",
+                true
             )
         ).thenReturn(Result.success(report))
         val viewModel = createViewModel(capsuleTransfer = transfer)
@@ -154,7 +154,6 @@ class DataManagementViewModelTest {
         val settingsManager = mock<SettingsManager>()
         val memoryDao = mock<MemoryDao>()
         val memoryNodeDao = mock<MemoryNodeDao>()
-        val vectorMemoryDao = mock<VectorMemoryDao>()
         val users = mock<CurrentUserProvider>()
         val context: Context = RuntimeEnvironment.getApplication()
 
@@ -162,14 +161,12 @@ class DataManagementViewModelTest {
         whenever(messageRepository.observeMessageCount("user-1")).thenReturn(flowOf(0))
         whenever(memoryDao.observeMemoryCount("user-1")).thenReturn(flowOf(0))
         whenever(memoryNodeDao.observeActiveCount("user-1")).thenReturn(flowOf(0))
-        whenever(vectorMemoryDao.observeCount("user-1")).thenReturn(flowOf(0))
 
         return DataManagementViewModel(
             messageRepository = messageRepository,
             settingsManager = settingsManager,
             memoryDao = memoryDao,
             memoryNodeDao = memoryNodeDao,
-            vectorMemoryDao = vectorMemoryDao,
             currentUserProvider = users,
             context = context,
             capsuleTransfer = capsuleTransfer,

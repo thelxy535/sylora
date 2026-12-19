@@ -1,17 +1,20 @@
 package com.companion.cc.domain.model
 
+import com.companion.cc.domain.memory.MemoryCapsuleV2
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
 @Serializable
 data class ExportData(
-    val version: String = "2.0",
+    val version: String = "2.1",
     val exportDate: String,
     val userId: String,
     val messages: List<ExportMessage>,
     val settings: ExportSettings,
     /** User-authored characters; absent in 1.0 backups. */
-    val characters: List<CustomCharacter> = emptyList()
+    val characters: List<CustomCharacter> = emptyList(),
+    /** Formal Memory 2.0 graph per companion, including sources and audit history. */
+    val memoryCapsules: List<MemoryCapsuleV2> = emptyList()
 )
 
 @Serializable

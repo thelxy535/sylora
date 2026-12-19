@@ -175,15 +175,6 @@ class PersonalityManager @Inject constructor(
             parts.add("")
         }
 
-        // 4. 长期记忆（重要事件）
-        if (memoryContext.longTerm.isNotEmpty()) {
-            parts.add("## 重要记忆")
-            memoryContext.longTerm.forEach { memory ->
-                parts.add("- ${memory.content}")
-            }
-            parts.add("")
-        }
-
         // 5. 中期记忆（近期摘要）
         if (memoryContext.midTerm.isNotEmpty()) {
             parts.add("## 近期对话")

@@ -19,7 +19,8 @@ class ImportDataUseCaseTest {
     private val repository = mock<MessageRepository>()
     private val settings = mock<SettingsManager>()
     private val characters = mock<CustomCharacterRepository>()
-    private val useCase = ImportDataUseCase(repository, settings, characters)
+    private val memoryImporter = mock<com.companion.cc.data.local.repository.MemoryCapsuleV2Importer>()
+    private val useCase = ImportDataUseCase(repository, settings, characters, memoryImporter)
 
     @Test
     fun validPayloadRebindsMessagesToCurrentUser() = runTest {
@@ -53,6 +54,51 @@ class ImportDataUseCaseTest {
     }
 
     @Test
+    fun memoryCapsulesAreReboundToCurrentUserAndCounted() = runTest {
+        whenever(settings.userIdFlow).thenReturn(flowOf("local-user"))
+        whenever(repository.saveMessagesIgnoringExisting(any())).thenReturn(1)
+        whenever(memoryImporter.importCapsule(any(), any(), any())).thenReturn(
+            Result.success(
+                com.companion.cc.data.local.repository.MemoryCapsuleV2Importer.Report(
+                    insertedNodes = 2
+                )
+            )
+        )
+
+        val result = useCase(payloadWithMemory(owner = "other-user"))
+
+        assertTrue(result is ImportResult.Success)
+        val success = result as ImportResult.Success
+        assertEquals(1, success.memoryCapsulesImported)
+        assertEquals(2, success.memoriesImported)
+        val capsule = argumentCaptor<com.companion.cc.domain.memory.MemoryCapsuleV2>()
+        verify(memoryImporter).importCapsule(
+            capsule.capture(),
+            "user:local-user:companion:custom-character",
+            true
+        )
+        assertEquals(
+            "user:other-user:companion:custom-character",
+            capsule.firstValue.scopeKey
+        )
+    }
+
+    @Test
+    fun memoryFailureKeepsImportedMessagesAndReportsPartialRestore() = runTest {
+        whenever(settings.userIdFlow).thenReturn(flowOf("local-user"))
+        whenever(repository.saveMessagesIgnoringExisting(any())).thenReturn(1)
+        whenever(memoryImporter.importCapsule(any(), any(), any())).thenReturn(
+            Result.failure(IllegalStateException("scope collision"))
+        )
+
+        val result = useCase(payloadWithMemory(owner = "local-user"))
+
+        assertTrue(result is ImportResult.Success)
+        assertEquals(1, (result as ImportResult.Success).messagesImported)
+        assertEquals("scope collision", result.memoryError)
+    }
+
+    @Test
     fun unsupportedVersionIsRejectedBeforeAnyWrites() = runTest {
         whenever(settings.userIdFlow).thenReturn(flowOf("local-user"))
 
@@ -75,6 +121,27 @@ class ImportDataUseCaseTest {
         verify(settings, never()).saveBaseUrl(any())
         verify(settings, never()).saveModel(any())
     }
+
+    private fun payloadWithMemory(owner: String): String = """
+        {
+          "version": "2.1",
+          "exportDate": "2026-08-27",
+          "userId": "$owner",
+          "messages": [],
+          "characters": [],
+          "memoryCapsules": [
+            {
+              "format": "cc-switch.memory-capsule",
+              "schemaVersion": 2,
+              "scopeKey": "user:$owner:companion:custom-character"
+            }
+          ],
+          "settings": {
+            "baseURL": "https://example.test",
+            "model": "model"
+          }
+        }
+    """.trimIndent()
 
     private fun payload(owner: String, version: String = "1.0"): String = """
         {

@@ -80,7 +80,6 @@ class ChatViewModel @Inject constructor(
     private val streamSendMessageUseCase: StreamSendMessageUseCase,
     private val memoryRetrievalService: MemoryRetrievalService,
     private val steppedThinkingUseCase: SteppedThinkingUseCase,
-    private val vectorMemoryManagementUseCase: VectorMemoryManagementUseCase,
     private val detectEmotionUseCase: DetectEmotionUseCase,
     private val messageRepository: MessageRepository,
     private val memoryManagementUseCase: MemoryManagementUseCase,
@@ -733,8 +732,7 @@ class ChatViewModel @Inject constructor(
                 // 多层记忆系统
                 val memoryContext = memoryLayerManager.getMemoryContext(
                     userId = userId,
-                    companionId = companionId,
-                    currentMessage = enhancedUserMessage
+                    companionId = companionId
                 )
 
                 // 人格配置 + 统一组装（长期记忆 + 自我叙事 + 情绪指令）
@@ -1046,8 +1044,7 @@ class ChatViewModel @Inject constructor(
                 // === 4. 多层记忆系统 ===
                 val memoryContext = memoryLayerManager.getMemoryContext(
                     userId = userId,
-                    companionId = companionId,
-                    currentMessage = content
+                    companionId = companionId
                 )
 
                 // === 5. 人格配置 + 统一组装（长期记忆 + 自我叙事 + 情绪指令）===
@@ -1562,7 +1559,6 @@ class ChatViewModel @Inject constructor(
         val rounds = minOf(userMessages, assistantMessages)
 
         val topics = contextManager.currentTopics.value
-        val vectorMemoryCount = 0 // 向量记忆未实现
 
         // 从人格配置获取主要特质
         val topTraits = personalityManager.getCompanionConfig(companionId)?.personality?.coreTraits?.take(5) ?: emptyList()
@@ -1583,7 +1579,6 @@ class ChatViewModel @Inject constructor(
             currentTopics = topics,
             topTraits = topTraits,
             sessionStartTime = messages.firstOrNull()?.timestamp ?: System.currentTimeMillis(),
-            vectorMemoryCount = vectorMemoryCount,
             emotionalScore = emotionalScore
         )
     }
@@ -1604,14 +1599,6 @@ class ChatViewModel @Inject constructor(
             sb.append("\n【近期总结】\n")
             context.midTerm.forEach { summary ->
                 sb.append("- $summary\n")
-            }
-        }
-
-        // 长期记忆
-        if (context.longTerm.isNotEmpty()) {
-            sb.append("\n【重要记忆】\n")
-            context.longTerm.forEach { memory ->
-                sb.append("- $memory\n")
             }
         }
 

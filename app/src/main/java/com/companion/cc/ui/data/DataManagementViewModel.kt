@@ -7,7 +7,6 @@ import com.companion.cc.domain.repository.MessageRepository
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.dao.MemoryDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
-import com.companion.cc.data.local.dao.VectorMemoryDao
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Transfer
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
 import com.companion.cc.domain.identity.CurrentUserProvider
@@ -46,7 +45,6 @@ class DataManagementViewModel @Inject constructor(
     private val settingsManager: SettingsManager,
     private val memoryDao: MemoryDao,
     private val memoryNodeDao: MemoryNodeDao,
-    private val vectorMemoryDao: VectorMemoryDao,
     private val currentUserProvider: CurrentUserProvider,
     @ApplicationContext private val context: Context,
     private val capsuleTransfer: MemoryCapsuleV2Transfer,
@@ -88,14 +86,13 @@ class DataManagementViewModel @Inject constructor(
             combine(
                 messageRepository.observeMessageCount(userId),
                 memoryDao.observeMemoryCount(userId),
-                memoryNodeDao.observeActiveCount(userId),
-                vectorMemoryDao.observeCount(userId)
-            ) { messageCount, legacyMemoryCount, nodeCount, vectorCount ->
+                memoryNodeDao.observeActiveCount(userId)
+            ) { messageCount, legacyMemoryCount, nodeCount ->
                 val dbFile = context.getDatabasePath("cc_database")
                 StorageInfo(
                     databaseSize = formatFileSize(databaseSizeBytes(dbFile)),
                     messageCount = messageCount.toString(),
-                    memoryCount = (legacyMemoryCount + nodeCount + vectorCount).toString(),
+                    memoryCount = (legacyMemoryCount + nodeCount).toString(),
                     cacheSize = formatFileSize(getFolderSize(context.cacheDir))
                 )
             }.collect { _storageInfo.value = it }
@@ -152,12 +149,18 @@ class DataManagementViewModel @Inject constructor(
             try {
                 val userId = currentUserProvider.requireUserId()
                 val scopeKey = MemoryScopeKey.forCharacter(userId, companionId)
-                val report = capsuleTransfer.importCapsuleJson(json, scopeKey).getOrThrow()
+                // 用户明确选择了目标角色，因此允许把胶囊重绑到当前本地身份/角色。
+                val report = capsuleTransfer.importCapsuleJson(
+                    json,
+                    scopeKey,
+                    allowScopeRebind = true
+                ).getOrThrow()
                 _lastCapsuleImportReport.value = report
                 _resultMessage.value = "记忆胶囊导入完成：新增 ${report.insertedNodes} 个记忆节点"
             } catch (e: Exception) {
                 android.util.Log.e("DataManagementVM", "Memory Capsule 导入失败", e)
                 _resultMessage.value = "记忆胶囊导入失败: ${e.message}"
+                _lastCapsuleImportReport.value = null
             } finally {
                 _isProcessing.value = false
             }
@@ -192,9 +195,11 @@ class DataManagementViewModel @Inject constructor(
                         val parts = buildList {
                             add("${result.messagesImported} 条消息")
                             if (result.charactersImported > 0) add("${result.charactersImported} 个角色")
+                            if (result.memoriesImported > 0) add("${result.memoriesImported} 条记忆")
                             if (result.messagesSkipped > 0) add("跳过 ${result.messagesSkipped} 条已存在消息")
                             if (result.ownerRebound) add("已绑定到当前本地身份")
                             result.settingsError?.let { add("连接设置未完全恢复：$it") }
+                            result.memoryError?.let { add("部分记忆未恢复：$it") }
                         }
                         _resultMessage.value = "成功导入 " + parts.joinToString("，")
                     }

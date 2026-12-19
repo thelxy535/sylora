@@ -19,6 +19,9 @@ interface MemoryNodeDao {
     @Query("DELETE FROM memory_nodes WHERE scopeKey = :scopeKey")
     suspend fun deleteByScope(scopeKey: String): Int
 
+    @Query("SELECT DISTINCT scopeKey FROM memory_nodes WHERE scopeKey LIKE 'user:' || :userId || ':companion:%'")
+    suspend fun findScopesForUser(userId: String): List<String>
+
     @Query("SELECT * FROM memory_nodes WHERE scopeKey = :scopeKey ORDER BY updatedAt ASC, id ASC")
     suspend fun findAllInScope(scopeKey: String): List<MemoryNodeEntity>
 

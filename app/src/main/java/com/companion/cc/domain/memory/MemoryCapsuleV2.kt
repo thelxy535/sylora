@@ -1,10 +1,12 @@
 package com.companion.cc.domain.memory
 
 import com.google.gson.JsonParser
+import kotlinx.serialization.Serializable
 
 const val MEMORY_CAPSULE_V2_FORMAT = "cc-switch.memory-capsule"
 const val MEMORY_CAPSULE_V2_SCHEMA_VERSION = 2
 
+@Serializable
 data class MemoryCapsuleV2(
     val format: String = MEMORY_CAPSULE_V2_FORMAT,
     val schemaVersion: Int = MEMORY_CAPSULE_V2_SCHEMA_VERSION,
@@ -19,6 +21,7 @@ data class MemoryCapsuleV2(
     val retrievalFeedback: List<MemoryCapsuleRetrievalFeedback> = emptyList()
 )
 
+@Serializable
 data class MemoryCapsuleSource(
     val id: String,
     val scopeKey: String,
@@ -30,6 +33,7 @@ data class MemoryCapsuleSource(
     val createdAt: Long
 )
 
+@Serializable
 data class MemoryCapsuleNode(
     val id: String,
     val scopeKey: String,
@@ -48,6 +52,7 @@ data class MemoryCapsuleNode(
     val currentVersion: Int = 1
 )
 
+@Serializable
 data class MemoryCapsuleEvidence(
     val nodeId: String,
     val sourceId: String,
@@ -57,6 +62,7 @@ data class MemoryCapsuleEvidence(
     val createdAt: Long
 )
 
+@Serializable
 data class MemoryCapsuleReview(
     val id: String,
     val scopeKey: String,
@@ -72,6 +78,7 @@ data class MemoryCapsuleReview(
     val resolutionNote: String = ""
 )
 
+@Serializable
 data class MemoryCapsuleVersion(
     val nodeId: String,
     val version: Int,
@@ -87,6 +94,7 @@ data class MemoryCapsuleVersion(
     val createdAt: Long
 )
 
+@Serializable
 data class MemoryCapsuleRelation(
     val fromNodeId: String,
     val toNodeId: String,
@@ -99,6 +107,7 @@ data class MemoryCapsuleRelation(
     val updatedAt: Long
 )
 
+@Serializable
 data class MemoryCapsuleRetrievalTrace(
     val id: String,
     val scopeKey: String,
@@ -109,6 +118,7 @@ data class MemoryCapsuleRetrievalTrace(
     val durationMs: Long
 )
 
+@Serializable
 data class MemoryCapsuleRetrievalFeedback(
     val traceId: String,
     val nodeId: String,
@@ -116,6 +126,22 @@ data class MemoryCapsuleRetrievalFeedback(
     val note: String = "",
     val createdAt: Long
 )
+
+/** Re-scopes a capsule for a new local identity/companion while preserving record IDs. */
+fun MemoryCapsuleV2.reboundTo(targetScopeKey: String): MemoryCapsuleV2 {
+    require(targetScopeKey.matches(Regex("^user:[^:]+:companion:[^:]+$"))) {
+        "Memory capsule target scope must identify a user and companion"
+    }
+    if (targetScopeKey == scopeKey) return this
+    return copy(
+        scopeKey = targetScopeKey,
+        sources = sources.map { it.copy(scopeKey = targetScopeKey) },
+        nodes = nodes.map { it.copy(scopeKey = targetScopeKey) },
+        reviews = reviews.map { it.copy(scopeKey = targetScopeKey) },
+        relations = relations.map { it.copy(scopeKey = targetScopeKey) },
+        retrievalTraces = retrievalTraces.map { it.copy(scopeKey = targetScopeKey) }
+    )
+}
 
 object MemoryCapsuleV2Validator {
     fun validate(capsule: MemoryCapsuleV2): Result<Unit> = runCatching {

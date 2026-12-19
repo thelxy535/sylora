@@ -11,6 +11,11 @@ object MemoryScopeKey {
         return "user:$normalizedUserId:companion:$normalizedCharacterId"
     }
 
+    fun companionId(scopeKey: String): String? {
+        val match = Regex("^user:[^:]+:companion:([^:]+)$").find(scopeKey) ?: return null
+        return match.groupValues[1].takeIf { it.isNotBlank() }
+    }
+
     fun belongsToUser(scopeKey: String, userId: String): Boolean {
         val normalizedUserId = userId.trim()
         return normalizedUserId.isNotEmpty() &&

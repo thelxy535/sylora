@@ -7,6 +7,7 @@ interface MemoryCapsuleV2Transfer {
 
     suspend fun importCapsuleJson(
         json: String,
-        targetScopeKey: String
+        targetScopeKey: String,
+        allowScopeRebind: Boolean = false
     ): Result<Report>
 }

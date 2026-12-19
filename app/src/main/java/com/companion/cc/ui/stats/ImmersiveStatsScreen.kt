@@ -102,8 +102,7 @@ fun ImmersiveStatsScreen(
                 item {
                     SceneSection(title = "记忆", icon = Icons.Default.Psychology) {
                         AdaptiveMetricGrid(listOf(
-                            MetricGridItem("活动记忆", totalMemoryCount.toString(), Icons.Default.Psychology),
-                            MetricGridItem("向量记忆", stats.vectorMemoryCount.toString(), Icons.Default.Psychology)
+                            MetricGridItem("活动记忆", totalMemoryCount.toString(), Icons.Default.Psychology)
                         ))
                     }
                 }

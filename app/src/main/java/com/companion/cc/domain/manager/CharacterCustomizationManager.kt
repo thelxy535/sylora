@@ -22,7 +22,6 @@ class CharacterCustomizationManager @Inject constructor(
     private val personalityManager: PersonalityManager,
     private val messageRepository: MessageRepository,
     private val memoryLayerManager: MemoryLayerManager,
-    private val vectorMemoryManager: VectorMemoryManager,
     private val deletionService: com.companion.cc.domain.character.CharacterDeletionService
 ) {
 

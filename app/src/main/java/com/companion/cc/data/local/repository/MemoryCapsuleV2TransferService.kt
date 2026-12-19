@@ -14,13 +14,16 @@ class MemoryCapsuleV2TransferService(
 
     override suspend fun importCapsuleJson(
         json: String,
-        targetScopeKey: String
+        targetScopeKey: String,
+        allowScopeRebind: Boolean
     ): Result<MemoryCapsuleV2Importer.Report> {
         if (json.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_BYTES) {
             return Result.failure(IllegalArgumentException("Memory capsule exceeds 10 MB limit"))
         }
         return codec.decode(json).fold(
-            onSuccess = { capsule -> importer.importCapsule(capsule, targetScopeKey) },
+            onSuccess = { capsule ->
+                importer.importCapsule(capsule, targetScopeKey, allowScopeRebind)
+            },
             onFailure = { error -> Result.failure(error) }
         )
     }

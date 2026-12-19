@@ -9,18 +9,17 @@ import javax.inject.Singleton
 /**
  * 记忆层管理器
  *
- * 统一管理4层记忆系统：
- * - 短期记忆（Short-term）：会话内的最近消息
- * - 中期记忆（Mid-term）：最近几天的摘要
- * - 长期记忆（Long-term）：向量检索的重要记忆
- * - 永久记忆（Permanent）：核心人格特质
+ * 统一管理短期、中期与永久记忆：
+ * - 短期：会话内的最近消息
+ * - 中期：最近几天的摘要
+ * - 永久：核心人格特质
  *
- * 参考 Moeru-AI 的多层记忆架构
+ * 正式长期记忆由 Memory 2.0 的 MemoryRetrievalService 独立检索并注入，
+ * 不再维护第二套内存向量副本。
  */
 @Singleton
 class MemoryLayerManager(
     private val messageRepository: MessageRepository,
-    private val vectorMemoryManager: VectorMemoryManager,
     private val midTermMemoryManager: MidTermMemoryManager,
     private val personalityManager: PersonalityManager,
     private val config: MemoryLayerConfig = MemoryLayerConfig()
@@ -37,18 +36,15 @@ class MemoryLayerManager(
      *
      * @param userId 用户ID
      * @param companionId 伴侣ID
-     * @param currentMessage 当前消息（用于向量检索）
      * @return 完整的记忆上下文
      */
     suspend fun getMemoryContext(
         userId: String,
-        companionId: String,
-        currentMessage: String
+        companionId: String
     ): CompleteMemoryContext {
         return CompleteMemoryContext(
             shortTerm = getShortTermMemory(userId, companionId),
             midTerm = getMidTermMemory(userId, companionId),
-            longTerm = getLongTermMemory(userId, companionId, currentMessage),
             permanent = getPermanentMemory(userId, companionId)
         )
     }
@@ -89,45 +85,6 @@ class MemoryLayerManager(
             companionId = companionId,
             days = config.midTermDays
         )
-    }
-
-    /**
-     * 获取长期记忆（向量检索）
-     *
-     * @param query 查询文本
-     * @return 长期记忆列表
-     */
-    private suspend fun getLongTermMemory(
-        userId: String,
-        companionId: String,
-        query: String
-    ): List<MemoryLayered.LongTerm> {
-        if (query.isBlank()) {
-            return emptyList()
-        }
-
-        // 使用向量检索
-        val searchResults = vectorMemoryManager.search(
-            userId = userId,
-            companionId = companionId,
-            query = query,
-            topK = config.searchTopK,
-            threshold = config.similarityThreshold
-        )
-
-        return searchResults.map { result ->
-            MemoryLayered.LongTerm(
-                id = result.vector.id,
-                userId = userId,
-                timestamp = result.vector.timestamp,
-                importance = result.vector.importance,
-                embedding = result.vector.embedding,
-                content = result.vector.content,
-                topics = result.vector.topics,
-                emotion = result.vector.emotion,
-                metadata = result.vector.metadata
-            )
-        }
     }
 
     /**
@@ -220,29 +177,4 @@ class MemoryLayerManager(
         if (clearMidTerm) midTermMemoryManager.clearCache(userId, companionId)
     }
 
-    /**
-     * 保存新记忆到长期记忆
-     *
-     * @param userId 用户ID
-     * @param companionId 伴侣ID
-     * @param message 消息对象
-     */
-    suspend fun saveToLongTermMemory(
-        userId: String,
-        companionId: String,
-        message: Message
-    ) {
-        // 只保存重要性高于阈值的消息
-        if (message.importance >= (config.longTermThreshold * 100).toInt()) {
-            vectorMemoryManager.addMemory(
-                userId = userId,
-                companionId = companionId,
-                content = message.content,
-                importance = message.importance / 100f,
-                topics = emptyList(),  // TODO: 提取主题
-                emotion = message.emotion,
-                timestamp = message.timestamp
-            )
-        }
-    }
 }

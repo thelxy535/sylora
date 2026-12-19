@@ -1,6 +1,8 @@
 package com.companion.cc.domain.usecase
 
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.local.repository.MemoryCapsuleV2Builder
+import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.*
 import com.companion.cc.domain.repository.MessageRepository
 import kotlinx.coroutines.flow.first
@@ -12,7 +14,8 @@ import javax.inject.Inject
 class ExportDataUseCase @Inject constructor(
     private val messageRepository: MessageRepository,
     private val settingsManager: SettingsManager,
-    private val characterRepository: com.companion.cc.domain.repository.CustomCharacterRepository
+    private val characterRepository: com.companion.cc.domain.repository.CustomCharacterRepository,
+    private val memoryCapsuleBuilder: MemoryCapsuleV2Builder
 ) {
     private val json = Json {
         prettyPrint = true
@@ -27,13 +30,25 @@ class ExportDataUseCase @Inject constructor(
 
         val allMessages = messageRepository.getAllMessages(userId).first()
         val characters = characterRepository.getCharactersByUser(userId).first()
+        val companionIds = buildSet {
+            characters.forEach { add(it.id) }
+            allMessages.forEach { add(it.companionId) }
+            memoryCapsuleBuilder.scopesForUser(userId)
+                .mapNotNullTo(this) { MemoryScopeKey.companionId(it) }
+        }
+        val memoryCapsules = companionIds.sorted().map { companionId ->
+            memoryCapsuleBuilder.build(
+                MemoryScopeKey.forCharacter(userId, companionId)
+            ).getOrThrow()
+        }
 
         val exportData = ExportData(
-            version = "2.0",
+            version = "2.1",
             exportDate = Instant.now().toString(),
             userId = userId,
             messages = allMessages.map { it.toExportMessage() },
             characters = characters,
+            memoryCapsules = memoryCapsules,
             settings = ExportSettings(
                 apiKey = apiKey,
                 baseURL = baseUrl,

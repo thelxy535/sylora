@@ -93,7 +93,6 @@ class ChatViewModelResolverTest {
             streamSendMessageUseCase = streamSendMessageUseCase,
             memoryRetrievalService = memoryRetrievalService,
             steppedThinkingUseCase = mock(),
-            vectorMemoryManagementUseCase = mock(),
             detectEmotionUseCase = mock(),
             messageRepository = mock(),
             memoryManagementUseCase = mock(),
@@ -330,8 +329,8 @@ class ChatViewModelResolverTest {
                 source = CharacterPromptSource.Custom
             )
         )
-        whenever(memoryLayerManager.getMemoryContext(any(), any(), any())).thenReturn(
-            CompleteMemoryContext(emptyList(), emptyList(), emptyList(), emptyList())
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
         )
         whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
@@ -365,8 +364,8 @@ class ChatViewModelResolverTest {
                 source = CharacterPromptSource.Custom
             )
         )
-        whenever(memoryLayerManager.getMemoryContext(any(), any(), any())).thenReturn(
-            CompleteMemoryContext(emptyList(), emptyList(), emptyList(), emptyList())
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
         )
         whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
@@ -404,8 +403,8 @@ class ChatViewModelResolverTest {
                 source = CharacterPromptSource.Custom
             )
         )
-        whenever(memoryLayerManager.getMemoryContext(any(), any(), any())).thenReturn(
-            CompleteMemoryContext(emptyList(), emptyList(), emptyList(), emptyList())
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
         )
         whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
@@ -441,8 +440,8 @@ class ChatViewModelResolverTest {
         whenever(characterPromptResolver.resolve(testCharacterId)).thenReturn(
             ResolvedCharacterPrompt(testConfig(), CharacterPromptSource.Custom)
         )
-        whenever(memoryLayerManager.getMemoryContext(any(), any(), any())).thenReturn(
-            CompleteMemoryContext(emptyList(), emptyList(), emptyList(), emptyList())
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
         )
         whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
         whenever(memoryRetrievalService.retrieve(any(), any(), any())).thenReturn(
@@ -468,8 +467,8 @@ class ChatViewModelResolverTest {
                 source = CharacterPromptSource.Custom
             )
         )
-        whenever(memoryLayerManager.getMemoryContext(any(), any(), any())).thenReturn(
-            CompleteMemoryContext(emptyList(), emptyList(), emptyList(), emptyList())
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
         )
         whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
@@ -499,8 +498,8 @@ class ChatViewModelResolverTest {
         whenever(characterPromptResolver.resolve(testCharacterId)).thenReturn(
             ResolvedCharacterPrompt(testConfig(), CharacterPromptSource.Custom)
         )
-        whenever(memoryLayerManager.getMemoryContext(any(), any(), any())).thenReturn(
-            CompleteMemoryContext(emptyList(), emptyList(), emptyList(), emptyList())
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
         )
         whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
         whenever(personalityManager.adjustResponse(any(), any())).thenAnswer { it.getArgument(0) }

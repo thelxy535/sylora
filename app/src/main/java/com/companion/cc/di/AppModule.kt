@@ -77,12 +77,6 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideVectorMemoryDao(database: AppDatabase): com.companion.cc.data.local.dao.VectorMemoryDao {
-        return database.vectorMemoryDao()
-    }
-
-    @Provides
-    @Singleton
     fun provideTagDao(database: AppDatabase): com.companion.cc.data.local.dao.TagDao {
         return database.tagDao()
     }
