@@ -117,6 +117,18 @@ class MemoryRetrievalServiceTest {
     }
 
     @Test
+    fun `non-positive limit is normalized before loading candidates`() = runTest {
+        val repository = mock<MemoryRepository>()
+        whenever(repository.observeRecallCandidates("companion:a", now = 1000L, query = "tea", limit = 1))
+            .thenReturn(flowOf(emptyList<MemoryNodeEntity>()))
+        val service = MemoryRetrievalService(repository, now = { 1000L })
+
+        service.retrieve("tea", "companion:a", limit = -10)
+
+        verify(repository).observeRecallCandidates("companion:a", now = 1000L, query = "tea", limit = 1)
+    }
+
+    @Test
     fun longMessageRanksTokenOverlapAboveRecency() {
         val relevant = node("relevant", "周末", "用户周末常去公园散步")
         val irrelevant = node("irrelevant", "工作", "工作日志", updatedAt = 900L)

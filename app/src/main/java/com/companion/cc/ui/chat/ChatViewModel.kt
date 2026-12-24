@@ -61,6 +61,25 @@ data class ActiveStreamState(
     val sequence: Long = 0L,
 )
 
+private sealed interface FailedChatRequest {
+    val userId: String
+    val companionId: String
+
+    data class Text(
+        override val userId: String,
+        override val companionId: String,
+        val content: String
+    ) : FailedChatRequest
+
+    data class Image(
+        override val userId: String,
+        override val companionId: String,
+        val content: String,
+        val imageUri: Uri,
+        val userMessage: Message? = null
+    ) : FailedChatRequest
+}
+
 /**
  * 完整集成版 ChatViewModel
  *
@@ -181,11 +200,15 @@ class ChatViewModel @Inject constructor(
         return basePrompt + "\n\n" + directive
     }
 
-    private fun commitActiveStreamMessage(message: Message): Message {
+    private fun upsertMessageInState(message: Message) {
         val currentMessages = _messages.value.toMutableList()
         val index = currentMessages.indexOfFirst { it.id == message.id }
         if (index >= 0) currentMessages[index] = message else currentMessages.add(message)
         _messages.value = currentMessages
+    }
+
+    private fun commitActiveStreamMessage(message: Message): Message {
+        upsertMessageInState(message)
         clearActiveStream(removePlaceholder = false)
         return message
     }
@@ -202,6 +225,33 @@ class ChatViewModel @Inject constructor(
         activeAssistantMessageId = null
         activePartialResponse = ""
         _activeStream.value = null
+    }
+
+    /**
+     * A transport-level empty response is not a conversation turn. Remove the transient
+     * placeholder and expose a retryable failure without writing synthetic assistant text
+     * to Room or the memory source pipeline.
+     */
+    private fun finishEmptyResponse(companionId: String) {
+        val partialResponse = activePartialResponse.takeIf { it.isNotBlank() }.orEmpty()
+        clearActiveStream(removePlaceholder = true)
+        _latestStreamingMessageId.value = null
+        if (_error.value == null) {
+            _error.value = ChatError.UnknownError(
+                message = "The model returned an empty response",
+                userMessage = "服务暂时无响应，请稍后重试",
+                canRetry = true
+            )
+        }
+        typingStateManager.stopTyping(companionId)
+        onlineStatusManager.setOffline(companionId)
+        _isLoading.value = false
+        _sendState.value = ChatSendState.RetryableFailure(
+            companionId = companionId,
+            partialResponse = partialResponse,
+            message = "服务暂时无响应"
+        )
+        activeSendJob = null
     }
 
     private fun persistEmotionSnapshot(userId: String, companionId: String) {
@@ -261,8 +311,7 @@ class ChatViewModel @Inject constructor(
     val latestMemoryRetrievalTrace: StateFlow<MemoryRetrievalTraceReference?> =
         _latestMemoryRetrievalTrace.asStateFlow()
 
-    // 最后一次失败的消息（用于重试）：(userId, companionId, content)
-    private var lastFailedMessage: Triple<String, String, String>? = null
+    private var lastFailedRequest: FailedChatRequest? = null
 
     // 网络状态
     val networkState: StateFlow<NetworkState> = networkMonitor.networkState.stateIn(
@@ -478,14 +527,28 @@ class ChatViewModel @Inject constructor(
      * 重试最后一次失败的消息
      */
     fun retryLastMessage() {
-        lastFailedMessage?.let { (_, companionId, content) ->
-            Logger.d("ChatViewModel", "【重试】重试发送消息")
-            discardActivePartialResponse()
-            _error.value = null  // 清除错误
-            // The failed attempt already persisted the user message; never insert it twice.
-            sendMessage(companionId, content, persistUserMessage = false)
-        } ?: run {
+        val request = lastFailedRequest ?: run {
             Logger.w("ChatViewModel", "【重试】没有可重试的消息")
+            return
+        }
+        Logger.d("ChatViewModel", "【重试】重试发送消息")
+        discardActivePartialResponse()
+        _error.value = null
+        when (request) {
+            is FailedChatRequest.Text -> sendMessage(
+                request.companionId,
+                request.content,
+                persistUserMessage = false,
+                expectedUserId = request.userId
+            )
+            is FailedChatRequest.Image -> sendMessageWithImageInternal(
+                companionId = request.companionId,
+                text = request.content,
+                imageUri = request.imageUri,
+                existingUserMessage = request.userMessage,
+                expectedUserId = request.userId,
+                isRetry = true
+            )
         }
     }
 
@@ -627,7 +690,17 @@ class ChatViewModel @Inject constructor(
      * 2. 将视觉理解结果注入到用户消息
      * 3. 调用主对话模型（结合人格 + 记忆 + 视觉信息）
      */
-    fun sendMessageWithImage(companionId: String, text: String, imageUri: Uri): Boolean {
+    fun sendMessageWithImage(companionId: String, text: String, imageUri: Uri): Boolean =
+        sendMessageWithImageInternal(companionId, text, imageUri)
+
+    private fun sendMessageWithImageInternal(
+        companionId: String,
+        text: String,
+        imageUri: Uri,
+        existingUserMessage: Message? = null,
+        expectedUserId: String? = null,
+        isRetry: Boolean = false
+    ): Boolean {
         if (_isLoading.value || activeSendJob?.isActive == true) return false
         if (_characterMissing.value) {
             _error.value = ChatError.CharacterNotFound
@@ -636,11 +709,7 @@ class ChatViewModel @Inject constructor(
         Logger.d("ChatViewModel", "========== 开始发送带图片的消息 ==========")
         Logger.d("ChatViewModel", "companionId: $companionId, text: $text, imageUri: $imageUri")
 
-        if (_isLoading.value) {
-            Logger.w("ChatViewModel", "正在发送中，忽略本次请求")
-            return false
-        }
-
+        if (!isRetry) lastFailedRequest = null
         activePartialResponse = ""
         _sendState.value = ChatSendState.Sending(companionId)
         activeSendJob = applicationScope.launch(Dispatchers.Main) {
@@ -653,20 +722,32 @@ class ChatViewModel @Inject constructor(
 
             try {
                 val userId = getUserId()
+                require(expectedUserId == null || expectedUserId == userId) {
+                    "当前账户已变化，不能重试其他账户的图片消息"
+                }
+                lastFailedRequest = FailedChatRequest.Image(
+                    userId = userId,
+                    companionId = companionId,
+                    content = text,
+                    imageUri = imageUri,
+                    userMessage = existingUserMessage
+                )
                 val resolvedPrompt = resolvePromptForRequest(userId, companionId)
                 val timestamp = System.currentTimeMillis()
                 val sessionId = "${userId}_${companionId}_${timestamp}"
 
-                // === 1. 记录事件（图片消息）===
-                eventTracker.trackEvent(
-                    userId = userId,
-                    companionId = companionId,
-                    eventType = com.companion.cc.domain.model.EventType.MESSAGE_WITH_IMAGE,
-                    metadata = mapOf(
-                        "textLength" to text.length.toString(),
-                        "hasText" to text.isNotBlank().toString()
+                // === 1. 记录事件（首次图片消息）===
+                if (!isRetry) {
+                    eventTracker.trackEvent(
+                        userId = userId,
+                        companionId = companionId,
+                        eventType = com.companion.cc.domain.model.EventType.MESSAGE_WITH_IMAGE,
+                        metadata = mapOf(
+                            "textLength" to text.length.toString(),
+                            "hasText" to text.isNotBlank().toString()
+                        )
                     )
-                )
+                }
 
                 // === 2. 视觉理解 ===
                 Logger.d("ChatViewModel", "开始视觉理解...")
@@ -691,21 +772,34 @@ class ChatViewModel @Inject constructor(
                 Logger.d("ChatViewModel", "视觉理解结果: ${analysisText ?: "失败"}")
 
                 // === 2. 组装完整的用户消息（文字 + 图片引用 + 视觉理解）===
-                val userMessage = Message(
+                val userMessage = existingUserMessage ?: Message(
                     id = "${timestamp}_${java.util.UUID.randomUUID()}_user",
                     userId = userId,
                     companionId = companionId,
                     role = MessageRole.USER,
                     content = text,
                     timestamp = timestamp,
-                    imageUrl = imageUri.toString(),  // 始终保存图片 URL
-                    imageAnalysis = analysisText      // 可能为 null（如果视觉理解失败）
+                    imageUrl = imageUri.toString(),
+                    imageAnalysis = analysisText
+                )
+                require(
+                    userMessage.userId == userId &&
+                        userMessage.companionId == companionId &&
+                        userMessage.role == MessageRole.USER &&
+                        userMessage.imageUrl == imageUri.toString()
+                ) { "重试图片消息与原始会话不匹配" }
+                lastFailedRequest = FailedChatRequest.Image(
+                    userId = userId,
+                    companionId = companionId,
+                    content = text,
+                    imageUri = imageUri,
+                    userMessage = userMessage
                 )
 
-                // 保存用户消息（带图片）
+                // The stable message ID plus INSERT IGNORE makes retries idempotent.
                 messageRepository.saveMessage(userMessage)
                 retainMemorySource(userMessage)
-                _messages.value = _messages.value + userMessage
+                upsertMessageInState(userMessage)
 
                 // === 3. 构建增强的对话内容（注入视觉信息）===
                 val enhancedUserMessage = if (visionAnalysis != null) {
@@ -827,25 +921,9 @@ class ChatViewModel @Inject constructor(
                     _sendState.value = ChatSendState.Streaming(companionId, currentContent)
                 }
 
-                if (assistantContent.isEmpty()) {
-                    Logger.e("ChatViewModel", "图片 API 返回空响应，创建错误提示消息")
-                    val errorMessage = Message(
-                        id = assistantMessageId,
-                        userId = userId,
-                        companionId = companionId,
-                        role = MessageRole.ASSISTANT,
-                        content = "（服务暂时无响应，请稍后重试）",
-                        timestamp = System.currentTimeMillis()
-                    )
-                    messageRepository.saveMessage(errorMessage)
-                    retainMemorySource(errorMessage)
-                    commitActiveStreamMessage(errorMessage)
-                    _latestStreamingMessageId.value = null
-                    typingStateManager.stopTyping(companionId)
-                    onlineStatusManager.setOffline(companionId)
-                    _isLoading.value = false
-                    _sendState.value = ChatSendState.Idle
-                    activeSendJob = null
+                if (assistantContent.isBlank()) {
+                    Logger.e("ChatViewModel", "图片 API 返回空响应，丢弃临时助手占位消息")
+                    finishEmptyResponse(companionId)
                     return@launch
                 }
 
@@ -902,6 +980,7 @@ class ChatViewModel @Inject constructor(
                     companionId = companionId,
                     sessionId = sessionId
                 )
+                lastFailedRequest = null
 
                 // 延迟清空流式标记
                 val animationDelay = (finalAssistantMessage?.content?.length ?: 0) * 30L + 500L
@@ -970,7 +1049,8 @@ class ChatViewModel @Inject constructor(
     private fun sendMessage(
         companionId: String,
         content: String,
-        persistUserMessage: Boolean
+        persistUserMessage: Boolean,
+        expectedUserId: String? = null
     ): Boolean {
         if (content.isBlank() || _isLoading.value || activeSendJob?.isActive == true) return false
         if (_characterMissing.value) {
@@ -979,6 +1059,7 @@ class ChatViewModel @Inject constructor(
         }
 
         // 应用级 scope：切换页面不打断已开始的回复，stopSending()/清空会话时显式取消。
+        if (expectedUserId == null) lastFailedRequest = null
         activePartialResponse = ""
         _sendState.value = ChatSendState.Sending(companionId)
         activeSendJob = applicationScope.launch(Dispatchers.Main) {
@@ -993,7 +1074,10 @@ class ChatViewModel @Inject constructor(
 
             try {
                 val userId = getUserId()
-                lastFailedMessage = Triple(userId, companionId, content)
+                require(expectedUserId == null || expectedUserId == userId) {
+                    "当前账户已变化，不能重试其他账户的消息"
+                }
+                lastFailedRequest = FailedChatRequest.Text(userId, companionId, content)
                 val resolvedPrompt = resolvePromptForRequest(userId, companionId)
                 val timestamp = System.currentTimeMillis()
                 val sessionId = "${userId}_${companionId}_${timestamp}"
@@ -1158,39 +1242,9 @@ class ChatViewModel @Inject constructor(
                 }
 
                 // === 10. 空响应检测 ===
-                if (assistantContent.isEmpty()) {
-                    Logger.e("ChatViewModel", "API 返回空响应，创建错误提示消息")
-                    val errorMessage = Message(
-                        id = assistantMessageId,
-                        userId = userId,
-                        companionId = companionId,
-                        role = MessageRole.ASSISTANT,
-                        content = "（服务暂时无响应，请稍后重试）",
-                        timestamp = System.currentTimeMillis()
-                    )
-
-                    // 更新 UI
-                    val currentMessages = _messages.value.toMutableList()
-                    val existingIndex = currentMessages.indexOfFirst { it.id == assistantMessageId }
-                    if (existingIndex >= 0) {
-                        currentMessages[existingIndex] = errorMessage
-                    } else {
-                        currentMessages.add(errorMessage)
-                    }
-                    _messages.value = currentMessages
-
-                    // 保存到数据库
-                    messageRepository.saveMessage(errorMessage)
-                    retainMemorySource(errorMessage)
-                    commitActiveStreamMessage(errorMessage)
-
-                    // 清空标记并返回
-                    _latestStreamingMessageId.value = null
-                    typingStateManager.stopTyping(companionId)
-                    onlineStatusManager.setOffline(companionId)
-                    _isLoading.value = false
-                    _sendState.value = ChatSendState.Idle
-                    activeSendJob = null
+                if (assistantContent.isBlank()) {
+                    Logger.e("ChatViewModel", "API 返回空响应，丢弃临时助手占位消息")
+                    finishEmptyResponse(companionId)
                     return@launch
                 }
 
@@ -1265,7 +1319,7 @@ class ChatViewModel @Inject constructor(
                 // 移除正在回复标记
                 activeAssistantMessageId = null
                 activePartialResponse = ""
-                lastFailedMessage = null
+                lastFailedRequest = null
                 _sendState.value = ChatSendState.Idle
                 _activeStream.value = null
                 typingStateManager.stopTyping(companionId)
@@ -1291,8 +1345,7 @@ class ChatViewModel @Inject constructor(
                 // 清空流式标记
                 _latestStreamingMessageId.value = null
 
-                // 保存失败的消息，用于重试
-                lastFailedMessage = Triple(userIdFlow.value, companionId, content)
+                // The original request was recorded before sending; preserve its resolved user ID for retry.
 
                 // 使用类型化的错误处理
                 _error.value = e.toChatError()

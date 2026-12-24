@@ -91,7 +91,7 @@ class MemoryRepository(
                 title = "关系理解候选",
                 content = content,
                 confidence = confidence,
-                sourceIdsJson = sourceIds.take(5).joinToString(",", "[", "]") { "\"$it\"" },
+                sourceIdsJson = Gson().toJson(sourceIds.take(5)),
                 proposalHash = digest,
                 createdAt = now
             )

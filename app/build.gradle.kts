@@ -18,8 +18,8 @@ android {
         applicationId = "com.companion.cc"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "8.0.0-v85"
+        versionCode = 22
+        versionName = "8.0.0-v86"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(

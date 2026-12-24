@@ -22,15 +22,16 @@ class MemoryRetrievalService(
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
     suspend fun retrieve(query: String, scopeKey: String, limit: Int = 8): RetrievalResult = withContext(Dispatchers.IO) {
+        val safeLimit = limit.coerceIn(1, 100)
         val startedAt = elapsedMillis()
         val asOf = now()
         // A full chat message is never a substring of a memory node; use it only as a filter
         // for short lookups and rank a recent candidate pool by token overlap otherwise.
         val recallQuery = queryForRecall(query)
         val candidateLimit = if (recallQuery.isEmpty()) {
-            maxOf(candidateLimitFor(limit), FALLBACK_CANDIDATE_LIMIT)
+            maxOf(candidateLimitFor(safeLimit), FALLBACK_CANDIDATE_LIMIT)
         } else {
-            candidateLimitFor(limit)
+            candidateLimitFor(safeLimit)
         }
         val candidates = repository.observeRecallCandidates(
             scopeKey,
@@ -47,7 +48,7 @@ class MemoryRetrievalService(
                 negativeCount = entries.count { it.feedback.equals("negative", ignoreCase = true) }
             )
         }
-        val ranked = rank(query, candidates, asOf, feedback).take(limit)
+        val ranked = rank(query, candidates, asOf, feedback).take(safeLimit)
         val traceId = "trace:${UUID.randomUUID()}"
         repository.recordRetrieval(MemoryRetrievalTraceEntity(
             id = traceId,

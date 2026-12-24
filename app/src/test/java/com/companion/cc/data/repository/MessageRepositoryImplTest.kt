@@ -56,6 +56,20 @@ class MessageRepositoryImplTest {
     }
 
     @Test
+    fun `getLatestMessages should return the DAO snapshot in chat order`() = runTest {
+        val entities = listOf(
+            createMessageEntity(id = "later", timestamp = 1000L),
+            createMessageEntity(id = "earlier", timestamp = 1000L)
+        )
+        `when`(messageDao.getLatestMessages("user1", "companion1", 2))
+            .thenReturn(flowOf(entities))
+
+        val result = repository.getLatestMessages("user1", "companion1", 2).first()
+
+        assertEquals(listOf("earlier", "later"), result.map { it.id })
+    }
+
+    @Test
     fun `saveMessage should call dao insertMessage`() = runTest {
         // Given
         val message = Message(

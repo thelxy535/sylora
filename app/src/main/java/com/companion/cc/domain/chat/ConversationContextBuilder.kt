@@ -12,7 +12,7 @@ object ConversationContextBuilder {
         maxTokens: Int = 3_000,
         relevantMessageIds: Set<String> = emptySet()
     ): List<Map<String, String>> {
-        if (messages.isEmpty() || maxMessages <= 0 || maxCharacters <= 0) return emptyList()
+        if (messages.isEmpty() || maxMessages <= 0 || maxCharacters <= 0 || maxTokens <= 0) return emptyList()
 
         val ordered = messages
             .filter { it.content.isNotBlank() }
@@ -22,49 +22,63 @@ object ConversationContextBuilder {
 
         val selected = LinkedHashSet<String>()
         val latestUserIndex = ordered.indexOfLast { it.role == MessageRole.USER }
+        val latestUserId = ordered.getOrNull(latestUserIndex)?.id
+        val replyTargetId = ordered.getOrNull(latestUserIndex)?.replyToId
+            ?.takeIf { target -> ordered.any { it.id == target } }
 
-        // Keep the latest exchange together. This also preserves a proactive assistant
-        // message immediately before the user's first reply, even when it is old in the UI.
+        // Keep the latest user message first, then its proactive reply target and adjacent
+        // assistant messages. The capacity check prevents a long assistant streak from
+        // evicting the latest user message.
+        fun select(id: String?) {
+            if (id != null && selected.size < maxMessages) selected += id
+        }
+        select(latestUserId)
+        select(replyTargetId)
         if (latestUserIndex >= 0) {
-            selected += ordered[latestUserIndex].id
-            ordered.firstOrNull { it.id == ordered[latestUserIndex].replyToId }?.let {
-                selected += it.id
-            }
             var index = latestUserIndex - 1
             while (index >= 0 && ordered[index].role == MessageRole.ASSISTANT) {
-                selected += ordered[index].id
+                select(ordered[index].id)
                 index--
             }
             var next = latestUserIndex + 1
             while (next < ordered.size && ordered[next].role == MessageRole.ASSISTANT) {
-                selected += ordered[next].id
+                select(ordered[next].id)
                 next++
             }
         }
 
-        // A relevant older message is more useful than an arbitrary high-importance message.
+        // A relevant older message is more useful than an arbitrary recent message.
         ordered.filter { it.id in relevantMessageIds }
             .sortedWith(compareByDescending<Message> { it.importance }.thenByDescending { it.timestamp })
-            .forEach { if (selected.size < maxMessages) selected += it.id }
+            .forEach { select(it.id) }
 
-        ordered.asReversed().forEach { message ->
-            if (selected.size < maxMessages) selected += message.id
-        }
+        ordered.asReversed().forEach { message -> select(message.id) }
 
-        val result = ordered.filter { it.id in selected }.takeLast(maxMessages).toMutableList()
+        val result = ordered.filter { it.id in selected }.toMutableList()
+        val protectedIds = setOfNotNull(latestUserId, replyTargetId)
         while (
             (result.sumOf { it.content.length } > maxCharacters ||
                 estimateTokens(result.joinToString("\n") { it.content }) > maxTokens) &&
             result.size > 1
         ) {
-            val protectedIds = setOfNotNull(
-                ordered.getOrNull(latestUserIndex)?.id,
-                ordered.getOrNull(latestUserIndex - 1)?.id
-            ) + relevantMessageIds
             val removable = result.indexOfFirst { it.id !in protectedIds }
-            result.removeAt(if (removable >= 0) removable else 0)
+            if (removable < 0) break
+            result.removeAt(removable)
         }
-        return result.map { message ->
+
+        // A single oversized message still needs a bounded request. Prefer preserving the
+        // latest user message, but truncate its tail when no other message can be removed.
+        val bounded = if (
+            result.sumOf { it.content.length } > maxCharacters ||
+                estimateTokens(result.joinToString("\n") { it.content }) > maxTokens
+        ) {
+            val latest = result.lastOrNull { it.id == latestUserId } ?: result.lastOrNull()
+            if (latest == null) emptyList()
+            else listOf(latest.copy(content = truncateToBudget(latest.content, maxCharacters, maxTokens)))
+        } else {
+            result
+        }
+        return bounded.map { message ->
             mapOf(
                 "role" to if (message.role == MessageRole.USER) "user" else "assistant",
                 "content" to message.content
@@ -86,5 +100,13 @@ object ConversationContextBuilder {
             }
         }
         return tokens + (asciiRun + 3) / 4
+    }
+
+    private fun truncateToBudget(content: String, maxCharacters: Int, maxTokens: Int): String {
+        var bounded = content.take(maxCharacters)
+        while (bounded.isNotEmpty() && estimateTokens(bounded) > maxTokens) {
+            bounded = bounded.dropLast(1)
+        }
+        return bounded
     }
 }

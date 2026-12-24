@@ -23,4 +23,5 @@ class ChatSendStateTest {
         assertEquals("部分回复", state.partialResponse)
         assertEquals("网络超时", state.message)
     }
+
 }
