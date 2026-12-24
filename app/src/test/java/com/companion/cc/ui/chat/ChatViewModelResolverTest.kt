@@ -468,10 +468,10 @@ class ChatViewModelResolverTest {
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.ASSISTANT })
         verify(visionManager, org.mockito.kotlin.times(2)).analyzeImage(
-            imageUri,
-            "请描述",
+            org.mockito.kotlin.eq(imageUri),
+            org.mockito.kotlin.eq("请描述"),
             any<List<String>>(),
-            testCharacterId
+            org.mockito.kotlin.eq(testCharacterId)
         )
         val savedMessages = org.mockito.kotlin.argumentCaptor<Message>()
         verify(messageRepository, org.mockito.kotlin.times(3)).saveMessage(savedMessages.capture())

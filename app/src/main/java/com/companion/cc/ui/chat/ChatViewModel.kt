@@ -236,11 +236,13 @@ class ChatViewModel @Inject constructor(
         val partialResponse = activePartialResponse.takeIf { it.isNotBlank() }.orEmpty()
         clearActiveStream(removePlaceholder = true)
         _latestStreamingMessageId.value = null
-        _error.value = ChatError.UnknownError(
-            message = "The model returned an empty response",
-            userMessage = "服务暂时无响应，请稍后重试",
-            canRetry = true
-        )
+        if (_error.value == null) {
+            _error.value = ChatError.UnknownError(
+                message = "The model returned an empty response",
+                userMessage = "服务暂时无响应，请稍后重试",
+                canRetry = true
+            )
+        }
         typingStateManager.stopTyping(companionId)
         onlineStatusManager.setOffline(companionId)
         _isLoading.value = false
