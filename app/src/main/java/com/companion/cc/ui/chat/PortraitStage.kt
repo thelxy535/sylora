@@ -88,49 +88,58 @@ internal fun rememberPortraitPanel(
     val owner = remember(user, character.id) { PortraitOwner(user, character.id) }
     return key(owner) {
         val album by remember(owner) { viewModel.album(owner) }.collectAsStateWithLifecycle(initialValue = null)
-        val current = album ?: return@key null
-        var open by rememberSaveable { mutableStateOf(false) }
-        var pending by rememberSaveable { mutableStateOf<String?>(null) }
-        var pickerError by rememberSaveable { mutableStateOf<String?>(null) }
-        // Separate launcher from chat attachments. Restore only the target slot, never the URI.
-        val picker = rememberLauncherForActivityResult(LocalPortraitPicker) { uri ->
-            val slot = PortraitSlot.entries.firstOrNull { pending == "${owner.directoryName}:${it.name}" }
-            pending = null
-            if (slot != null && uri != null) viewModel.replace(owner, slot, uri)
-        }
-        val edit by viewModel.edit.collectAsStateWithLifecycle()
-        val status = edit?.takeIf { it.owner == owner }
-        if (open || status?.error != null) {
-            PortraitDialog(
-                album = current,
-                busy = edit?.saving == true || pending != null,
-                error = pickerError ?: status?.error,
-                onDismiss = {
-                    open = false
-                    pickerError = null
-                    viewModel.dismissError(owner)
-                },
-                onPick = { slot ->
-                    pickerError = null
-                    pending = "${owner.directoryName}:${slot.name}"
-                    try {
-                        picker.launch(CharacterPortraitStore.MIME_TYPES.toTypedArray())
-                    } catch (_: ActivityNotFoundException) {
-                        pending = null
-                        pickerError = "未找到可用的本地文件选择器"
-                    } catch (_: SecurityException) {
-                        pending = null
-                        pickerError = "无法打开本地文件选择器"
-                    }
-                },
-                onVisible = { viewModel.setVisible(owner, it) },
-                onRemove = { viewModel.remove(owner, it) },
-                onClear = { viewModel.clear(owner) }
-            )
-        }
-        remember(owner, current) {
-            PortraitPanel(owner, current, open = { open = true }, hide = { viewModel.setVisible(owner, false) })
-        }
+        val current = album
+        if (current == null) null else rememberLoadedPortraitPanel(owner, current, viewModel)
+    }
+}
+
+@Composable
+private fun rememberLoadedPortraitPanel(
+    owner: PortraitOwner,
+    current: PortraitAlbum,
+    viewModel: PortraitViewModel
+): PortraitPanel {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickerError by rememberSaveable { mutableStateOf<String?>(null) }
+    // Separate launcher from chat attachments. Restore only the target slot, never the URI.
+    val picker = rememberLauncherForActivityResult(LocalPortraitPicker) { uri ->
+        val slot = PortraitSlot.entries.firstOrNull { pending == "${owner.directoryName}:${it.name}" }
+        pending = null
+        if (slot != null && uri != null) viewModel.replace(owner, slot, uri)
+    }
+    val edit by viewModel.edit.collectAsStateWithLifecycle()
+    val status = edit?.takeIf { it.owner == owner }
+    if (open || status?.error != null) {
+        PortraitDialog(
+            album = current,
+            busy = edit?.saving == true || pending != null,
+            error = pickerError ?: status?.error,
+            onDismiss = {
+                open = false
+                pickerError = null
+                viewModel.dismissError(owner)
+            },
+            onPick = { slot ->
+                pickerError = null
+                pending = "${owner.directoryName}:${slot.name}"
+                try {
+                    picker.launch(CharacterPortraitStore.MIME_TYPES.toTypedArray())
+                } catch (_: ActivityNotFoundException) {
+                    pending = null
+                    pickerError = "未找到可用的本地文件选择器"
+                } catch (_: SecurityException) {
+                    pending = null
+                    pickerError = "无法打开本地文件选择器"
+                }
+            },
+            onVisible = { viewModel.setVisible(owner, it) },
+            onRemove = { viewModel.remove(owner, it) },
+            onClear = { viewModel.clear(owner) }
+        )
+    }
+    return remember(owner, current) {
+        PortraitPanel(owner, current, open = { open = true }, hide = { viewModel.setVisible(owner, false) })
     }
 }
 
