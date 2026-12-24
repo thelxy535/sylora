@@ -7,11 +7,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell svc wifi disable
 adb shell svc data disable
-adb shell am instrument -w -r -e class com.companion.cc.domain.inference.LocalRuntimeInstrumentedTest,com.companion.cc.ui.chat.LocalCompanionUiTest "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/results.txt"
+classes=com.companion.cc.domain.inference.LocalRuntimeInstrumentedTest,com.companion.cc.ui.chat.LocalCompanionUiTest,com.companion.cc.data.theme.CharacterPortraitStoreTest
+adb shell am instrument -w -r -e class "$classes" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/results.txt"
 for image in library portrait; do
   adb exec-out run-as "$app" cat "files/$image.png" > "$out/$image.png"
 done
-grep -F 'OK (3 tests)' "$out/results.txt"
+grep -F 'OK (7 tests)' "$out/results.txt"
 if grep -E 'INSTRUMENTATION_STATUS_CODE: -' "$out/results.txt"; then exit 1; fi
 # Keep Android's first-run notification prompt from covering the activity under test.
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS

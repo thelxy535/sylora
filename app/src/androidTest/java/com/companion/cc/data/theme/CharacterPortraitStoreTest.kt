@@ -1,11 +1,12 @@
 package com.companion.cc.data.theme
 
-import android.content.Context
-import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.model.ChatCharacter
-import java.io.InputStream
+import java.io.File
+import java.io.RandomAccessFile
 import java.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -14,19 +15,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
-import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
-@RunWith(RobolectricTestRunner::class)
-// Robolectric 4.10's native decoder rejects every file descriptor on API 28–29.
-@Config(sdk = [33])
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CharacterPortraitStoreTest {
-    private val context: Context = RuntimeEnvironment.getApplication()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val owner = PortraitOwner("user:a", "../friend")
     private val other = PortraitOwner("user", "a:../friend")
     private val sibling = PortraitOwner(owner.userId, "sibling")
@@ -42,13 +33,19 @@ class CharacterPortraitStoreTest {
     }
     private fun openStore() = CharacterPortraitStore(context, users, catalog)
     private val store = openStore()
-    private val uri = Uri.parse("content://local.portrait.test/picked")
     private val png = Base64.getDecoder().decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     )
-    private suspend fun add(target: PortraitOwner, slot: PortraitSlot = PortraitSlot.NEUTRAL, input: InputStream = png.inputStream()) {
-        shadowOf(context.contentResolver).registerInputStream(uri, input)
-        store.replace(target, slot, uri)
+    private suspend fun add(target: PortraitOwner, slot: PortraitSlot = PortraitSlot.NEUTRAL, input: ByteArray = png, size: Long? = null) {
+        val file = File.createTempFile("portrait-import", ".png", context.cacheDir)
+        try {
+            file.writeBytes(input)
+            if (size != null) RandomAccessFile(file, "rw").use { it.setLength(size) }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            store.replace(target, slot, uri)
+        } finally {
+            file.delete()
+        }
     }
 
     @After fun clean() = runBlocking {
@@ -78,12 +75,8 @@ class CharacterPortraitStoreTest {
 
     @Test fun oversizeImportLeavesExistingArtIntact() = runBlocking {
         add(owner)
-        val oversized = object : InputStream() {
-            override fun read(): Int = 0
-            override fun read(b: ByteArray, off: Int, len: Int): Int = len
-        }
         try {
-            add(owner, input = oversized)
+            add(owner, size = CharacterPortraitStore.MAX_BYTES + 1)
             fail("Expected size rejection")
         } catch (_: IllegalArgumentException) { }
         val current = store.observe(owner).first()
@@ -112,7 +105,7 @@ class CharacterPortraitStoreTest {
     @Test fun malformedImageDoesNotDisplaceValidArt() = runBlocking {
         add(owner)
         try {
-            add(owner, input = "not an image".byteInputStream())
+            add(owner, input = "not an image".encodeToByteArray())
             fail("Expected invalid image rejection")
         } catch (_: IllegalArgumentException) { }
         assertArrayEquals(png, store.observe(owner).first().files.getValue(PortraitSlot.NEUTRAL).readBytes())
