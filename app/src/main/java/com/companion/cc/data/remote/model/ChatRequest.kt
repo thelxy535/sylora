@@ -1,10 +1,11 @@
 package com.companion.cc.data.remote.model
 
+import com.companion.cc.domain.inference.InferenceMessage
 import com.google.gson.annotations.SerializedName
 
 data class ChatRequest(
     val model: String,
-    val messages: List<ChatMessage>,
+    val messages: List<InferenceMessage>,
     @SerializedName("max_tokens")
     val maxTokens: Int = 300,
     val temperature: Float = 0.7f,
@@ -15,9 +16,4 @@ data class ChatRequest(
     @SerializedName("presence_penalty")
     val presencePenalty: Float? = 0.15f,
     val stream: Boolean = false  // 流式响应开关
-)
-
-data class ChatMessage(
-    val role: String,
-    val content: String
 )

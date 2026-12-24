@@ -4,6 +4,7 @@ import com.companion.cc.ui.designsystem.auroraScreenBackground
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.ui.theme.LocalFontScale
 import android.Manifest
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,7 +59,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
-    val apiKey by viewModel.apiKey.collectAsStateWithLifecycle()
+    val library by viewModel.modelLibrary.collectAsStateWithLifecycle()
+    val cloud = library?.cloud == true
+    val apiKey = if (cloud) viewModel.apiKey.collectAsStateWithLifecycle().value else null
+    val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importLocalModel(uri)
+    }
     val notificationsOn by viewModel.notificationsEnabled.collectAsStateWithLifecycle(initialValue = true)
     val quietHoursStart by viewModel.quietHoursStart.collectAsStateWithLifecycle()
     val quietHoursEnd by viewModel.quietHoursEnd.collectAsStateWithLifecycle()
@@ -69,7 +76,7 @@ fun SettingsScreen(
     val validationMessage by viewModel.validationMessage.collectAsStateWithLifecycle()
     val visionApiKeySaved by viewModel.visionApiKeySaved.collectAsStateWithLifecycle()
     val visionServiceMode by viewModel.visionServiceMode.collectAsStateWithLifecycle()
-    val isSelfHostedVisionPaired by viewModel.isSelfHostedVisionPaired.collectAsStateWithLifecycle()
+    val isSelfHostedVisionPaired = cloud && viewModel.isSelfHostedVisionPaired.collectAsStateWithLifecycle().value
     val isPairingSelfHostedVision by viewModel.isPairingSelfHostedVision.collectAsStateWithLifecycle()
     val selfHostedVisionMessage by viewModel.selfHostedVisionMessage.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -123,12 +130,12 @@ fun SettingsScreen(
         contentColor = MaterialTheme.colorScheme.onSurface
     ) { padding ->
         // 单开手风琴：点行展开对应功能区
-        var expandedSection by remember { mutableStateOf<String?>(null) }
+        var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
         val listState = rememberLazyListState()
         // V9PM 修复3：展开分组后自动滚动定位
         LaunchedEffect(expandedSection) {
             when (expandedSection) {
-                "api", "model", "vision" -> listState.animateScrollToItem(2)
+                "library", "api", "model", "vision" -> listState.animateScrollToItem(2)
                 "material", "accent", "font", "tactile" -> listState.animateScrollToItem(4)
                 "avatar" -> listState.animateScrollToItem(6)
                 else -> {}
@@ -156,88 +163,105 @@ fun SettingsScreen(
             item {
                 V7SGroupCard(night, materialStyle) {
                     V7SRow(
-                        title = "API 与连接",
-                        subtitle = currentProvider?.displayName?.let { "已配置 · $it" } ?: "未配置 · 粘贴 Key 即可",
-                        expanded = expandedSection == "api",
+                        title = "对话模式与模型库",
+                        subtitle = when {
+                            library == null -> "正在读取设置…"
+                            cloud -> "云端 · 可导入本地 GGUF 模型"
+                            else -> "本地 · ${library?.active?.displayName ?: "模型不可用"} · 仅文字"
+                        },
+                        expanded = expandedSection == "library",
                         night = night,
-                        onClick = { expandedSection = if (expandedSection == "api") null else "api" }
+                        showDivider = cloud,
+                        onClick = { expandedSection = if (expandedSection == "library") null else "library" }
                     )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "api",
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                    Column {
-                        ProviderStatusSection(
-                            provider = currentProvider,
-                            modelCount = availableModels.size,
-                            selectedModel = model,
-                            onTestConnection = viewModel::testConnection
-                        )
-                        ApiConfigSection(
-                            apiKey = apiKeyInput,
-                            onApiKeyChange = { apiKeyInput = it },
-                            isValidating = isValidating,
-                            validationMessage = validationMessage,
-                            currentProvider = currentProvider,
-                            onValidate = { viewModel.validateAndConfigureApiKey(apiKeyInput, baseUrlInput) }
-                        )
-                        AdvancedSettingsSection(baseUrlInput) { baseUrlInput = it }
-                    }
-                }
-                    V7SRow(
-                        title = "模型",
-                        subtitle = model?.takeIf { it.isNotBlank() } ?: "验证 Key 后自动获取",
-                        expanded = expandedSection == "model",
-                        night = night,
-                        onClick = { expandedSection = if (expandedSection == "model") null else "model" }
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "model" && availableModels.isNotEmpty(),
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                        ModelSelectionSection(
-                            selectedModel = model,
-                            availableModels = availableModels,
-                            providerName = currentProvider?.displayName,
-                            onModelChange = viewModel::switchModel
+                    androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "library") {
+                        val task by viewModel.libraryTask.collectAsStateWithLifecycle()
+                        ModelLibrarySection(
+                            library = library,
+                            task = task,
+                            onImport = {
+                                try {
+                                    modelPicker.launch(arrayOf("*/*"))
+                                } catch (_: ActivityNotFoundException) {
+                                    viewModel.reportModelPickerUnavailable()
+                                }
+                            },
+                            onCancel = viewModel::cancelModelImport,
+                            onSelect = viewModel::selectLocalModel,
+                            onDelete = viewModel::deleteLocalModel
                         )
                     }
-                    V7SRow(
-                        title = "图片理解",
-                        subtitle = if (isSelfHostedVisionPaired) "自托管 · 已配对" else if (visionApiKeySaved) "云端 · 已配置" else "未配置",
-                        expanded = expandedSection == "vision",
-                        night = night,
-                        onClick = { expandedSection = if (expandedSection == "vision") null else "vision" },
-                    showDivider = false,
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "vision",
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                        VisionApiConfigSection(
-                            mode = visionServiceMode,
-                            isSelfHostedPaired = isSelfHostedVisionPaired,
-                            pairingCode = selfHostedPairingCode,
-                            onPairingCodeChange = { selfHostedPairingCode = it },
-                            isPairing = isPairingSelfHostedVision,
-                            message = selfHostedVisionMessage,
-                            onModeChange = viewModel::selectVisionService,
-                            onPair = { viewModel.pairSelfHostedVision(selfHostedPairingCode) },
-                            onUnpair = viewModel::unpairSelfHostedVision,
-                            visionApiKey = visionApiKeyInput,
-                            onVisionApiKeyChange = { visionApiKeyInput = it },
-                            onSaveGemini = { viewModel.saveVisionApiKey(visionApiKeyInput) },
-                            isGeminiKeySaved = visionApiKeySaved
+                    if (cloud) {
+                        V7SRow(
+                            title = "API 与连接",
+                            subtitle = currentProvider?.displayName?.let { "已配置 · $it" } ?: "未配置 · 粘贴 Key 即可",
+                            expanded = expandedSection == "api",
+                            night = night,
+                            onClick = { expandedSection = if (expandedSection == "api") null else "api" }
                         )
+                        androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "api") {
+                            Column {
+                                ProviderStatusSection(
+                                    provider = currentProvider,
+                                    modelCount = availableModels.size,
+                                    selectedModel = model,
+                                    onTestConnection = viewModel::testConnection
+                                )
+                                ApiConfigSection(
+                                    apiKey = apiKeyInput,
+                                    onApiKeyChange = { apiKeyInput = it },
+                                    isValidating = isValidating,
+                                    validationMessage = validationMessage,
+                                    currentProvider = currentProvider,
+                                    onValidate = { viewModel.validateAndConfigureApiKey(apiKeyInput, baseUrlInput) }
+                                )
+                                AdvancedSettingsSection(baseUrlInput) { baseUrlInput = it }
+                            }
+                        }
+                        V7SRow(
+                            title = "云端模型",
+                            subtitle = if (availableModels.isNotEmpty()) model else "验证 Key 后自动获取",
+                            expanded = expandedSection == "model",
+                            night = night,
+                            onClick = { expandedSection = if (expandedSection == "model") null else "model" }
+                        )
+                        androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "model") {
+                            if (availableModels.isEmpty()) {
+                                Text("请先在「API 与连接」验证密钥。", Modifier.padding(16.dp))
+                            } else {
+                                ModelSelectionSection(
+                                    selectedModel = model,
+                                    availableModels = availableModels,
+                                    providerName = currentProvider?.displayName,
+                                    onModelChange = viewModel::switchModel
+                                )
+                            }
+                        }
+                        V7SRow(
+                            title = "图片理解",
+                            subtitle = if (isSelfHostedVisionPaired) "自托管 · 已配对" else if (visionApiKeySaved) "云端 · 已配置" else "未配置",
+                            expanded = expandedSection == "vision",
+                            night = night,
+                            onClick = { expandedSection = if (expandedSection == "vision") null else "vision" },
+                            showDivider = false
+                        )
+                        androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "vision") {
+                            VisionApiConfigSection(
+                                mode = visionServiceMode,
+                                isSelfHostedPaired = isSelfHostedVisionPaired,
+                                pairingCode = selfHostedPairingCode,
+                                onPairingCodeChange = { selfHostedPairingCode = it },
+                                isPairing = isPairingSelfHostedVision,
+                                message = selfHostedVisionMessage,
+                                onModeChange = viewModel::selectVisionService,
+                                onPair = { viewModel.pairSelfHostedVision(selfHostedPairingCode) },
+                                onUnpair = viewModel::unpairSelfHostedVision,
+                                visionApiKey = visionApiKeyInput,
+                                onVisionApiKeyChange = { visionApiKeyInput = it },
+                                onSaveGemini = { viewModel.saveVisionApiKey(visionApiKeyInput) },
+                                isGeminiKeySaved = visionApiKeySaved
+                            )
+                        }
                     }
                 }
             }

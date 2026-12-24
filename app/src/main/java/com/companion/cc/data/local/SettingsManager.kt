@@ -9,6 +9,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.companion.cc.data.local.dao.LocalModelDao
+import com.companion.cc.data.local.entity.managedFile
+import com.companion.cc.domain.inference.LocalInferenceEngine
+import com.companion.cc.domain.repository.LocalModelException
 import com.companion.cc.util.EncryptionHelper
 import com.companion.cc.util.Logger
 import com.companion.cc.domain.capability.CapabilityFlags
@@ -18,6 +22,12 @@ import com.companion.cc.domain.usage.UsageSummary
 import com.companion.cc.domain.usage.UsageCostCalculator
 import com.companion.cc.ui.theme.TactileIntensityPreference
 import com.companion.cc.ui.theme.TactileIntensityPreferenceCodec
+import dagger.Lazy
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -35,7 +45,9 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 @Singleton
 class SettingsManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val encryptionHelper: EncryptionHelper
+    private val encryptionHelper: EncryptionHelper,
+    private val localModels: Lazy<LocalModelDao>,
+    private val inferenceEngine: Lazy<LocalInferenceEngine>
 ) {
     companion object {
         const val ENCRYPTED_VALUE_PREFIX = "keystore:"
@@ -93,6 +105,7 @@ class SettingsManager @Inject constructor(
         val API_KEY = stringPreferencesKey("api_key")
         val BASE_URL = stringPreferencesKey("base_url")
         val MODEL = stringPreferencesKey("model")
+        val LOCAL_MODEL_ID = stringPreferencesKey("local_model_id")
         val VISION_API_KEY = stringPreferencesKey("vision_api_key")  // 视觉模型专用 API Key
         val VISION_SERVICE_MODE = stringPreferencesKey("vision_service_mode")
         val SELF_HOSTED_DEVICE_TOKEN = stringPreferencesKey("self_hosted_device_token")
@@ -157,6 +170,39 @@ class SettingsManager @Inject constructor(
 
     val modelFlow: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[Keys.MODEL] ?: "deepseek-ai/DeepSeek-V3"  // 原Web版使用的模型
+    }
+
+    // Only an explicit switch removes this ID. An unavailable model must not enable cloud chat.
+    val localModelIdFlow: Flow<String?> = context.dataStore.data
+        .map { it[Keys.LOCAL_MODEL_ID] }
+        .distinctUntilChanged()
+
+    private val selectionMutex = Mutex()
+
+    suspend fun selectLocalModel(id: String?) = withContext(Dispatchers.IO) {
+        selectionMutex.withLock {
+            if (localModelIdFlow.first() == id) return@withLock
+            if (id != null) {
+                val model = localModels.get().getModel(id) ?: throw LocalModelException("模型已移除，请重新导入。")
+                val file = model.managedFile(File(context.filesDir, "models"))
+                if (!file.isFile || file.length() != model.sizeBytes) {
+                    throw LocalModelException("模型文件丢失或不完整，请重新导入。")
+                }
+            }
+            // Publish first: the request watcher cancels native decode before unload waits on its mutex.
+            context.dataStore.edit { preferences ->
+                if (id == null) preferences.remove(Keys.LOCAL_MODEL_ID) else preferences[Keys.LOCAL_MODEL_ID] = id
+            }
+            withContext(kotlinx.coroutines.NonCancellable) { inferenceEngine.get().unload() }
+        }
+    }
+
+    /** Serialize the active-model check and removal with any concurrent selection. */
+    internal suspend fun withInactiveLocalModel(id: String, remove: suspend () -> Unit) {
+        selectionMutex.withLock {
+            if (localModelIdFlow.first() == id) throw LocalModelException("请先切换模型，再删除当前模型。")
+            remove()
+        }
     }
 
     val visionApiKeyFlow: Flow<String?> = context.dataStore.data.map { preferences ->
@@ -536,7 +582,7 @@ class SettingsManager @Inject constructor(
         }
     }
 
-    /** Reset connection/display preferences; per-character state is preserved. */
+    /** Reset cloud/display preferences; preserve local-only routing and per-character state. */
     suspend fun resetUserPreferences() {
         context.dataStore.edit { preferences ->
             preferences.remove(Keys.API_KEY)
@@ -562,8 +608,9 @@ class SettingsManager @Inject constructor(
     }
 
     suspend fun clearAllSettings() {
-        context.dataStore.edit { preferences ->
-            preferences.clear()
+        selectionMutex.withLock {
+            if (localModelIdFlow.first() != null) inferenceEngine.get().unload()
+            context.dataStore.edit { preferences -> preferences.clear() }
         }
         cachedApiKey = null
         apiKeyCacheReady = true

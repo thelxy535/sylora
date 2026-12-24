@@ -535,6 +535,24 @@ val APP_MIGRATION_19_20 = object : Migration(19, 20) {
     }
 }
 
+/** Additive local-model catalog; model bytes remain in app-private files. */
+val APP_MIGRATION_20_21 = object : Migration(20, 21) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS local_models (
+                id TEXT NOT NULL PRIMARY KEY,
+                displayName TEXT NOT NULL,
+                filePath TEXT NOT NULL,
+                sizeBytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                contextSize INTEGER NOT NULL,
+                importedAt INTEGER NOT NULL
+            )
+        """.trimIndent())
+        database.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_local_models_sha256 ON local_models(sha256)")
+    }
+}
+
 val APP_MIGRATION_15_16 = object : Migration(15, 16) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL("""

@@ -95,10 +95,8 @@ private sealed interface FailedChatRequest {
 class ChatViewModel @Inject constructor(
     // 旧的依赖（保持兼容）
     private val getMessagesUseCase: GetMessagesUseCase,
-    private val sendMessageUseCase: SendMessageUseCase,
     private val streamSendMessageUseCase: StreamSendMessageUseCase,
     private val memoryRetrievalService: MemoryRetrievalService,
-    private val steppedThinkingUseCase: SteppedThinkingUseCase,
     private val detectEmotionUseCase: DetectEmotionUseCase,
     private val messageRepository: MessageRepository,
     private val memoryManagementUseCase: MemoryManagementUseCase,
@@ -320,6 +318,10 @@ class ChatViewModel @Inject constructor(
         initialValue = NetworkState.Online
     )
 
+    val isLocalModel: StateFlow<Boolean> = settingsManager.localModelIdFlow
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val usesLocalTestEndpoint: StateFlow<Boolean> = settingsManager.baseUrlFlow
         .map { baseUrl ->
             runCatching {
@@ -519,7 +521,6 @@ class ChatViewModel @Inject constructor(
     // ==================== 消息重试 ====================
 
     fun stopSending() {
-        streamSendMessageUseCase.cancelActiveRequest()
         activeSendJob?.cancel()
     }
 
@@ -707,7 +708,6 @@ class ChatViewModel @Inject constructor(
             return false
         }
         Logger.d("ChatViewModel", "========== 开始发送带图片的消息 ==========")
-        Logger.d("ChatViewModel", "companionId: $companionId, text: $text, imageUri: $imageUri")
 
         if (!isRetry) lastFailedRequest = null
         activePartialResponse = ""
@@ -724,6 +724,15 @@ class ChatViewModel @Inject constructor(
                 val userId = getUserId()
                 require(expectedUserId == null || expectedUserId == userId) {
                     "当前账户已变化，不能重试其他账户的图片消息"
+                }
+                if (settingsManager.localModelIdFlow.first() != null) {
+                    _error.value = ChatError.ConfigError("本机模型仅支持文字，图片未发送。")
+                    typingStateManager.stopTyping(companionId)
+                    onlineStatusManager.setOffline(companionId)
+                    _isLoading.value = false
+                    _sendState.value = ChatSendState.Idle
+                    activeSendJob = null
+                    return@launch
                 }
                 lastFailedRequest = FailedChatRequest.Image(
                     userId = userId,
@@ -751,7 +760,6 @@ class ChatViewModel @Inject constructor(
 
                 // === 2. 视觉理解 ===
                 Logger.d("ChatViewModel", "开始视觉理解...")
-                Logger.d("ChatViewModel", "imageUri: $imageUri")
                 val conversationContext = _messages.value.takeLast(3).map { it.content }
                 Logger.d("ChatViewModel", "对话上下文: ${conversationContext.size} 条")
 
@@ -768,8 +776,8 @@ class ChatViewModel @Inject constructor(
                     null
                 }
 
+                check(settingsManager.localModelIdFlow.first() == null) { "对话模型已切换，已停止图片消息。" }
                 val analysisText = visionAnalysis?.toNaturalLanguage()
-                Logger.d("ChatViewModel", "视觉理解结果: ${analysisText ?: "失败"}")
 
                 // === 2. 组装完整的用户消息（文字 + 图片引用 + 视觉理解）===
                 val userMessage = existingUserMessage ?: Message(
@@ -1155,19 +1163,7 @@ class ChatViewModel @Inject constructor(
                     }
                 )
 
-                // === 6. 思考链（可选，失败不影响主流程）===
-                try {
-                    steppedThinkingUseCase(
-                        companionId = companionId,
-                        userMessage = content,
-                        currentState = emotionalEngine.currentState.value,
-                        recentMemories = formatMemoryContext(memoryContext)
-                    )
-                } catch (e: Exception) {
-                    Logger.e("ChatViewModel", "思考链失败", e)
-                }
-
-                // === 7. 获取API参数（来自本次请求解析的持久化配置）===
+                // 使用本次角色配置的采样参数，不再额外请求一次未被使用的分析。
                 val apiParams = com.companion.cc.domain.manager.ApiParameters(
                     temperature = resolvedPrompt.config.apiParameters.temperature.toDouble(),
                     topP = resolvedPrompt.config.apiParameters.topP.toDouble(),
@@ -1634,28 +1630,6 @@ class ChatViewModel @Inject constructor(
             sessionStartTime = messages.firstOrNull()?.timestamp ?: System.currentTimeMillis(),
             emotionalScore = emotionalScore
         )
-    }
-
-    private fun formatMemoryContext(context: com.companion.cc.domain.model.CompleteMemoryContext): String {
-        val sb = StringBuilder()
-
-        // 短期记忆
-        if (context.shortTerm.isNotEmpty()) {
-            sb.append("【最近对话】\n")
-            context.shortTerm.takeLast(5).forEach { memory ->
-                sb.append("- $memory\n")
-            }
-        }
-
-        // 中期记忆
-        if (context.midTerm.isNotEmpty()) {
-            sb.append("\n【近期总结】\n")
-            context.midTerm.forEach { summary ->
-                sb.append("- $summary\n")
-            }
-        }
-
-        return sb.toString()
     }
 
     /**

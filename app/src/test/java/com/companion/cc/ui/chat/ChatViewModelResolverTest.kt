@@ -52,6 +52,7 @@ class ChatViewModelResolverTest {
     private lateinit var typingStateManager: TypingStateManager
     private lateinit var applicationScope: TestScope
 
+    private val localModelId = MutableStateFlow<String?>(null)
     private val testDispatcher = StandardTestDispatcher()
     private val testUserId = "test-user-123"
     private val testCharacterId = "test-char-456"
@@ -85,6 +86,7 @@ class ChatViewModelResolverTest {
             .thenReturn(stableEmotionalState.value)
 
         val mockSettingsManager = mock<com.companion.cc.data.local.SettingsManager>()
+        whenever(mockSettingsManager.localModelIdFlow).thenReturn(localModelId)
         whenever(mockSettingsManager.materialStyleFlow).thenReturn(flowOf("GLASS"))
         whenever(mockSettingsManager.userAvatarFlow).thenReturn(flowOf(null))
         whenever(mockSettingsManager.getCompanionAvatarFlow(any())).thenReturn(flowOf(null))
@@ -93,10 +95,8 @@ class ChatViewModelResolverTest {
             getMessagesUseCase = mock {
                 onBlocking { invoke(any(), any()) } doReturn flowOf(emptyList())
             },
-            sendMessageUseCase = mock(),
             streamSendMessageUseCase = streamSendMessageUseCase,
             memoryRetrievalService = memoryRetrievalService,
-            steppedThinkingUseCase = mock(),
             detectEmotionUseCase = mock(),
             messageRepository = messageRepository,
             memoryManagementUseCase = mock(),
@@ -396,6 +396,16 @@ class ChatViewModelResolverTest {
         assertEquals(null, viewModel.activeStream.value)
         assertTrue(viewModel.messages.value.none { it.role == MessageRole.ASSISTANT })
         verify(typingStateManager).stopTyping(testCharacterId)
+    }
+
+    @Test
+    fun `local mode blocks images before vision or text transmission`() = runTest(testDispatcher) {
+        localModelId.value = "local"
+        viewModel.sendMessageWithImage(testCharacterId, "照片", android.net.Uri.parse("content://test/image"))
+        advanceUntilIdle()
+        assertTrue(viewModel.error.value is ChatError.ConfigError)
+        assertFalse(viewModel.isLoading.value)
+        verifyNoInteractions(visionManager, streamSendMessageUseCase)
     }
 
     @Test

@@ -13,13 +13,14 @@ ksp {
 android {
     namespace = "com.companion.cc"
     compileSdk = 34
+    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         applicationId = "com.companion.cc"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "0.0.86-beta.1"
+        versionCode = 23
+        versionName = "0.0.87-beta.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
@@ -30,6 +31,11 @@ android {
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+
+        ndk {
+            // The 32-bit libraries report local inference as unavailable; remote chat still works.
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
     }
 
@@ -66,7 +72,16 @@ android {
         kotlinCompilerExtensionVersion = "1.5.4"
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     packaging {
+        // AGP 8.2 cannot guarantee 16 KiB zip alignment for uncompressed native libraries.
+        jniLibs.useLegacyPackaging = true
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -151,6 +166,7 @@ dependencies {
     testImplementation("org.mockito.kotlin:mockito-kotlin:5.0.0")
     testImplementation("org.robolectric:robolectric:4.10.3")
     testImplementation("androidx.work:work-testing:2.9.0")
+    androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

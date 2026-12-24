@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+out=app/build/reports/emulator
+mkdir -p "$out"
+app=com.companion.cc.debug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell svc wifi disable
+adb shell svc data disable
+adb shell am instrument -w -r -e class com.companion.cc.domain.inference.LocalRuntimeInstrumentedTest,com.companion.cc.ui.chat.LocalCompanionUiTest "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/results.txt"
+for image in library portrait; do
+  adb exec-out run-as "$app" cat "files/$image.png" > "$out/$image.png"
+done
+grep -F 'OK (3 tests)' "$out/results.txt"
+if grep -E 'INSTRUMENTATION_STATUS_CODE: -' "$out/results.txt"; then exit 1; fi
+adb shell am start -W -n "$app/com.companion.cc.MainActivity" | grep -F 'Status: ok'
+adb shell uiautomator dump /sdcard/launch.xml
+adb shell cat /sdcard/launch.xml | grep -Fq "package=\"$app\""
+adb exec-out screencap -p > "$out/launch.png"

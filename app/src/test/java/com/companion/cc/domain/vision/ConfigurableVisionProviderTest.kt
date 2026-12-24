@@ -16,6 +16,17 @@ import org.mockito.kotlin.whenever
 
 class ConfigurableVisionProviderTest {
     @Test
+    fun `local model blocks both image providers even when called directly`() = runTest {
+        val settings = mock<SettingsManager>()
+        whenever(settings.localModelIdFlow).thenReturn(flowOf("local"))
+        val gemini = mock<GeminiVisionProvider>()
+        val hosted = mock<SelfHostedVisionProvider>()
+        val provider = ConfigurableVisionProvider(settings, gemini, hosted)
+        val failure = runCatching { provider.analyzeImage(mock(), "照片", emptyList()) }.exceptionOrNull()
+        assertEquals("本机模型仅支持文字，图片未发送。", failure?.message)
+        verifyNoInteractions(gemini, hosted)
+    }
+    @Test
     fun `self hosted mode delegates only to self hosted provider`() = runTest {
         val settingsManager = mock<SettingsManager>()
         val geminiProvider = mock<GeminiVisionProvider>()
@@ -24,6 +35,7 @@ class ConfigurableVisionProviderTest {
         val expected = VisionAnalysis(environment = "测试场景")
         val context = listOf("上一条对话")
 
+        whenever(settingsManager.localModelIdFlow).thenReturn(flowOf(null))
         whenever(settingsManager.visionServiceModeFlow).thenReturn(flowOf("SELF_HOSTED"))
         whenever(selfHostedProvider.analyzeImage(imageUri, "看看这张图", context))
             .thenReturn(expected)

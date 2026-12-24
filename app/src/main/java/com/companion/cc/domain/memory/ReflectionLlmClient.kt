@@ -1,50 +1,21 @@
 package com.companion.cc.domain.memory
 
-import com.companion.cc.data.local.SettingsManager
-import com.companion.cc.data.remote.api.SiliconFlowApi
-import com.companion.cc.data.remote.model.ChatMessage
-import com.companion.cc.data.remote.model.ChatRequest
-import kotlinx.coroutines.flow.first
+import com.companion.cc.domain.inference.InferenceMessage
+import com.companion.cc.domain.inference.TextGenerationRouter
+import com.companion.cc.domain.manager.ApiParameters
 import javax.inject.Inject
 
-class ReflectionLlmClient @Inject constructor(
-    private val api: SiliconFlowApi,
-    private val settingsManager: SettingsManager
-) {
-    suspend fun reflect(source: String): String {
-        val request = ChatRequest(
-            model = settingsManager.modelFlow.first(),
-            messages = listOf(
-                ChatMessage("system", "你只输出合法 JSON。"),
-                ChatMessage("user", ReflectionPromptBuilder.build(source))
-            ),
-            maxTokens = 1200,
-            temperature = 0.3f,
-            topP = 0.8f,
-            frequencyPenalty = 0f,
-            presencePenalty = 0f,
-            stream = false
-        )
-        return api.chatCompletion(request).choices.firstOrNull()?.message?.content
-            ?: error("反思模型没有返回内容")
-    }
+class ReflectionLlmClient @Inject constructor(private val router: TextGenerationRouter) {
+    suspend fun reflect(source: String): String = router.complete(
+        listOf(
+            InferenceMessage("system", "你只输出合法 JSON。"),
+            InferenceMessage("user", ReflectionPromptBuilder.build(source))
+        ),
+        ApiParameters(temperature = 0.3, topP = 0.8, maxTokens = 1200, frequencyPenalty = 0.0, presencePenalty = 0.0)
+    )
 
-    /** 通用非流式补全（叙事自演化等低频后台任务使用）。 */
-    suspend fun complete(systemPrompt: String, userPrompt: String, maxTokens: Int = 600): String {
-        val request = ChatRequest(
-            model = settingsManager.modelFlow.first(),
-            messages = listOf(
-                ChatMessage("system", systemPrompt),
-                ChatMessage("user", userPrompt)
-            ),
-            maxTokens = maxTokens,
-            temperature = 0.4f,
-            topP = 0.9f,
-            frequencyPenalty = 0f,
-            presencePenalty = 0f,
-            stream = false
-        )
-        return api.chatCompletion(request).choices.firstOrNull()?.message?.content
-            ?: error("模型没有返回内容")
-    }
+    suspend fun complete(systemPrompt: String, userPrompt: String, maxTokens: Int = 600): String = router.complete(
+        listOf(InferenceMessage("system", systemPrompt), InferenceMessage("user", userPrompt)),
+        ApiParameters(temperature = 0.4, topP = 0.9, maxTokens = maxTokens, frequencyPenalty = 0.0, presencePenalty = 0.0)
+    )
 }

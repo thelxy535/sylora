@@ -118,11 +118,14 @@ fun NaturalChatScreen(
     val error by viewModel.error.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
     val usesLocalTestEndpoint by viewModel.usesLocalTestEndpoint.collectAsState()
+    val isLocalModel by viewModel.isLocalModel.collectAsState()
     val latestStreamingMessageId by viewModel.latestStreamingMessageId.collectAsState()
     val activeStream by viewModel.activeStream.collectAsState()
     val sendState by viewModel.sendState.collectAsState()
     val customCharacterName by viewModel.customCharacterName.collectAsState()
     val characterMissing by viewModel.characterMissing.collectAsState()
+    val currentCharacter by viewModel.currentCharacter.collectAsState()
+    val portrait = rememberPortraitPanel(currentCharacter?.takeIf { it.id == companionId && !characterMissing })
 
     // 头像状态
     val userAvatar by viewModel.userAvatar.collectAsState()
@@ -133,16 +136,16 @@ fun NaturalChatScreen(
     var showCompanionAvatarDialog by remember { mutableStateOf(false) }
 
     // 是否离线
-    val isOffline = networkState is NetworkState.Offline && !usesLocalTestEndpoint
+    val isOffline = networkState is NetworkState.Offline && !usesLocalTestEndpoint && !isLocalModel
 
     // 图片选择状态
-    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedImageUri by remember(companionId, isLocalModel) { mutableStateOf<Uri?>(null) }
 
     // 图片选择器（相册）
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        selectedImageUri = uri
+        if (!isLocalModel) selectedImageUri = uri
     }
 
     // 发送/回复状态是唯一的 typing 来源，避免依赖不会更新的时间戳变量
@@ -254,6 +257,8 @@ fun NaturalChatScreen(
                     isLoading = isLoading,
                     shouldShowTyping = shouldShowTyping,
                     isOffline = isOffline,
+                    isLocalModel = isLocalModel,
+                    portrait = portrait,
                     messages = messages
                 )
                 // V9PM emo-mini：六段彩条（点击展开情绪面板）
@@ -333,6 +338,7 @@ fun NaturalChatScreen(
                         }
                     },
                     selectedImageUri = selectedImageUri,
+                    showImageButton = !isLocalModel,
                     onClearImage = { selectedImageUri = null },
                     isSending = isLoading,
                     enabled = !characterMissing,
@@ -345,7 +351,7 @@ fun NaturalChatScreen(
         contentColor = MaterialTheme.colorScheme.onSurface
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize().padding(padding)) {
                 // 离线提示横幅
                 AnimatedVisibility(
                     visible = isOffline,
@@ -379,12 +385,14 @@ fun NaturalChatScreen(
                     }
                 }
 
+                if (portrait != null) {
+                    PortraitStage(portrait, viewModel.emotionalState, shouldShowTyping)
+                }
                 // 主聊天区域
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(padding)
                         .weight(1f)
                         // V9PM：点空白收键盘（点气泡/按钮由子元素消费，不冲突）
                         .pointerInput(Unit) {
@@ -666,6 +674,8 @@ private fun ChatTopBar(
     isLoading: Boolean = false,
     shouldShowTyping: Boolean = false,
     isOffline: Boolean = false,
+    isLocalModel: Boolean,
+    portrait: PortraitPanel?,
     messages: List<Message> = emptyList()
 ) {
     // V9PM 原型：透明顶栏，62dp 起浮于极光上；ghost 玻璃圆钮；presence 居中；无时间线按钮
@@ -694,6 +704,7 @@ private fun ChatTopBar(
         isLoading -> "正在思考..."
         shouldShowTyping -> "正在回复..."
         isOffline -> "离线模式"
+        isLocalModel -> "本机对话"
         else -> statusText
     }
 
@@ -737,6 +748,15 @@ private fun ChatTopBar(
             }
         }
         Spacer(Modifier.width(6.dp))
+        if (portrait != null) {
+            V9PMIconButton(
+                icon = Icons.Default.Portrait,
+                contentDescription = "角色立绘设置",
+                onClick = portrait.open,
+                selected = portrait.album.visible,
+                tint = colors.ink
+            )
+        }
         V9PMIconButton(
             icon = Icons.Default.MoreVert,
             contentDescription = "菜单",
@@ -1110,6 +1130,7 @@ private fun ChatInputBar(
     isSending: Boolean,
     enabled: Boolean = true,
     showVoiceButton: Boolean = false,
+    showImageButton: Boolean = true,
     selectedImageUri: Uri? = null,
     onClearImage: () -> Unit = {}
 ) {
@@ -1132,17 +1153,18 @@ private fun ChatInputBar(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // 图片按钮
-                V9PMIconButton(
-                    icon = Icons.Default.Photo,
-                    contentDescription = "选择图片",
-                    onClick = onImageClick,
-                    enabled = enabled,
-                    size = 48.dp,
-                    iconSize = 20.dp,
-                    shape = smoothCorner(18.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
+                if (showImageButton) {
+                    V9PMIconButton(
+                        icon = Icons.Default.Photo,
+                        contentDescription = "选择图片",
+                        onClick = onImageClick,
+                        enabled = enabled,
+                        size = 48.dp,
+                        iconSize = 20.dp,
+                        shape = smoothCorner(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
 
                 // 语音输入按钮
                 if (showVoiceButton) {
