@@ -22,7 +22,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+// Robolectric 4.10's native decoder rejects every file descriptor on API 28–29.
+@Config(sdk = [33])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CharacterPortraitStoreTest {
     private val context: Context = RuntimeEnvironment.getApplication()
