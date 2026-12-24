@@ -11,7 +11,7 @@
 弦曜不承诺替代现实关系，也不把模型包装成真实的人。它为创作、想象和长期交流留出一块安静的地方——让你亲手写下一个角色，也让这个角色在一次次相遇中慢慢变得熟悉。
 
 <p align="center">
-  <a href="https://github.com/thelxy535/sylora/releases/tag/v8.0.0-v86"><strong>下载 Android 体验版</strong></a>
+  <a href="https://github.com/thelxy535/sylora/releases/tag/v0.0.86-beta.1"><strong>下载 Android 体验版</strong></a>
   ·
   <a href="https://github.com/thelxy535/sylora/releases">查看所有版本</a>
 </p>
@@ -47,7 +47,7 @@
 
 ## Android 体验版
 
-**[前往 Releases 下载最新 APK](https://github.com/thelxy535/sylora/releases/tag/v8.0.0-v86)**
+**[前往 Releases 下载最新 APK](https://github.com/thelxy535/sylora/releases/tag/v0.0.86-beta.1)**
 
 - 支持 Android 8.0（API 26）及以上版本。
 - 当前发布的是 Android Debug 体验构建，安装包名为 `com.companion.cc.debug`。
