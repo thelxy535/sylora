@@ -13,7 +13,10 @@ for image in library portrait; do
 done
 grep -F 'OK (3 tests)' "$out/results.txt"
 if grep -E 'INSTRUMENTATION_STATUS_CODE: -' "$out/results.txt"; then exit 1; fi
+# Keep Android's first-run notification prompt from covering the activity under test.
+adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
 adb shell am start -W -n "$app/com.companion.cc.MainActivity" | grep -F 'Status: ok'
 adb shell uiautomator dump /sdcard/launch.xml
-adb shell cat /sdcard/launch.xml | grep -Fq "package=\"$app\""
 adb exec-out screencap -p > "$out/launch.png"
+adb pull /sdcard/launch.xml "$out/launch.xml"
+grep -Fq "package=\"$app\"" "$out/launch.xml"
