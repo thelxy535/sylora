@@ -21,4 +21,14 @@ class StreamSseParserTest {
 
         assertEquals(1, result.malformedChunks)
     }
+
+    @Test
+    fun parseAcceptsDataFieldWithoutOptionalSpace() {
+        val result = StreamSseParser.parse(
+            listOf("data:{\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}")
+        )
+
+        assertEquals(listOf("你好"), result.fragments)
+        assertEquals(0, result.malformedChunks)
+    }
 }

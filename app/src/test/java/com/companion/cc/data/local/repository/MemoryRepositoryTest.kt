@@ -59,6 +59,36 @@ class MemoryRepositoryTest {
     }
 
     @Test
+    fun evolveNarrativeEscapesSourceIdsAsJson() = runTest {
+        val database = mock<AppDatabase>()
+        val sourceDao = mock<MemorySourceDao>()
+        val reviewDao = mock<MemoryReviewDao>()
+        val nodeDao = mock<MemoryNodeDao>()
+        val evidenceDao = mock<MemoryEvidenceDao>()
+        val versionDao = mock<MemoryVersionDao>()
+        val relationDao = mock<MemoryRelationDao>()
+        val retrievalDao = mock<MemoryRetrievalDao>()
+        val repository = MemoryRepository(
+            database, sourceDao, reviewDao, nodeDao, evidenceDao,
+            versionDao, relationDao, retrievalDao
+        )
+
+        repository.evolveNarrative(
+            scopeKey = "user:user-1:companion:character-1",
+            content = "我们正在慢慢理解彼此",
+            confidence = 0.8,
+            sourceIds = listOf("source\\\"1", "source\\\\2")
+        ).getOrThrow()
+
+        val captor = argumentCaptor<MemoryReviewEntity>()
+        verify(reviewDao).insert(captor.capture())
+        assertEquals(
+            listOf("source\\\"1", "source\\\\2"),
+            MemoryRepository.parseSourceIds(captor.firstValue.sourceIdsJson)
+        )
+    }
+
+    @Test
     fun duplicateProposalHashDoesNotInsertAnotherReview() = runTest {
         val database = mock<AppDatabase>()
         val sourceDao = mock<MemorySourceDao>()

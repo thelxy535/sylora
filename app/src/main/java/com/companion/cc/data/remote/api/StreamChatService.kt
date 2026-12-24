@@ -97,8 +97,8 @@ class StreamChatService @Inject constructor(
                 lineCount++
 
                 // SSE格式：data: {...}
-                if (line.startsWith("data: ")) {
-                    val data = line.removePrefix("data: ").trim()
+                if (line.startsWith("data:")) {
+                    val data = line.removePrefix("data:").trim()
 
                     // [DONE] 表示结束
                     if (data == "[DONE]") {

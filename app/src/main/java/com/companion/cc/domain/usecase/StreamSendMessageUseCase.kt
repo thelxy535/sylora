@@ -86,13 +86,13 @@ class StreamSendMessageUseCase @Inject constructor(
         )
 
         // 4. 返回流式响应
-        var outputText = ""
+        val outputText = StringBuilder()
         var receivedContent = false
         return streamChatService.streamChat(baseUrl, request)
             // A retried stream restarts from the first token, so retrying after any emitted
             // fragment would concatenate the partial reply with a full replay. Leave that
             // case to the caller's explicit retry instead.
-            .onEach { receivedContent = true }
+            .onEach { fragment -> receivedContent = receivedContent || fragment.isNotEmpty() }
             .retryWhen { cause, attempt ->
                 val error = cause as? StreamHttpException
                 if (receivedContent ||
@@ -105,7 +105,7 @@ class StreamSendMessageUseCase @Inject constructor(
                     true
                 }
             }
-            .onEach { fragment -> outputText += fragment }
+            .onEach { fragment -> outputText.append(fragment) }
             .onCompletion { cause ->
                 if (userId != null && characterId != null) {
                     settingsManager.recordUsage(
@@ -119,7 +119,7 @@ class StreamSendMessageUseCase @Inject constructor(
                                     .estimatedTokens(message.content)
                             },
                             outputTokens = com.companion.cc.domain.usage.UsageCostCalculator
-                                .estimatedTokens(outputText),
+                                .estimatedTokens(outputText.toString()),
                             succeeded = com.companion.cc.domain.usage.UsageCostCalculator
                                 .succeededForCompletion(cause)
                         )

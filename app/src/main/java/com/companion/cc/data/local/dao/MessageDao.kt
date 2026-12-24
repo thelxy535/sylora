@@ -9,7 +9,7 @@ interface MessageDao {
     @Query("""
         SELECT * FROM messages
         WHERE user_id = :userId AND companion_id = :companionId
-        ORDER BY timestamp ASC
+        ORDER BY timestamp ASC, id ASC
         LIMIT :limit OFFSET :offset
     """)
     fun getMessages(
@@ -22,7 +22,7 @@ interface MessageDao {
     @Query("""
         SELECT * FROM messages
         WHERE user_id = :userId AND companion_id = :companionId
-        ORDER BY timestamp DESC
+        ORDER BY timestamp DESC, id DESC
         LIMIT :limit
     """)
     fun getLatestMessages(
@@ -105,7 +105,8 @@ interface MessageDao {
     fun getAllMessages(userId: String): Flow<List<MessageEntity>>
 
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** Runtime message writes are idempotent: a retry must not overwrite user edits or favorites. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessage(message: MessageEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -149,7 +150,7 @@ interface MessageDao {
     @Query("""
         SELECT * FROM messages
         WHERE user_id = :userId AND is_favorited = 1
-        ORDER BY timestamp DESC
+        ORDER BY timestamp DESC, id DESC
     """)
     fun getFavoritedMessages(userId: String): Flow<List<MessageEntity>>
 
@@ -166,7 +167,7 @@ interface MessageDao {
         WHERE user_id = :userId
         AND (:companionId IS NULL OR companion_id = :companionId)
         AND content LIKE '%' || :query || '%'
-        ORDER BY timestamp DESC
+        ORDER BY timestamp DESC, id DESC
         LIMIT 50
     """)
     fun searchMessages(
@@ -185,7 +186,7 @@ interface MessageDao {
     @Query("""
         SELECT * FROM messages
         WHERE user_id = :userId AND companion_id = :companionId
-        ORDER BY timestamp DESC
+        ORDER BY timestamp DESC, id DESC
         LIMIT 1
     """)
     fun observeLatestMessage(userId: String, companionId: String): Flow<MessageEntity?>

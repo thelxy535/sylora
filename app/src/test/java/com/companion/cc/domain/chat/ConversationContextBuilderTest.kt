@@ -47,4 +47,31 @@ class ConversationContextBuilderTest {
         assertTrue(context.any { it["content"] == "我刚才想起你了" })
         assertTrue(context.any { it["content"] == "你怎么突然想起我？" })
     }
+
+    @Test
+    fun `latest user is not evicted by a long assistant streak`() {
+        val messages = listOf(
+            Message("user", "u", "c", MessageRole.USER, "我还在这里", 1),
+            Message("assistant-1", "u", "c", MessageRole.ASSISTANT, "第一段", 2),
+            Message("assistant-2", "u", "c", MessageRole.ASSISTANT, "第二段", 3),
+            Message("assistant-3", "u", "c", MessageRole.ASSISTANT, "第三段", 4)
+        )
+
+        val context = ConversationContextBuilder.build(messages, maxMessages = 2)
+
+        assertTrue(context.any { it["content"] == "我还在这里" })
+    }
+
+    @Test
+    fun `oversized latest user is truncated to both request budgets`() {
+        val context = ConversationContextBuilder.build(
+            messages = listOf(Message("user", "u", "c", MessageRole.USER, "abcdefghijk", 1)),
+            maxCharacters = 8,
+            maxTokens = 2
+        )
+
+        val content = context.single()["content"].orEmpty()
+        assertTrue(content.length <= 8)
+        assertTrue(ConversationContextBuilder.estimateTokens(content) <= 2)
+    }
 }

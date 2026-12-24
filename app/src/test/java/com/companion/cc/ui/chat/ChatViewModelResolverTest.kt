@@ -45,6 +45,8 @@ class ChatViewModelResolverTest {
     private lateinit var memoryLayerManager: MemoryLayerManager
     private lateinit var characterCatalog: CharacterCatalog
     private lateinit var streamSendMessageUseCase: com.companion.cc.domain.usecase.StreamSendMessageUseCase
+    private lateinit var messageRepository: com.companion.cc.domain.repository.MessageRepository
+    private lateinit var visionManager: com.companion.cc.domain.manager.VisionManager
     private lateinit var memoryRetrievalService: com.companion.cc.domain.memory.MemoryRetrievalService
     private lateinit var networkMonitor: com.companion.cc.util.NetworkMonitor
     private lateinit var typingStateManager: TypingStateManager
@@ -63,6 +65,8 @@ class ChatViewModelResolverTest {
         memoryLayerManager = mock()
         characterCatalog = mock()
         streamSendMessageUseCase = mock()
+        messageRepository = mock()
+        visionManager = mock()
         memoryRetrievalService = mock()
         networkMonitor = mock()
         typingStateManager = mock {
@@ -94,7 +98,7 @@ class ChatViewModelResolverTest {
             memoryRetrievalService = memoryRetrievalService,
             steppedThinkingUseCase = mock(),
             detectEmotionUseCase = mock(),
-            messageRepository = mock(),
+            messageRepository = messageRepository,
             memoryManagementUseCase = mock(),
             memorySourceWriter = mock(),
             reflectionJobScheduler = mock(),
@@ -111,7 +115,7 @@ class ChatViewModelResolverTest {
             settingsManager = mockSettingsManager,
             networkMonitor = networkMonitor,
             onlineStatusManager = mock(),
-            visionManager = mock(),
+            visionManager = visionManager,
             tagDao = mock(),
             timeContextManager = mock {
                 onBlocking { getTimeContext(any(), any()) } doReturn TimeContext(
@@ -435,6 +439,77 @@ class ChatViewModelResolverTest {
     }
 
     @Test
+    fun `image retry reuses the original URI and persisted user message`() = runTest(testDispatcher) {
+        whenever(networkMonitor.isOnline()).thenReturn(true)
+        whenever(characterPromptResolver.resolve(testCharacterId)).thenReturn(
+            ResolvedCharacterPrompt(testConfig(), CharacterPromptSource.Custom)
+        )
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
+        )
+        whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
+        whenever(personalityManager.adjustResponse(any(), any())).thenAnswer { it.getArgument(0) }
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
+            kotlinx.coroutines.flow.flow { throw IllegalStateException("temporary failure") },
+            flowOf("reply")
+        )
+        val imageUri = android.net.Uri.parse("content://test/original-image")
+
+        viewModel.sendMessageWithImage(testCharacterId, "请描述", imageUri)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.sendState.value is ChatSendState.RetryableFailure)
+        assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
+
+        viewModel.retryLastMessage()
+        advanceUntilIdle()
+
+        assertEquals(ChatSendState.Idle, viewModel.sendState.value)
+        assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
+        assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.ASSISTANT })
+        verify(visionManager, org.mockito.kotlin.times(2)).analyzeImage(
+            imageUri,
+            "请描述",
+            any<List<String>>(),
+            testCharacterId
+        )
+        val savedMessages = org.mockito.kotlin.argumentCaptor<Message>()
+        verify(messageRepository, org.mockito.kotlin.times(3)).saveMessage(savedMessages.capture())
+        val savedUsers = savedMessages.allValues.filter { it.role == MessageRole.USER }
+        assertEquals(2, savedUsers.size)
+        assertEquals(savedUsers.first().id, savedUsers.last().id)
+        assertEquals(imageUri.toString(), savedUsers.last().imageUrl)
+    }
+
+    @Test
+    fun `empty image assistant response is not persisted`() = runTest(testDispatcher) {
+        whenever(networkMonitor.isOnline()).thenReturn(true)
+        whenever(characterPromptResolver.resolve(testCharacterId)).thenReturn(
+            ResolvedCharacterPrompt(testConfig(), CharacterPromptSource.Custom)
+        )
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
+        )
+        whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
+            kotlinx.coroutines.flow.emptyFlow()
+        )
+
+        viewModel.sendMessageWithImage(
+            testCharacterId,
+            "看一下这张图",
+            android.net.Uri.parse("content://test/image")
+        )
+        advanceUntilIdle()
+
+        assertTrue(viewModel.messages.value.none { it.role == MessageRole.ASSISTANT })
+        assertTrue(viewModel.sendState.value is ChatSendState.RetryableFailure)
+        org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.never()).saveMessage(
+            check { assertEquals(MessageRole.ASSISTANT, it.role) }
+        )
+    }
+
+    @Test
     fun `successful retrieval exposes its trace for inspection`() = runTest(testDispatcher) {
         whenever(networkMonitor.isOnline()).thenReturn(true)
         whenever(characterPromptResolver.resolve(testCharacterId)).thenReturn(
@@ -490,6 +565,47 @@ class ChatViewModelResolverTest {
             viewModel.error.value
         )
         verify(streamSendMessageUseCase)(any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `empty assistant response stays out of history and retry reuses the user message`() = runTest(testDispatcher) {
+        whenever(networkMonitor.isOnline()).thenReturn(true)
+        whenever(characterPromptResolver.resolve(testCharacterId)).thenReturn(
+            ResolvedCharacterPrompt(testConfig(), CharacterPromptSource.Custom)
+        )
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList())
+        )
+        whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
+        whenever(personalityManager.adjustResponse(any(), any())).thenAnswer { it.getArgument(0) }
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
+            kotlinx.coroutines.flow.emptyFlow(),
+            flowOf("reply")
+        )
+
+        viewModel.sendMessage(testCharacterId, "hello")
+        advanceUntilIdle()
+
+        assertTrue(viewModel.messages.value.none { it.role == MessageRole.ASSISTANT })
+        assertTrue(viewModel.error.value?.canRetry == true)
+        assertTrue(viewModel.sendState.value is ChatSendState.RetryableFailure)
+        org.mockito.kotlin.verify(messageRepository).saveMessage(check { assertEquals(MessageRole.USER, it.role) })
+        org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.never()).saveMessage(
+            check { assertEquals(MessageRole.ASSISTANT, it.role) }
+        )
+
+        viewModel.retryLastMessage()
+        advanceUntilIdle()
+
+        assertEquals(ChatSendState.Idle, viewModel.sendState.value)
+        assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
+        assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.ASSISTANT })
+        org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.times(1)).saveMessage(
+            check { assertEquals(MessageRole.USER, it.role) }
+        )
+        org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.times(1)).saveMessage(
+            check { assertEquals(MessageRole.ASSISTANT, it.role) }
+        )
     }
 
     @Test

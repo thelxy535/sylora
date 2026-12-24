@@ -2,8 +2,8 @@
 
 ## 当前版本
 
-- `versionCode`: 21
-- `versionName`: `8.0.0-v85`
+- `versionCode`: 22
+- `versionName`: `8.0.0-v86`
 - application id：`com.companion.cc`
 - Debug application id：`com.companion.cc.debug`
 
@@ -24,5 +24,7 @@
 4. 在模拟器完成聊天、角色、记忆、导入导出和通知入口回归。
 5. 真机只做系统行为最终确认。
 6. 确认提交中没有 API Key、数据库、日志、截图和 APK。
+7. 推送 `v*` 标签后，由 GitHub Actions 创建 Android Debug 体验版 Release，并附带 SHA-256 校验文件。
+8. 目前没有稳定的发布签名；体验版之间可能无法覆盖升级。升级前先导出本地备份。
 
 具体变化记录在 [CHANGELOG.md](CHANGELOG.md)。
