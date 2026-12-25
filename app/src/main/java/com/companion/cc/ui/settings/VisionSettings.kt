@@ -1,6 +1,6 @@
 package com.companion.cc.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
+import com.companion.cc.ui.designsystem.ExpandableContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -110,7 +110,7 @@ private fun GeminiCredentials(
         icon = Icons.Default.Check,
         enabled = apiKey.isNotBlank()
     )
-    AnimatedVisibility(isSaved) {
+    ExpandableContent(isSaved) {
         Row(
             modifier = Modifier.padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

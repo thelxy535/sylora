@@ -4,7 +4,11 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -12,14 +16,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -254,7 +256,7 @@ fun AdaptiveBackdropLayer(
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(20.dp),
+    shape: Shape = MaterialTheme.shapes.large,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     useStrongFill: Boolean = false,
     fillOverride: androidx.compose.ui.graphics.Color? = null,
@@ -305,7 +307,7 @@ fun GlassSurface(
     Box(
         modifier = modifier
             .then(transform)
-            .then(if (visualTheme.effectTier == GlassEffectTier.IMMERSIVE) {
+            .then(if (!matte && visualTheme.effectTier == GlassEffectTier.IMMERSIVE) {
                 Modifier.shadow(3.dp, shape, clip = false, ambientColor = glass.shadow, spotColor = glass.shadow)
             } else Modifier)
             .clip(shape)
@@ -408,7 +410,7 @@ fun GlassSurface(
 @Composable
 fun CompactGlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(18.dp),
+    shape: Shape = MaterialTheme.shapes.medium,
     fillOverride: androidx.compose.ui.graphics.Color? = null,
     color: androidx.compose.ui.graphics.Color? = null,
     borderOverride: androidx.compose.ui.graphics.Color? = null,
@@ -417,7 +419,8 @@ fun CompactGlassSurface(
     content: @Composable () -> Unit
 ) {
     val visualTheme = LocalVisualTheme.current
-    val fill = fillOverride ?: color ?: visualTheme.tokens.glass.compactFill
+    val fill = fillOverride ?: color ?: if (LocalMatteSurfaces.current) MaterialTheme.colorScheme.surface
+        else visualTheme.tokens.glass.compactFill
     val border = borderOverride ?: visualTheme.tokens.glass.border
 
     Box(
@@ -427,7 +430,7 @@ fun CompactGlassSurface(
             .border(0.5.dp, border, shape)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(onClick = onClick)
+                    Modifier.tactileClickable(role = Role.Button, onClick = onClick)
                 } else {
                     Modifier
                 }
@@ -478,7 +481,7 @@ private fun AlignedBackdropReplica(
 @Composable
 fun GlassDialogSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     content: @Composable () -> Unit
 ) {
     GlassSurface(
@@ -489,6 +492,7 @@ fun GlassDialogSurface(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GlassAlertDialog(
     onDismissRequest: () -> Unit,
@@ -505,14 +509,13 @@ fun GlassAlertDialog(
                     it()
                     Spacer(modifier = Modifier.padding(top = 12.dp))
                 }
-                title?.invoke()
+                if (title != null) ProvideTextStyle(MaterialTheme.typography.titleLarge, title)
                 if (title != null && text != null) {
                     Spacer(modifier = Modifier.padding(top = 12.dp))
                 }
-                text?.invoke()
+                if (text != null) ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
                 Spacer(modifier = Modifier.padding(top = 20.dp))
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Spacer(modifier = Modifier.weight(1f))
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     dismissButton?.invoke()
                     confirmButton()
                 }
@@ -528,7 +531,7 @@ fun AppPanel(
     content: @Composable BoxScope.() -> Unit
 ) = GlassSurface(
     modifier = modifier,
-    shape = RoundedCornerShape(20.dp),
+    shape = MaterialTheme.shapes.large,
     contentPadding = contentPadding,
     content = content
 )

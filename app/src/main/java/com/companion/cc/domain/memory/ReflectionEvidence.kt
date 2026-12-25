@@ -19,9 +19,16 @@ internal object ReflectionEvidence {
         "^(?:(?:更正一下|更正|纠正一下|其实|现在|以前|最近|今天|昨天|明天|请记住|记住|对了)[，,:：\\s]*)*" +
             "(?:我|本人|不再喜欢|不喜欢|喜欢|讨厌|偏好|爱吃|习惯|住在|搬到|不是.+而是|(?i:I\\b|my\\b|we\\b))"
     )
+    private val optOut = Regex(
+        "(?:不要|别|不用|不许|请勿)\\s*(?:把这(?:句|段|条|件事)(?:话|消息)?|帮我)?\\s*(?:记|保存|存入记忆|存到记忆|存为记忆|写入记忆)|" +
+            "\\b(?:do\\s+not|don['’]t|never)\\s+(?:remember|save|memorize)\\b", RegexOption.IGNORE_CASE
+    )
     private val whitespace = Regex("\\s+")
     private val subject = Regex("^(?:用户|本人|我)(?!们)")
-    private val correction = Regex("更正|纠正|说错|记错|改成|改为|不再|不是.+(?:而是|是)|以前.+现在|搬到|搬去|改名")
+    private val correction = Regex(
+        "更正|纠正|说错|记错|改成|改为|不再|不是.+(?:而是|是)|以前.+现在|搬到|搬去|改名|" +
+            "\\b(?:correction|no longer|instead of|was wrong)\\b", RegexOption.IGNORE_CASE
+    )
 
     fun statements(scopeKey: String, sources: List<MemorySourceEntity>): List<Statement> = buildList {
         for (source in sources) {
@@ -31,6 +38,8 @@ internal object ReflectionEvidence {
             if (!snapshot.startsWith("user: ")) continue
             val end = metadata.find(snapshot)?.range?.first ?: snapshot.length
             val text = snapshot.substring(6, end)
+            // A later sentence can opt the entire message out, not just itself.
+            if (optOut.containsMatchIn(text)) continue
             for (raw in boundary.splitToSequence(text)) {
                 val line = raw.trim()
                 if (line.length !in 3..2000 || unsupported.containsMatchIn(line) || !personal.containsMatchIn(line)) continue

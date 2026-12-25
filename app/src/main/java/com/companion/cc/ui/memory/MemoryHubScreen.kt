@@ -95,6 +95,7 @@ fun MemoryHubScreen(
                 }
                 Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 24.dp)) {
                     MemorySummary(focused, state.count, openSummary)
+                    MemoryCaptureControl(character.id)
                     MemoryLink("记忆库", Icons.Outlined.MenuBook, state.count, openLibrary)
                     MemoryLink("记忆收件箱", Icons.Outlined.Inbox, onClick = openReview)
                     MemoryLink("收藏", Icons.Outlined.BookmarkBorder, onClick = openFavorites)
@@ -160,7 +161,7 @@ private fun MemorySummary(node: MemoryNodeEntity?, count: Int?, onClick: () -> U
     val summary = when {
         node != null -> node.content.ifBlank { node.title }
         count == null -> "正在读取记忆…"
-        count == 0 -> "确认第一条记忆，点亮星轨。"
+        count == 0 -> "留下第一条记忆，点亮星轨。"
         else -> "前往记忆库查看"
     }
     Divider(color = tokens.contentPrimary.copy(alpha = 0.12f), thickness = 0.5.dp)

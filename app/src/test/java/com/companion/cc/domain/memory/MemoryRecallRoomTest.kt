@@ -2,6 +2,13 @@ package com.companion.cc.domain.memory
 
 import androidx.room.Room
 import com.companion.cc.data.local.database.AppDatabase
+import com.companion.cc.data.local.repository.MemoryCaptureResult
+import com.companion.cc.data.local.repository.MemoryCaptureSettings
+import com.companion.cc.data.local.CompanionConfigLoader
+import com.companion.cc.domain.model.CustomCharacter
+import com.companion.cc.domain.model.PersonalityTraits
+import com.companion.cc.domain.repository.CustomCharacterRepository
+import dagger.Lazy
 import com.companion.cc.data.local.repository.MemoryRepository
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.repository.MemorySourceWriter
@@ -56,7 +63,7 @@ class MemoryRecallRoomTest {
     @Test fun `deferring a correction preserves its explanation and individual review on manual and timed restore`() = runBlocking {
         db.memoryNodeDao().insert(node("before", "我叫小林"))
         val source = MemorySourceWriter(db.memorySourceDao()).retain(Message("m", "u", "c", MessageRole.USER, "我叫小苏", 1L))
-        repository.proposeFromMessage(scope, source.id)
+        repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES)
         val review = repository.observePendingReviews(scope).first().single()
         assertEquals("conflict", review.status)
         val groups = ReviewInboxPolicy.group(listOf(review, review.copy(id = "regular", status = "pending")))
@@ -101,8 +108,8 @@ class MemoryRecallRoomTest {
         val writer = MemorySourceWriter(db.memorySourceDao())
         val user = Message("m", "u", "c", MessageRole.USER, "我喜欢看星星。你喜欢咖啡吗？", 1L)
         val source = writer.retain(user)
-        assertEquals(1, repository.proposeFromMessage(scope, source.id))
-        assertEquals(0, repository.proposeFromMessage(scope, source.id))
+        assertEquals(1, repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.ASK_FIRST).pending)
+        assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
         assertTrue(service.retrieve("星星", scope).memories.isEmpty())
         val review = repository.observePendingReviews(scope).first().single()
         assertEquals("我喜欢看星星。", review.content)
@@ -110,9 +117,53 @@ class MemoryRecallRoomTest {
         repository.acceptReview(scope, review.id, "user", "user", now = 10L).getOrThrow()
         assertEquals(review.content, service.retrieve("星星", scope).memories.single().node.content)
         val assistant = writer.retain(user.copy(id = "a", role = MessageRole.ASSISTANT, content = "我喜欢咖啡"))
-        assertEquals(0, repository.proposeFromMessage(scope, assistant.id))
-        assertEquals(0, repository.proposeFromMessage(scope, source.id))
+        assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, assistant.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
+        assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
         assertTrue(service.retrieve("咖啡", scope).memories.isEmpty())
+    }
+
+    @Test fun `a mixed message saves only plain tastes and keeps private and contradictory statements for review`() = runBlocking {
+        db.memoryNodeDao().insert(node("tea", "我喜欢红茶"))
+        val source = MemorySourceWriter(db.memorySourceDao()).retain(Message("m", "u", "c", MessageRole.USER,
+            "我喜欢阅读。我喜欢喝绿茶。我不喜欢红茶。我的手机号是13800138000。我答应周末来。我住在杭州。你好吗？", 1L))
+        val auto = MemoryCapturePreference.AUTO_DAILY_PREFERENCES
+        assertEquals(MemoryCaptureResult(2, 4), repository.proposeFromMessage(scope, source.id, auto))
+        val pending = repository.observePendingReviews(scope).first()
+        assertEquals("我不喜欢红茶。", pending.single { it.status == "conflict" }.content)
+        assertTrue(pending.none(ReviewInboxPolicy::isBatchable))
+        val saved = db.memoryNodeDao().findAllInScope(scope).filter { it.id != "tea" }
+        assertEquals(setOf("我喜欢阅读。", "我喜欢喝绿茶。"), saved.map { it.content }.toSet())
+        saved.forEach {
+            assertEquals(source.id, repository.getEvidence(scope, it.id).single().sourceId)
+            assertEquals("policy:auto-capture", repository.getVersions(scope, it.id).single().actor)
+        }
+        assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, auto))
+    }
+
+    @Test fun `capture preference is scoped and custom character edits remain the single source of truth`() = runBlocking {
+        val configs = mock<CompanionConfigLoader>()
+        val builtin = mock<com.companion.cc.domain.model.CompanionConfig>()
+        whenever(configs.getCompanionConfig("built")).thenReturn(builtin)
+        val profiles = CustomCharacterRepository(db.customCharacterDao())
+        val local = SettingsManager(RuntimeEnvironment.getApplication(), mock(), Lazy { db.localModelDao() }, Lazy { mock() })
+        val store = MemoryCaptureSettings(configs, local, profiles, db)
+        val auto = MemoryCapturePreference.AUTO_DAILY_PREFERENCES
+        val ask = MemoryCapturePreference.ASK_FIRST
+        store.save("u", "built", auto)
+        assertEquals(auto, store.observe("u", "built").first())
+        assertEquals(ask, store.observe("other", "built").first())
+        local.clearCharacterData("u", "built")
+        assertEquals(ask, store.observe("u", "built").first())
+        val traits = PersonalityTraits.default().copy(customTraits = mapOf("习惯" to "早起"))
+        val character = CustomCharacter("c", "u", "小林", null, "", traits, "", "", emptyList(), null, null)
+        profiles.saveCharacter(character)
+        store.save("u", "c", auto)
+        val edited = requireNotNull(profiles.getCharacterByIdForUser("c", "u"))
+        assertEquals("早起", edited.personality.customTraits["习惯"])
+        assertEquals(auto, MemoryCapturePreference.from(edited.personality.customTraits))
+        assertEquals(ask, store.observe("other", "c").first())
+        profiles.updateCharacter(character)
+        assertEquals(ask, store.observe("u", "c").first())
     }
 
     @Test fun `find an older detail beyond the recent window and expose only valid scoped matches in the trace`() = runBlocking {

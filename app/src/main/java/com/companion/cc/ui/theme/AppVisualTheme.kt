@@ -25,6 +25,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.companion.cc.domain.model.VisualCustomization
@@ -49,6 +52,14 @@ val LocalVisualCustomization = staticCompositionLocalOf {
 }
 
 internal val LocalMatteSurfaces = staticCompositionLocalOf { false }
+
+private val fluxShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
 
 val LocalGlassEffectProfile = staticCompositionLocalOf {
     GlassEffectProfile(
@@ -109,7 +120,7 @@ fun AppVisualTheme(
         LocalFontScale provides getFontScale(fontSize)
     ) {
         // Theme changes are atomic: interpolating only the ink loses contrast against the new canvas.
-        MaterialTheme(colorScheme = visualTheme.materialColors, typography = createTypography(fontSize)) {
+        MaterialTheme(colorScheme = visualTheme.materialColors, typography = createTypography(fontSize), shapes = fluxShapes) {
             CompositionLocalProvider(
                 androidx.compose.material3.LocalContentColor provides visualTheme.tokens.contentPrimary
             ) {

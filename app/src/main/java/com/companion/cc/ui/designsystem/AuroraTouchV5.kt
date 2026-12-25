@@ -17,13 +17,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -37,29 +39,37 @@ fun Modifier.pressableV5(
     haptic: Boolean = true,
     isNight: Boolean = false,
     outlineShape: Shape = RoundedCornerShape(18.dp),
+    role: Role? = Role.Button,
+    onClickLabel: String? = null,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
+    val activate = if (haptic) rememberTactileAction(action = onClick) else onClick
+    clickable(interactionSource = interaction, indication = null, role = role, onClickLabel = onClickLabel, onClick = activate)
+        .pressResponse(interaction, isNight, outlineShape)
+}
+
+@Composable
+internal fun Modifier.pressResponse(interaction: MutableInteractionSource, isNight: Boolean, outlineShape: Shape): Modifier {
     val pressed by interaction.collectIsPressedAsState()
-    val accent = LocalVisualTheme.current.tokens.accent
-    val tint = if (isNight) Color.White else accent
+    val tint = if (isNight) Color.White else LocalVisualTheme.current.tokens.glass.contactTint
     val amount = if (auroraMotionEnabled()) animateFloatAsState(
         if (pressed) 1f else 0f,
         tween(if (pressed) AuroraDuration.Press else AuroraDuration.Fade, easing = AuroraCurves.M3Emphasized),
         label = "contact"
     ) else null
     val transform = if (amount == null) Modifier else Modifier.graphicsLayer {
-        scaleX = 1f - amount.value * 0.035f
+        scaleX = 1f - amount.value * (if (size.width > 120.dp.toPx()) .012f else .035f)
         scaleY = scaleX
     }
-    val activate = if (haptic) rememberTactileAction(action = onClick) else onClick
-    this.clickable(interactionSource = interaction, indication = null, onClick = activate)
-        .then(transform)
-        .clip(outlineShape)
-        .drawWithContent {
+    // Only the contact light needs an outline. Clipping the row itself cuts large glyphs at the corners.
+    return then(transform).drawWithCache {
+        val outline = outlineShape.createOutline(size, layoutDirection, this)
+        onDrawWithContent {
             drawContent()
             val progress = amount?.value ?: if (pressed) 1f else 0f
-            if (progress > 0f) drawRect(tint.copy(alpha = progress * 0.12f))
+            if (progress > 0f) drawOutline(outline, tint, alpha = progress * .12f)
         }
+    }
 }
 
 /** Keep the current message action even when a streamed row is updated without changing its ID. */

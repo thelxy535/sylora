@@ -15,7 +15,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.WbTwilight
+import androidx.compose.ui.platform.LocalDensity
+import com.companion.cc.ui.designsystem.AuroraDuration
+import com.companion.cc.ui.designsystem.pressableV5
+import com.companion.cc.ui.designsystem.staggerRise
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
@@ -44,8 +49,8 @@ enum class ThemeModeV7(val label: String, val icon: ImageVector) {
     SYSTEM("跟随系统", Icons.Default.SettingsBrightness),
     DARK("星夜", Icons.Default.DarkMode),
     LIGHT("月白", Icons.Default.LightMode),
-    GLACIER("冰川", Icons.Default.DarkMode),
-    DAWN("曙光", Icons.Default.LightMode);
+    GLACIER("冰川", Icons.Default.AcUnit),
+    DAWN("曙光", Icons.Default.WbTwilight);
 
     fun next(): ThemeModeV7 = entries[(ordinal + 1) % entries.size]
 }
@@ -92,6 +97,9 @@ fun V7TopStatusBar(
     }
 
     val inkColor = tokens.contentPrimary
+    val statusCap = with(LocalDensity.current) { 20.dp.toSp() }
+    val timeSize = MaterialTheme.typography.labelLarge.fontSize
+    val batterySize = MaterialTheme.typography.labelSmall.fontSize
 
     Row(
         modifier = modifier
@@ -100,7 +108,8 @@ fun V7TopStatusBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(timeText, style = MaterialTheme.typography.labelLarge,
+        Text(timeText, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+            fontSize = if (timeSize > statusCap) statusCap else timeSize,
             fontWeight = FontWeight.SemiBold, color = inkColor)
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (batteryPct >= 0) {
@@ -120,12 +129,19 @@ fun V7TopStatusBar(
                 Text(
                     "$batteryPct%",
                     style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1, fontSize = if (batterySize > statusCap) statusCap else batterySize,
                     fontWeight = FontWeight.SemiBold,
                     color = inkColor
                 )
             }
-            IconButton(onClick = { onThemeModeChange(themeMode.next()) }) {
-                Icon(themeMode.icon, themeMode.label, Modifier.size(18.dp), tint = inkColor)
+            Box(Modifier.size(48.dp).pressableV5({ onThemeModeChange(themeMode.next()) },
+                isNight = tokens.backdrop.isDark, outlineShape = CircleShape), contentAlignment = Alignment.Center) {
+                androidx.compose.runtime.key(themeMode) {
+                    Icon(themeMode.icon, themeMode.label, Modifier.size(32.dp)
+                        .staggerRise(played = true, index = 0, durationMillis = AuroraDuration.Select)
+                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(6.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
             }
         }
     }

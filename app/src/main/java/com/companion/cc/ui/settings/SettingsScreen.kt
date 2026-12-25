@@ -17,21 +17,21 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalConfiguration
+import com.companion.cc.ui.designsystem.selectionMotion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.ui.character.CharacterCustomizationViewModel
 import com.companion.cc.ui.chat.PortraitViewModel
-import com.companion.cc.ui.components.UtilityDivider
 import com.companion.cc.ui.components.V9PMSwitch
 import com.companion.cc.ui.designsystem.materialSurface
 import com.companion.cc.ui.designsystem.pressableV5
-import com.companion.cc.ui.designsystem.smoothCorner
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.util.NotificationHelper
 import kotlin.math.roundToInt
@@ -120,11 +120,12 @@ fun SettingsScreen(
             if (service != null) listState.scrollToItem(service.index)
         }
     }
+    val gutter = if (LocalConfiguration.current.screenWidthDp < 360) 16.dp else 24.dp
     Box(Modifier.fillMaxSize().padding(top = 48.dp).imePadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             state = listState,
             modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 16.dp)
+            contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp)
         ) {
             item(key = "appearance") {
                 AppearanceSettings(viewModel, materialStyle, character?.name) { showImages = true }
@@ -269,11 +270,11 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("通知", fontSize = (14.5f * com.companion.cc.ui.theme.LocalFontScale.current).sp, fontWeight = FontWeight.Medium, lineHeight = (19f * com.companion.cc.ui.theme.LocalFontScale.current).sp, color = MaterialTheme.colorScheme.onSurface)
+                            Text("通知", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 if (notificationPermissionGranted) "已开启 · 系统通知正常" else "需系统授权",
-                                fontSize = (11.5f * com.companion.cc.ui.theme.LocalFontScale.current).sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -290,7 +291,7 @@ fun SettingsScreen(
                             enabled = true
                         )
                     }
-                    UtilityDivider()
+                    SettingsDivider()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -301,15 +302,14 @@ fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "免打扰时段",
-                                fontSize = (14.5f * com.companion.cc.ui.theme.LocalFontScale.current).sp,
+                                style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium,
-                                lineHeight = (19f * com.companion.cc.ui.theme.LocalFontScale.current).sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 "${hourLabel(quietHoursStart)} – ${hourLabel(quietHoursEnd)} · 这段时间 TA 不会主动开口",
-                                fontSize = (11.5f * com.companion.cc.ui.theme.LocalFontScale.current).sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -412,7 +412,7 @@ private fun V7SGroupCard(
     } catch (e: IllegalArgumentException) {
         com.companion.cc.ui.designsystem.MaterialStyle.GLASS
     }
-    val shape = smoothCorner(28.dp)   // V9PM 连续大圆角（原 20dp 圆角玻璃卡）
+    val shape = MaterialTheme.shapes.large
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -423,62 +423,38 @@ private fun V7SGroupCard(
     )
 }
 
-/**
- * V7 srow 行：16dp 圆角 + glass-t 底（无模糊）+ hairline 描边 + 右侧 chevron
- * 规格：标题 14.5sp/500/行高 19sp，副标题 11.5sp --ink-faint，内边距 13x14
- */
+@Composable
+private fun SettingsDivider() {
+    Divider(Modifier.padding(horizontal = 14.dp), thickness = .5.dp, color = LocalVisualTheme.current.tokens.glass.border)
+}
 @Composable
 private fun V7SRow(
     title: String,
     subtitle: String,
     expanded: Boolean,
     night: Boolean,
-    showChevron: Boolean = true,
     showDivider: Boolean = true,
     onClick: () -> Unit
 ) {
-    // V9PM：文字色直连 VisualTheme tokens（明暗切换即时跟随，不受 MaterialTheme 嵌套覆盖影响）
-    val vTokens = com.companion.cc.ui.theme.LocalVisualTheme.current.tokens
-    val ink = vTokens.contentPrimary
-    val inkFaint = vTokens.contentSecondary
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                // V7 设计稿：srow 无独立圆角底，扁平嵌在 sgroup 卡内
-                .pressableV5(onClick, isNight = night)
-                .padding(horizontal = 14.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                // V9PM 字体覆盖：硬编码 sp × LocalFontScale
-                val fontScale = com.companion.cc.ui.theme.LocalFontScale.current
-                Text(title, fontSize = (16f * fontScale).sp, fontWeight = FontWeight.Medium, lineHeight = (21f * fontScale).sp, color = ink)
-                Spacer(Modifier.height(2.dp))
-                Text(subtitle, fontSize = (12f * fontScale).sp, color = inkFaint)
+    val colors = MaterialTheme.colorScheme
+    val angle = if (expanded) 90f else 0f
+    val rotation = selectionMotion(angle)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .pressableV5(onClick, isNight = night)
+            .then(if (expanded) Modifier.background(colors.primaryContainer, MaterialTheme.shapes.medium) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                    color = if (expanded) colors.onPrimaryContainer else colors.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
-            if (showChevron) {
-                Spacer(Modifier.width(12.dp))
-                Icon(
-                    Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .rotate(if (expanded) 90f else 0f),
-                    tint = inkFaint
-                )
-            }
+            Spacer(Modifier.width(12.dp))
+            Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp).graphicsLayer {
+                rotationZ = rotation?.value ?: angle
+            }, tint = colors.onSurfaceVariant)
         }
-        // V7 hairline：行间分隔线（组内最后一行 showDivider=false）
-        if (showDivider && !expanded) {
-            Box(
-                modifier = Modifier
-                    .padding(start = 14.dp, end = 14.dp)
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(if (night) Color(0x14FFFFFF) else Color(0x0F1A2030))
-            )
-        }
+        if (showDivider && !expanded) SettingsDivider()
     }
 }
 

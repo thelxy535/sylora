@@ -21,6 +21,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalConfiguration
+import com.companion.cc.ui.components.V9PMIconButton
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -47,7 +49,6 @@ import com.companion.cc.ui.designsystem.pressableV5
 import com.companion.cc.ui.theme.GlassSurface
 import com.companion.cc.ui.theme.LocalFontScale
 import com.companion.cc.ui.theme.LocalVisualTheme
-import com.companion.cc.ui.theme.rememberTactileAction
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -68,7 +69,7 @@ fun ImmersiveHomeScreen(
     var query by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = query != null) { query = null }
 
-    Column(Modifier.fillMaxSize().padding(top = 48.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = 48.dp).wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth()) {
         HomeHeader(query, onQuery = { query = it }, onNewChat = onNavigateToCharacterList)
         when (val state = uiState) {
             HomeUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -99,7 +100,7 @@ fun ImmersiveHomeScreen(
 private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: () -> Unit) {
     val ink = LocalVisualTheme.current.tokens.contentPrimary
     Row(
-        Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp),
+        Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 24.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (query == null) {
@@ -121,12 +122,8 @@ private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: ()
                 fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
-            IconButton(onClick = rememberTactileAction { onQuery("") }) {
-                Icon(Icons.Outlined.Search, "搜索", tint = ink)
-            }
-            IconButton(onClick = rememberTactileAction(action = onNewChat)) {
-                Icon(Icons.Outlined.Add, "选择角色开始对话", tint = ink, modifier = Modifier.size(22.dp))
-            }
+            V9PMIconButton(Icons.Outlined.Search, "搜索", { onQuery("") }, size = 40.dp)
+            V9PMIconButton(Icons.Outlined.Add, "选择角色开始对话", onNewChat, size = 40.dp, iconSize = 22.dp)
         } else {
             val focus = remember { FocusRequester() }
             val focusManager = LocalFocusManager.current
@@ -140,7 +137,7 @@ private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: ()
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
             )
-            IconButton(onClick = { onQuery(null) }) { Icon(Icons.Outlined.Close, "关闭搜索", tint = ink) }
+            V9PMIconButton(Icons.Outlined.Close, "关闭搜索", { onQuery(null) }, size = 40.dp)
             LaunchedEffect(focus) { focus.requestFocus() }
         }
     }
@@ -158,21 +155,26 @@ private fun HomeConversations(
     val tokens = LocalVisualTheme.current.tokens
     val results = remember(conversations, query) { conversations.homeSearchResults(query) }
     val latest = conversations.firstOrNull()
+    val configuration = LocalConfiguration.current
+    val large = LocalDensity.current.fontScale * LocalFontScale.current > 1.3f
+    val compact = configuration.screenWidthDp < 360 || large
+    val space = (configuration.screenHeightDp.dp * (if (large) .12f else .20f)).coerceIn(40.dp, 152.dp)
+    val gutter = if (compact) 16.dp else 24.dp
     key(query != null) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().imePadding(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 16.dp)
+            contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp)
         ) {
             if (latest == null) {
                 item {
-                    Spacer(Modifier.height(180.dp))
+                    Spacer(Modifier.height(space))
                     Text("和 TA 开始对话吧", style = MaterialTheme.typography.headlineMedium, color = tokens.contentPrimary)
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = onNewChat, modifier = Modifier.heightIn(min = 48.dp)) { Text("开始聊天") }
                 }
             } else {
                 if (query == null) {
-                    item { ContinueChat(latest, localModel) { onOpen(latest.character) } }
+                    item { ContinueChat(latest, localModel, compact, space) { onOpen(latest.character) } }
                 }
                 item {
                     Row(
@@ -181,7 +183,9 @@ private fun HomeConversations(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(if (query == null) "最近消息" else "搜索结果", style = MaterialTheme.typography.labelLarge, color = tokens.contentPrimary)
-                        Text(results.size.toString().padStart(2, '0'), style = MaterialTheme.typography.labelSmall, color = tokens.contentMuted)
+                        Text(results.size.toString().padStart(2, '0'), Modifier.background(MaterialTheme.colorScheme.primaryContainer,
+                            CircleShape).padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                 }
                 if (results.isEmpty()) {
@@ -196,20 +200,21 @@ private fun HomeConversations(
 }
 
 @Composable
-private fun ContinueChat(item: HomeCharacterItem, localModel: Boolean?, onClick: () -> Unit) {
+private fun ContinueChat(item: HomeCharacterItem, localModel: Boolean?, compact: Boolean,
+    space: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
     val tokens = LocalVisualTheme.current.tokens
-    val scale = LocalFontScale.current
+    val heroStyle = if (compact) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge
     val message = item.lastMessage
     val action = if (message == null) "开始对话" else "继续对话"
     val mood = message?.takeIf { it.role == MessageRole.ASSISTANT && !item.hasUnreadMessage }?.emotion
         ?.let { name -> Mood.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }?.label() }
     val status = mood ?: if (item.isOnline) "在线" else "离线"
     Text(
-        "01   /   $action", Modifier.padding(top = 26.dp), style = MaterialTheme.typography.labelSmall,
+        "01   /   $action", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelSmall,
         letterSpacing = 1.2.sp, color = tokens.contentPrimary
     )
     // The root backdrop owns the light ribbon. Keep this part of the scrollable hero clear.
-    Spacer(Modifier.height(172.dp))
+    Spacer(Modifier.height(space))
     Row(
         Modifier.fillMaxWidth().semantics { role = Role.Button; contentDescription = "$action，${item.character.name}" }
             .pressableV5(onClick, isNight = tokens.backdrop.isDark),
@@ -218,8 +223,8 @@ private fun ContinueChat(item: HomeCharacterItem, localModel: Boolean?, onClick:
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                item.character.name, color = tokens.contentPrimary, fontSize = (46 * scale).sp,
-                lineHeight = (58 * scale).sp, fontWeight = FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis
+                item.character.name, color = tokens.contentPrimary, style = heroStyle,
+                fontWeight = FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Spacer(Modifier.size(6.dp).background(if (item.isOnline) tokens.status.info else tokens.contentMuted, CircleShape))
@@ -233,12 +238,13 @@ private fun ContinueChat(item: HomeCharacterItem, localModel: Boolean?, onClick:
                 )
             }
         }
-        GlassSurface(Modifier.size(52.dp), shape = CircleShape) {
-            Icon(Icons.Outlined.NorthEast, contentDescription = null, tint = tokens.contentPrimary,
+        GlassSurface(Modifier.size(52.dp), shape = CircleShape, fillOverride = MaterialTheme.colorScheme.primaryContainer,
+            enableBackdropBlur = false) {
+            Icon(Icons.Outlined.NorthEast, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.fillMaxSize().padding(15.dp))
         }
     }
-    Spacer(Modifier.height(36.dp))
+    Spacer(Modifier.height(if (compact) 20.dp else 32.dp))
     Divider(color = tokens.contentPrimary.copy(alpha = .12f), thickness = .5.dp)
 }
 
@@ -263,10 +269,11 @@ fun ChatListItem(
             size = 52.dp, showRing = true, showOnlineRing = item.isOnline
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val stacked = LocalDensity.current.fontScale * LocalFontScale.current > 1.4f
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(item.character.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                    color = tokens.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                item.lastMessage?.let {
+                    color = tokens.contentPrimary, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+                if (!stacked) item.lastMessage?.let {
                     Text(formatTimestamp(it.timestamp), style = MaterialTheme.typography.labelSmall,
                         color = tokens.contentMuted, maxLines = 1)
                 }
@@ -280,6 +287,9 @@ fun ChatListItem(
                     fontWeight = if (item.hasUnreadMessage) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (stacked) item.lastMessage?.let {
+                Text(formatTimestamp(it.timestamp), style = MaterialTheme.typography.labelSmall, color = tokens.contentMuted)
             }
         }
     }

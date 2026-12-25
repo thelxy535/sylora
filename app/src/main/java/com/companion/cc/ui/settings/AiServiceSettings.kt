@@ -1,7 +1,7 @@
 package com.companion.cc.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
+import com.companion.cc.ui.designsystem.ExpandableContent
+import com.companion.cc.ui.theme.tactileClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -106,6 +106,7 @@ internal fun ApiConfigSection(
             leadingIcon = Icons.Default.Key,
             trailingIcon = if (showKey) Icons.Default.Visibility else Icons.Default.VisibilityOff,
             onTrailingIconClick = { showKey = !showKey },
+            trailingIconDescription = if (showKey) "隐藏密钥" else "显示密钥",
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation()
         )
         Spacer(Modifier.height(8.dp))
@@ -151,7 +152,7 @@ internal fun ModelSelectionSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = availableModels.isNotEmpty()) { showModelDialog = true }
+                .heightIn(min = 48.dp).tactileClickable(enabled = availableModels.isNotEmpty()) { showModelDialog = true }
                 .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -207,7 +208,7 @@ internal fun SupportedProvidersSection() {
     var expanded by remember { mutableStateOf(false) }
     UtilitySection(title = "支持的供应商", icon = Icons.Default.Hub) {
         Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).tactileClickable { expanded = !expanded }.padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("查看自动识别范围", modifier = Modifier.weight(1f))
@@ -216,7 +217,7 @@ internal fun SupportedProvidersSection() {
                 contentDescription = if (expanded) "收起" else "展开"
             )
         }
-        AnimatedVisibility(expanded) {
+        ExpandableContent(expanded) {
             Column {
                 UtilityDivider()
                 Text(
@@ -242,7 +243,7 @@ internal fun AdvancedSettingsSection(
     var expanded by remember { mutableStateOf(false) }
     UtilitySection(title = "高级", icon = Icons.Default.Tune) {
         Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).tactileClickable { expanded = !expanded }.padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -258,7 +259,7 @@ internal fun AdvancedSettingsSection(
                 contentDescription = if (expanded) "收起" else "展开"
             )
         }
-        AnimatedVisibility(expanded) {
+        ExpandableContent(expanded) {
             Column {
                 UtilityDivider()
                 V9PMTextField(

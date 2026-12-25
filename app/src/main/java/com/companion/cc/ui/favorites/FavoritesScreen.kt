@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import com.companion.cc.ui.theme.CompactGlassSurface
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -131,12 +131,8 @@ private fun FavoritesEmptyState(modifier: Modifier = Modifier) {
 @Composable
 private fun FavoriteMessageRow(message: Message, onUnfavorite: () -> Unit) {
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    CompactGlassSurface(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -146,17 +142,14 @@ private fun FavoriteMessageRow(message: Message, onUnfavorite: () -> Unit) {
                     text = if (message.role == MessageRole.ASSISTANT) "AI" else "我",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(dateFormat.format(Date(message.timestamp)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(modifier = Modifier.height(8.dp))
             Text(message.content, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             if (!message.action.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
                 Text("【${message.action}】", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(modifier = Modifier.height(12.dp))
             V9PMActionButton(
                 label = "移出珍藏",
                 icon = Icons.Default.Favorite,
@@ -165,4 +158,5 @@ private fun FavoriteMessageRow(message: Message, onUnfavorite: () -> Unit) {
                 height = 40.dp
             )
         }
+    }
 }

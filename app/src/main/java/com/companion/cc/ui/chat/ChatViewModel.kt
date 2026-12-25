@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.local.repository.MemoryCaptureResult
+import com.companion.cc.data.local.repository.MemoryCaptureSettings
 import com.companion.cc.data.local.repository.MemoryRepository
 import com.companion.cc.data.local.repository.MemorySourceWriter
 import com.companion.cc.data.local.repository.ReflectionJobScheduler
@@ -107,6 +109,7 @@ class ChatViewModel @Inject constructor(
     private val messageRepository: MessageRepository,
     private val memoryManagementUseCase: MemoryManagementUseCase,
     private val memoryRepository: MemoryRepository,
+    private val captureSettings: MemoryCaptureSettings,
     private val memorySourceWriter: MemorySourceWriter,
     private val reflectionJobScheduler: ReflectionJobScheduler,
 
@@ -258,11 +261,12 @@ class ChatViewModel @Inject constructor(
         state
     }
 
-    internal suspend fun proposeMemory(message: Message): Int {
+    internal suspend fun proposeMemory(message: Message): MemoryCaptureResult {
         require(message.role == MessageRole.USER && message.origin == "chat" && message.userId == getUserId() &&
             message.companionId == _currentCompanionId.value && _messages.value.any { it.id == message.id && it.content == message.content })
         val source = memorySourceWriter.retain(message)
-        return memoryRepository.proposeFromMessage(source.scopeKey, source.id)
+        val preference = captureSettings.observe(message.userId, message.companionId).first()
+        return memoryRepository.proposeFromMessage(source.scopeKey, source.id, preference)
     }
 
     private fun retainMemorySource(message: Message) {

@@ -1,7 +1,9 @@
 package com.companion.cc.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import com.companion.cc.ui.theme.tactileClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,10 +14,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,56 +49,8 @@ fun SceneTopBar(
     actions: List<SceneTopBarAction> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(colors.surface.copy(alpha = 0.84f))
-            // The app shell draws its own 44dp status capsule above content.
-            // Reserve the same space here so the title and actions never sit underneath it.
-            .padding(top = 44.dp)
-            .statusBarsPadding()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (onNavigateBack != null) {
-                V9PMIconButton(
-                    icon = androidx.compose.material.icons.Icons.Default.ArrowBack,
-                    contentDescription = navigationContentDescription,
-                    onClick = onNavigateBack,
-                    size = 48.dp,
-                    tint = colors.onSurface
-                )
-            } else {
-                Spacer(Modifier.size(48.dp))
-            }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                title()
-            }
-            actions.forEach { action ->
-                V9PMIconButton(
-                    icon = action.icon,
-                    contentDescription = action.contentDescription,
-                    onClick = action.onClick,
-                    enabled = action.enabled,
-                    size = 48.dp,
-                    tint = colors.onSurface
-                )
-            }
-        }
-        Divider(color = colors.outlineVariant.copy(alpha = 0.62f))
-    }
+    V9PMTopBar(title, onNavigateBack, navigationContentDescription, actions,
+        modifier.padding(top = 48.dp).statusBarsPadding())
 }
 
 enum class SceneSectionTone { Neutral, Destructive }
@@ -110,19 +64,26 @@ fun SceneSection(
     content: @Composable () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val accent = if (tone == SceneSectionTone.Destructive) colors.error else colors.primary
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(10.dp))
-        Divider(color = accent.copy(alpha = 0.32f))
+        SectionHeader(title, icon, tone)
+        Divider(color = colors.outlineVariant.copy(alpha = .65f), thickness = .5.dp)
         Spacer(Modifier.height(12.dp))
         content()
+    }
+}
+
+@Composable
+internal fun SectionHeader(title: String, icon: ImageVector?, tone: SceneSectionTone = SceneSectionTone.Neutral) {
+    val colors = MaterialTheme.colorScheme
+    val destructive = tone == SceneSectionTone.Destructive
+    Row(Modifier.padding(vertical = 12.dp).semantics { heading() },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (icon != null) {
+            val fill = if (destructive) colors.errorContainer else colors.primaryContainer
+            val ink = if (destructive) colors.onErrorContainer else colors.onPrimaryContainer
+            Icon(icon, null, modifier = Modifier.size(32.dp).background(fill, MaterialTheme.shapes.small).padding(6.dp), tint = ink)
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium, color = if (destructive) colors.error else colors.onSurface)
     }
 }
 
@@ -140,21 +101,22 @@ fun SceneAction(
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = when (tone) {
-        SceneActionTone.Primary -> colors.primary
-        SceneActionTone.Secondary -> colors.onSurfaceVariant
-        SceneActionTone.Destructive -> colors.error
+        SceneActionTone.Primary -> colors.onPrimaryContainer
+        SceneActionTone.Secondary -> colors.onSurface
+        SceneActionTone.Destructive -> colors.onErrorContainer
     }
     val background = when (tone) {
-        SceneActionTone.Primary -> colors.primary.copy(alpha = 0.10f)
+        SceneActionTone.Primary -> colors.primaryContainer
         SceneActionTone.Secondary -> Color.Transparent
-        SceneActionTone.Destructive -> colors.error.copy(alpha = 0.08f)
+        SceneActionTone.Destructive -> colors.errorContainer
     }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .alpha(if (enabled) 1f else .45f)
+            .tactileClickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .background(background)
-            .alpha(if (enabled) 1f else 0.45f)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .testTag("scene_action_$title")
             .semantics(mergeDescendants = true) { contentDescription = title }
             .padding(PaddingValues(horizontal = 16.dp, vertical = 14.dp)),
@@ -168,6 +130,6 @@ fun SceneAction(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
-        Text("›", style = MaterialTheme.typography.headlineSmall, color = accent)
+        Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp), tint = accent)
     }
 }

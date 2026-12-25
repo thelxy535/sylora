@@ -1,7 +1,10 @@
 package com.companion.cc.ui.navigation
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.LayoutDirection
+import com.companion.cc.ui.designsystem.selectionMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -16,10 +19,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -28,7 +29,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.companion.cc.ui.designsystem.auroraMotionEnabled
 import com.companion.cc.ui.designsystem.pressableV5
 import com.companion.cc.ui.theme.GlassSurface
 import com.companion.cc.ui.theme.LocalVisualTheme
@@ -46,46 +46,46 @@ private val destinations = listOf(
 fun MainBottomBar(currentRoute: String?, onNavigate: (String) -> Unit) {
     val tokens = LocalVisualTheme.current.tokens
     val night = tokens.backdrop.isDark
-    val motion = auroraMotionEnabled()
-    val selection = remember(tokens.contentPrimary, night) {
-        Brush.linearGradient(listOf(
-            tokens.contentPrimary.copy(alpha = if (night) .22f else .12f),
-            tokens.contentPrimary.copy(alpha = .04f)
-        ))
-    }
+    val colors = MaterialTheme.colorScheme
+    val index = destinations.indexOfFirst { it.screen.route == currentRoute }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val gutter = if (LocalConfiguration.current.screenWidthDp < 360) 8.dp else 16.dp
+    val labelStyle = MaterialTheme.typography.labelSmall
+    val labelCap = with(LocalDensity.current) { 24.dp.toSp() }
     GlassSurface(
-        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 560.dp).fillMaxWidth()
+            .navigationBarsPadding().padding(horizontal = gutter, vertical = 6.dp),
         shape = CircleShape,
         contentPadding = PaddingValues(6.dp)
     ) {
+        // One lens follows the destination; the four hit areas and labels stay fixed.
+        if (index >= 0) {
+            val position = selectionMotion(index.toFloat())
+            Box(Modifier.matchParentSize()) {
+                Box(Modifier.fillMaxWidth(1f / destinations.size).fillMaxHeight().graphicsLayer {
+                    translationX = size.width * (position?.value ?: index.toFloat()) * (if (rtl) -1f else 1f)
+                }.background(colors.primaryContainer, CircleShape).border(.5.dp, tokens.glass.border, CircleShape))
+            }
+        }
         Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
             destinations.forEach { destination ->
                 val active = currentRoute == destination.screen.route
-                val ink = if (active) tokens.contentPrimary else tokens.contentSecondary
-                val target = if (active) 1f else 0f
-                val progress = if (motion) {
-                    animateFloatAsState(target, tween(170), label = "destination").value
-                } else target
+                val ink = if (active) colors.onPrimaryContainer else tokens.contentSecondary
                 Box(
                     modifier = Modifier.weight(1f).heightIn(min = 52.dp)
                         .semantics { selected = active; role = Role.Tab }
                         .pressableV5(
                             onClick = { onNavigate(destination.screen.route) },
                             isNight = night,
-                            outlineShape = CircleShape
+                            outlineShape = CircleShape, role = Role.Tab
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (progress > 0f) {
-                        Box(Modifier.matchParentSize().graphicsLayer {
-                            alpha = progress
-                            scaleX = .92f + .08f * progress
-                        }.background(selection, CircleShape).border(.5.dp, tokens.glass.border, CircleShape))
-                    }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(vertical = 5.dp)) {
                         Icon(destination.icon, contentDescription = null, tint = ink, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.height(2.dp))
-                        Text(destination.label, color = ink, style = MaterialTheme.typography.labelSmall,
+                        Text(destination.label, color = ink, style = labelStyle,
+                            fontSize = if (labelStyle.fontSize > labelCap) labelCap else labelStyle.fontSize,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
                     }
                 }

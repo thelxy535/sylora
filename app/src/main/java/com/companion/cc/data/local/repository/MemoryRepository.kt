@@ -2,6 +2,7 @@ package com.companion.cc.data.local.repository
 
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
+import com.companion.cc.domain.memory.MemoryCapturePreference
 import com.companion.cc.domain.memory.NarrativeKinds
 import com.companion.cc.domain.memory.ReflectionCandidate
 import com.companion.cc.domain.memory.ReflectionEvidence
@@ -37,6 +38,10 @@ data class MemoryReviewDraft(
     val sourceIdsJson: String = "[]"
 )
 
+internal data class MemoryCaptureResult(val saved: Int, val pending: Int)
+
+private val explicitPreference = Regex("我(?:最|更|很)?(?:喜欢|不喜欢|偏好|爱吃|爱喝|讨厌)[一-龥a-zA-Z]{1,20}[。！!]?")
+
 class MemoryRepository(
     private val database: AppDatabase,
     private val sourceDao: MemorySourceDao,
@@ -47,14 +52,35 @@ class MemoryRepository(
     private val relationDao: MemoryRelationDao,
     private val retrievalDao: MemoryRetrievalDao
 ) {
-    /** Explicitly selected messages go through the same evidence and deduplication rules, never auto-accept. */
-    internal suspend fun proposeFromMessage(scope: String, sourceId: String): Int = database.withTransaction {
+    internal suspend fun proposeFromMessage(
+        scope: String, sourceId: String, preference: MemoryCapturePreference
+    ): MemoryCaptureResult = database.withTransaction {
         val source = requireNotNull(sourceDao.findByIdForScope(scope, sourceId))
         val sources = listOf(source)
         val statements = ReflectionEvidence.statements(scope, sources)
-        if (statements.isEmpty()) return@withTransaction 0
-        val candidates = statements.map { ReflectionCandidate("fact", it.text.take(32), it.text) }
-        ReflectionProposalWriter(reviewDao, nodeDao).write(scope, sources, candidates).size
+        // A tap confirms the source, not every claim in a long or mixed message.
+        val candidates = statements.map {
+            if (explicitPreference.matches(it.text)) ReflectionCandidate("preference", it.text, it.text, 1.0)
+            else ReflectionCandidate("fact", it.text.take(32), it.text)
+        }
+        val reviews = ReflectionProposalWriter(reviewDao, nodeDao).write(scope, sources, candidates)
+        captureAllowed(scope, preference, reviews)
+    }
+
+    /** Only newly written, evidence-checked proposals enter here, in the same transaction as their insert. */
+    internal suspend fun captureAllowed(
+        scope: String, preference: MemoryCapturePreference, reviews: List<MemoryReviewEntity>
+    ): MemoryCaptureResult {
+        var saved = 0
+        for (review in reviews) {
+            if (!preference.mayAutoCapture(review)) continue
+            acceptReview(
+                scopeKey = scope, reviewId = review.id, subjectRole = "user", subjectKey = "user",
+                actor = "policy:auto-capture", note = "按角色记忆偏好自动保存"
+            ).getOrThrow()
+            saved++
+        }
+        return MemoryCaptureResult(saved, reviews.size - saved)
     }
 
     fun observePendingReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observePending(scopeKey)

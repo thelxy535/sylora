@@ -1,5 +1,6 @@
 package com.companion.cc.ui.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
@@ -22,11 +23,8 @@ object VisualThemeResolver {
                 "dawn" -> Color(0xFF8A412B)
                 else -> builtInAccent(companionId, isDark)
             }
-        val colors = if (isDark) {
-            darkScheme(accent)
-        } else {
-            lightScheme(accent)
-        }
+        val colors = if (isDark) darkScheme(accent, customization.fluxTheme == "glacier")
+            else lightScheme(accent, customization.fluxTheme == "dawn")
         val backdrop = backdropFor(
             isDark = isDark,
             route = route,
@@ -35,7 +33,7 @@ object VisualThemeResolver {
             customization = customization,
             effectTier = effectTier
         )
-        val glass = glassFor(isDark, effectTier, customization.glassOpacity)
+        val glass = glassFor(colors, isDark, effectTier, customization.glassOpacity)
 
         return VisualTheme(
             materialColors = colors,
@@ -43,7 +41,7 @@ object VisualThemeResolver {
                 accent = accent,
                 contentPrimary = colors.onSurface,
                 contentSecondary = colors.onSurfaceVariant,
-                contentMuted = if (isDark) Color(0xFFBCC8DF) else Color(0xFF505C74),
+                contentMuted = blend(colors.onSurfaceVariant, colors.surface, .92f),
                 glass = glass,
                 status = statusColors(isDark),
                 chart = chartColors(isDark),
@@ -53,26 +51,27 @@ object VisualThemeResolver {
         )
     }
 
-    private fun lightScheme(accent: Color) = lightColorScheme(
+    // Preserve the chosen swatch on solid buttons. Ink on pale tints needs its own contrast.
+    private fun lightScheme(accent: Color, dawn: Boolean) = lightColorScheme(
         primary = accent,
         onPrimary = foregroundFor(accent),
-        primaryContainer = blend(accent, LightCanvas, 0.17f),
-        onPrimaryContainer = DarkInk,
+        primaryContainer = blend(accent, if (dawn) DawnCanvas else LightCanvas, .15f),
+        onPrimaryContainer = blend(accent, if (dawn) DawnInk else DarkInk, .28f),
         inversePrimary = blend(accent, Color.White, 0.22f),
-        secondary = Color(0xFF77536A),
+        secondary = if (dawn) Color(0xFF79523C) else Color(0xFF475978),
         onSecondary = Color.White,
-        secondaryContainer = Color(0xFFFFD9E6),
-        onSecondaryContainer = Color(0xFF2D1522),
+        secondaryContainer = if (dawn) Color(0xFFF6DFCD) else Color(0xFFDFE8F8),
+        onSecondaryContainer = if (dawn) DawnInk else DarkInk,
         tertiary = Color(0xFF476179),
         onTertiary = Color.White,
         tertiaryContainer = Color(0xFFCFE6FF),
         onTertiaryContainer = Color(0xFF001E31),
-        background = LightCanvas,
-        onBackground = DarkInk,
-        surface = LightSurface,
-        onSurface = DarkInk,
-        surfaceVariant = LightSurfaceVariant,
-        onSurfaceVariant = Color(0xFF414D65),
+        background = if (dawn) DawnCanvas else LightCanvas,
+        onBackground = if (dawn) DawnInk else DarkInk,
+        surface = if (dawn) Color(0xFFFFFAF4) else LightSurface,
+        onSurface = if (dawn) DawnInk else DarkInk,
+        surfaceVariant = if (dawn) Color(0xFFF4E6DA) else LightSurfaceVariant,
+        onSurfaceVariant = if (dawn) Color(0xFF614737) else Color(0xFF414D65),
         surfaceTint = accent,
         inverseSurface = Color(0xFF302D36),
         inverseOnSurface = Color(0xFFF5F1FA),
@@ -80,31 +79,31 @@ object VisualThemeResolver {
         onError = Color.White,
         errorContainer = Color(0xFFFFDAD6),
         onErrorContainer = Color(0xFF410002),
-        outline = Color(0xFF7A7582),
-        outlineVariant = Color(0xFFCBC5D3),
+        outline = if (dawn) Color(0xFF896954) else Color(0xFF66758C),
+        outlineVariant = if (dawn) Color(0xFFDCC7B6) else Color(0xFFC7D2E3),
         scrim = Color.Black
     )
 
-    private fun darkScheme(accent: Color) = darkColorScheme(
+    private fun darkScheme(accent: Color, glacier: Boolean) = darkColorScheme(
         primary = accent,
         onPrimary = foregroundFor(accent),
-        primaryContainer = blend(accent, DarkSurface, 0.23f),
-        onPrimaryContainer = Color(0xFFF1F4FF),
+        primaryContainer = blend(accent, if (glacier) GlacierSurface else DarkSurface, .18f),
+        onPrimaryContainer = blend(accent, Color.White, .24f),
         inversePrimary = blend(accent, Color.Black, 0.18f),
-        secondary = Color(0xFFE8B9CF),
-        onSecondary = Color(0xFF462636),
-        secondaryContainer = Color(0xFF5F3D4C),
-        onSecondaryContainer = Color(0xFFFFD9E6),
+        secondary = if (glacier) Color(0xFFA4E5DD) else Color(0xFFCEC5FF),
+        onSecondary = if (glacier) GlacierCanvas else DarkCanvas,
+        secondaryContainer = if (glacier) Color(0xFF254755) else Color(0xFF383956),
+        onSecondaryContainer = Color(0xFFF1F4FF),
         tertiary = Color(0xFFB2CAE4),
         onTertiary = Color(0xFF1C344A),
         tertiaryContainer = Color(0xFF344B62),
         onTertiaryContainer = Color(0xFFCFE6FF),
-        background = DarkCanvas,
-        onBackground = Color(0xFFF1F4FF),
-        surface = DarkSurface,
-        onSurface = Color(0xFFF1F4FF),
-        surfaceVariant = Color(0xFF30394F),
-        onSurfaceVariant = Color(0xFFCCD6EB),
+        background = if (glacier) GlacierCanvas else DarkCanvas,
+        onBackground = if (glacier) GlacierInk else Color(0xFFF1F4FF),
+        surface = if (glacier) GlacierSurface else DarkSurface,
+        onSurface = if (glacier) GlacierInk else Color(0xFFF1F4FF),
+        surfaceVariant = if (glacier) Color(0xFF2A4351) else Color(0xFF30394F),
+        onSurfaceVariant = if (glacier) Color(0xFFC6E0EA) else Color(0xFFCCD6EB),
         surfaceTint = accent,
         inverseSurface = Color(0xFFE8E4EE),
         inverseOnSurface = Color(0xFF302D36),
@@ -112,8 +111,8 @@ object VisualThemeResolver {
         onError = Color(0xFF690005),
         errorContainer = Color(0xFF93000A),
         onErrorContainer = Color(0xFFFFDAD6),
-        outline = Color(0xFF948F9B),
-        outlineVariant = Color(0xFF48464F),
+        outline = if (glacier) Color(0xFF90AFBB) else Color(0xFF99A6BD),
+        outlineVariant = if (glacier) Color(0xFF466573) else Color(0xFF444E66),
         scrim = Color.Black
     )
 
@@ -131,8 +130,8 @@ object VisualThemeResolver {
             VisualRoute.UTILITY -> BackdropTarget.UTILITY
         }
         val (start, end) = when {
-            customization.fluxTheme == "glacier" -> Color(0xFF13191F) to Color(0xFF1B2D3E)
-            customization.fluxTheme == "dawn" -> Color(0xFFF6F1EB) to Color(0xFFFAE9DD)
+            customization.fluxTheme == "glacier" -> GlacierCanvas to Color(0xFF1B2D3E)
+            customization.fluxTheme == "dawn" -> DawnCanvas to Color(0xFFFAE9DD)
             isDark -> DarkCanvas to Color(0xFF10192B)
             else -> LightCanvas to Color(0xFFE9EEF8)
         }
@@ -157,6 +156,7 @@ object VisualThemeResolver {
     }
 
     private fun glassFor(
+        colors: ColorScheme,
         isDark: Boolean,
         effectTier: GlassEffectTier,
         opacity: Float
@@ -165,7 +165,7 @@ object VisualThemeResolver {
         val balanced = effectTier == GlassEffectTier.BALANCED
         val normalized = opacity.coerceIn(0.28f, 0.88f)
         // Repeated surfaces shield small text; controls and dialogs always have the densest fill.
-        val baseFill = if (isDark) Color(0xFF202A40) else Color.White
+        val baseFill = if (isDark) blend(colors.surfaceVariant, colors.surface, .32f) else colors.surface
         val density = (normalized - 0.28f) / 0.60f
         val fillAlpha = when {
             immersive -> 0.76f + density * 0.12f
@@ -176,9 +176,9 @@ object VisualThemeResolver {
             fill = baseFill.copy(alpha = fillAlpha),
             strongFill = baseFill.copy(alpha = (fillAlpha + 0.12f).coerceAtMost(0.99f)),
             compactFill = baseFill.copy(alpha = fillAlpha + 0.04f),
-            border = if (isDark) Color(0x40C7D8FF) else Color(0x32536A97),
-            highlight = Color.White.copy(alpha = if (isDark) 0.055f else 0.16f),
-            shadow = if (isDark) Color(0x57030814) else Color(0x23405B8D),
+            border = colors.outline.copy(alpha = if (isDark) .34f else .24f),
+            highlight = blend(colors.onPrimaryContainer, Color.White, .12f).copy(alpha = if (isDark) .065f else .16f),
+            shadow = if (isDark) Color(0x57030814) else colors.onSurfaceVariant.copy(alpha = .14f),
             scrim = Color.Black.copy(alpha = if (isDark) 0.42f else 0.25f),
             blurRadiusDp = when {
                 immersive -> 6f + normalized * 18f
@@ -187,12 +187,8 @@ object VisualThemeResolver {
             },
             backdropDetail = 1f - ((normalized - 0.28f) / 0.6f).coerceIn(0f, 1f),
             usesBackdropBlur = immersive,
-            contactTint = if (isDark) Color(0xFFDCE8DF) else Color(0xFF46544B),
-            contactHighlightAlpha = if (isDark) {
-                if (immersive) 0.14f else 0.10f
-            } else {
-                if (immersive) 0.14f else 0.10f
-            },
+            contactTint = colors.onPrimaryContainer,
+            contactHighlightAlpha = if (immersive) .14f else .10f,
             contactShadeAlpha = if (isDark) {
                 if (immersive) 0.07f else 0.05f
             } else {
@@ -279,6 +275,11 @@ object VisualThemeResolver {
         return Color(0xFF000000 or expanded.toLong(16))
     }
 
+    private val DawnCanvas = Color(0xFFF6F1EB)
+    private val DawnInk = Color(0xFF36231D)
+    private val GlacierCanvas = Color(0xFF13191F)
+    private val GlacierSurface = Color(0xFF192D39)
+    private val GlacierInk = Color(0xFFECFAFF)
     private val LightCanvas = Color(0xFFF6F6F4)
     private val LightSurface = Color(0xFFFCFDFF)
     private val LightSurfaceVariant = Color(0xFFE9EEF8)

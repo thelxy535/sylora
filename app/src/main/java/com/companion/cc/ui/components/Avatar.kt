@@ -9,7 +9,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import com.companion.cc.domain.model.companions
-import androidx.compose.foundation.clickable
+import com.companion.cc.ui.designsystem.auroraMotionEnabled
+import com.companion.cc.ui.theme.LocalVisualTheme
+import com.companion.cc.ui.theme.tactileClickable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -48,16 +51,18 @@ fun Avatar(
 ) {
     val modifier = Modifier.size(size).clip(CircleShape)
         .semantics { contentDescription = "头像" }
-        .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
+        .then(if (onClick == null) Modifier else Modifier.tactileClickable(onClick = onClick))
+    val tokens = LocalVisualTheme.current.tokens
+    val motion = auroraMotionEnabled()
     val base = backgroundColor ?: MaterialTheme.colorScheme.primaryContainer
     val builtin = companions.firstOrNull { it.emoji == emoji }
     val mark = builtin != null || emoji == "\u2728"
     val context = LocalContext.current
-    val imageRequest = remember(context, avatarUrl) {
+    val imageRequest = remember(context, avatarUrl, motion) {
         avatarUrl?.takeIf { it.isNotBlank() }?.let {
             ImageRequest.Builder(context)
                 .data(it)
-                .crossfade(true)
+                .crossfade(motion)
                 .build()
         }
     }
@@ -72,7 +77,7 @@ fun Avatar(
             val r = this.size.minDimension * .5f
             val middle = Offset(r, r)
             val halo = Brush.linearGradient(listOf(Color.White.copy(alpha = .54f), Color.Transparent,
-                Color.Transparent, Color(0x998ACFFF)))
+                Color.Transparent, tokens.accent.copy(alpha = .36f)))
             val rim = Brush.linearGradient(listOf(Color.White.copy(alpha = .82f), Color.White.copy(alpha = .17f),
                 Color.White.copy(alpha = .54f)))
             val edge = Stroke(if (showRing) 1.dp.toPx() else .6.dp.toPx())
@@ -99,16 +104,18 @@ fun Avatar(
                 }
                 drawContent()
                 drawCircle(rim, (r - edge.width / 2).coerceAtLeast(0f), style = edge)
-                if (showOnlineRing) drawCircle(Color(0xFF80DCCA), (r - edge.width).coerceAtLeast(0f), style = edge)
+                if (showOnlineRing) drawCircle(tokens.status.success, (r - edge.width).coerceAtLeast(0f), style = edge)
             }
         },
         contentAlignment = Alignment.Center
     ) {
         if (!mark) {
             if (emoji.isNullOrBlank()) {
-                Icon(Icons.Default.AccountCircle, null, Modifier.size(size), tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Default.AccountCircle, null, Modifier.size(size), tint = MaterialTheme.colorScheme.onSecondaryContainer)
             } else {
-                Text(emoji, fontSize = emojiSize, modifier = Modifier.wrapContentSize(Alignment.Center))
+                val cap = with(LocalDensity.current) { (size * .62f).toSp() }
+                Text(emoji, fontSize = if (emojiSize > cap) cap else emojiSize, maxLines = 1,
+                    modifier = Modifier.wrapContentSize(Alignment.Center))
             }
         }
         if (imageRequest != null) {

@@ -10,6 +10,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,14 +46,15 @@ enum class MaterialStyle(val label: String) {
 @Composable
 fun Modifier.materialSurface(style: MaterialStyle, isNight: Boolean, shape: Shape): Modifier {
     val tokens = LocalVisualTheme.current.tokens
-    val colors = if (isNight) AuroraNight else AuroraDay
+    val colors = MaterialTheme.colorScheme
     val glass = tokens.glass
-    val motion = auroraMotionEnabled()
+    val matte = style == MaterialStyle.MATTE
+    val motion = !matte && auroraMotionEnabled()
     val density = LocalDensity.current
-    val texture = remember(style, motion, density, isNight) {
-        if (!motion) null else when (style) {
+    val texture = remember(style, density, tokens.contentPrimary) {
+        when (style) {
             MaterialStyle.FABRIC -> AndroidPaint().apply {
-                shader = createFabricShader(colors.ink.copy(alpha = 0.055f), density)
+                shader = createFabricShader(tokens.contentPrimary.copy(alpha = .045f), density)
             }
             MaterialStyle.SANDBLASTED -> AndroidPaint().apply {
                 shader = createNoiseShader(64, 0.9f, 2, seed = 0x53414E44)
@@ -77,17 +80,19 @@ fun Modifier.materialSurface(style: MaterialStyle, isNight: Boolean, shape: Shap
         val outline = shape.createOutline(size, layoutDirection, this)
         val edge = Stroke(2.dp.toPx())
         val base = when (style) {
-            MaterialStyle.MATTE -> colors.bgGradientC
-            MaterialStyle.FABRIC -> colors.bgGradientB
-            MaterialStyle.SANDBLASTED -> colors.bgGradientA
+            MaterialStyle.MATTE -> colors.surface
+            MaterialStyle.FABRIC -> colors.surfaceVariant
+            MaterialStyle.SANDBLASTED -> glass.strongFill
             MaterialStyle.LIQUID -> glass.fill
             MaterialStyle.GLASS -> glass.compactFill
         }
-        val rim = Brush.linearGradient(listOf(colors.hairline, glass.border, colors.dispersion))
-        val sheen = Brush.linearGradient(listOf(glass.highlight, Color.Transparent, glass.shadow.copy(alpha = 0.035f)))
+        val rim = if (matte) SolidColor(glass.border) else Brush.linearGradient(
+            listOf(Color.White.copy(alpha = if (isNight) .38f else .76f), glass.border, glass.border.copy(alpha = .10f), glass.border)
+        )
+        val sheen = if (matte) null else Brush.linearGradient(listOf(glass.highlight, Color.Transparent, glass.shadow.copy(alpha = .035f)))
         val liquid = style == MaterialStyle.LIQUID
         val pool = if (liquid) Brush.radialGradient(
-            listOf(colors.auroraCore.copy(alpha = 0.24f), Color.Transparent),
+            listOf(tokens.accent.copy(alpha = if (isNight) .14f else .10f), Color.Transparent),
             center = Offset(size.width * 0.18f, 0f), radius = size.width.coerceAtLeast(1f) * 0.75f
         ) else null
         val light = if (response != null) Brush.linearGradient(
@@ -99,7 +104,7 @@ fun Modifier.materialSurface(style: MaterialStyle, isNight: Boolean, shape: Shap
             if (texture != null) drawIntoCanvas { canvas ->
                 canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, texture)
             }
-            if (style != MaterialStyle.MATTE) drawRect(sheen)
+            if (sheen != null) drawRect(sheen)
             val amount = response?.value ?: 0f
             if (light != null && amount > 0f) {
                 drawRect(light, topLeft = Offset(if (liquid) size.width * (amount - 1f) else 0f, 0f), alpha = amount)

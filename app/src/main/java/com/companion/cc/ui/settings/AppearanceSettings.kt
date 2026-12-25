@@ -28,7 +28,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.companion.cc.ui.components.SwitchTrack
+import com.companion.cc.ui.components.V9PMIconButton
+import com.companion.cc.ui.designsystem.pressResponse
+import com.companion.cc.ui.designsystem.selectionMotion
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.companion.cc.ui.components.ThemeModeV7
@@ -72,17 +78,15 @@ internal fun AppearanceSettings(
     var previousEffects by rememberSaveable { mutableStateOf(VisualEffectsPreference.AUTO) }
     val close = { panel = null }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("设置", Modifier.weight(1f).semantics { heading() }, fontSize = (34 * LocalFontScale.current).sp,
-                lineHeight = (44 * LocalFontScale.current).sp, fontWeight = FontWeight.Normal, color = tokens.contentPrimary)
-            IconButton(onClick = { panel = Panel.RESET }) {
-                Icon(Icons.Outlined.Restore, "恢复默认外观", Modifier.size(19.dp), tint = tokens.contentSecondary)
-            }
+        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.Normal, color = tokens.contentPrimary)
+            V9PMIconButton(Icons.Outlined.Restore, "恢复默认外观", { panel = Panel.RESET }, size = 40.dp)
         }
         Column(Modifier.selectableGroup()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("外观", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.bodySmall,
-                    color = tokens.contentSecondary)
+                Text("外观", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall,
+                    color = tokens.contentPrimary)
                 val system = theme == "system"
                 Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                     .selectable(system, role = Role.RadioButton, onClick = rememberTactileAction { viewModel.saveThemeMode("system") }),
@@ -141,22 +145,31 @@ internal fun AppearanceSettings(
 
 @Composable
 private fun PaletteCard(palette: ThemeModeV7, mode: String, selected: Boolean, modifier: Modifier, onSelect: () -> Unit) {
-    val ink = LocalVisualTheme.current.tokens.contentPrimary
-    val shape = RoundedCornerShape(19.dp)
-    Column(modifier.clip(shape).selectable(selected, role = Role.RadioButton, onClick = rememberTactileAction(action = onSelect))) {
-        val tile = RoundedCornerShape(15.dp)
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.medium
+    val interaction = remember { MutableInteractionSource() }
+    val target = if (selected) 1f else 0f
+    val focus = selectionMotion(target)
+    Column(modifier.selectable(selected, interactionSource = interaction, indication = null,
+        role = Role.RadioButton, onClick = rememberTactileAction(action = onSelect))
+        .pressResponse(interaction, LocalVisualTheme.current.tokens.backdrop.isDark, shape)
+        .background(if (selected) colors.primaryContainer else LocalVisualTheme.current.tokens.glass.compactFill, shape)
+        .border(if (selected) 1.5.dp else .5.dp, if (selected) colors.onPrimaryContainer else colors.outlineVariant, shape)) {
+        val tile = MaterialTheme.shapes.small
         AsyncImage(
             model = fluxArtwork(mode, dark = palette == ThemeModeV7.DARK || palette == ThemeModeV7.GLACIER, immersive = false),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             alignment = previewFocus,
-            modifier = Modifier.fillMaxWidth().height(90.dp)
-                .then(if (selected) Modifier.border(1.5.dp, ink, shape) else Modifier)
-                .padding(4.dp).clip(tile).border(1.dp, ink.copy(alpha = .12f), tile)
+            modifier = Modifier.fillMaxWidth().height(90.dp).padding(5.dp).clip(tile)
         )
-        Row(Modifier.padding(start = 4.dp, end = 5.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(palette.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = ink)
-            if (selected) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = ink)
+        Row(Modifier.padding(start = 12.dp, end = 10.dp, top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(palette.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+            Icon(Icons.Outlined.Check, null, Modifier.size(20.dp).graphicsLayer {
+                alpha = focus?.value ?: target
+                scaleX = .65f + .35f * alpha
+                scaleY = scaleX
+            }.background(colors.onPrimaryContainer, CircleShape).padding(3.dp), tint = colors.primaryContainer)
         }
     }
 }
@@ -164,12 +177,12 @@ private fun PaletteCard(palette: ThemeModeV7, mode: String, selected: Boolean, m
 @Composable
 internal fun SettingsHeading(title: String) {
     Text(title, Modifier.padding(top = 24.dp, bottom = 6.dp).semantics { heading() },
-        color = LocalVisualTheme.current.tokens.contentSecondary, style = MaterialTheme.typography.bodySmall)
+        color = LocalVisualTheme.current.tokens.contentPrimary, style = MaterialTheme.typography.titleSmall)
 }
 
 @Composable
 internal fun AppearanceLink(icon: ImageVector, title: String, value: String?, onClick: () -> Unit) {
-    val stacked = LocalDensity.current.fontScale * LocalFontScale.current > 1.3f
+    val stacked = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale * LocalFontScale.current > 1.3f
     AppearanceRow(icon, title, Modifier.tactileClickable(role = Role.Button, onClick = onClick), if (stacked) value else null) {
         if (!stacked && !value.isNullOrBlank()) Text(value, Modifier.widthIn(max = 100.dp), maxLines = 1,
             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
@@ -182,13 +195,7 @@ internal fun AppearanceLink(icon: ImageVector, title: String, value: String?, on
 private fun AppearanceSwitch(icon: ImageVector, title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val click = rememberTactileAction { onChange(!checked) }
     AppearanceRow(icon, title, Modifier.toggleable(checked, role = Role.Switch, onValueChange = { click() })) {
-        val tokens = LocalVisualTheme.current.tokens
-        Box(Modifier.size(44.dp, 26.dp).clip(CircleShape)
-            .background(if (checked) MaterialTheme.colorScheme.primary else tokens.contentPrimary.copy(alpha = .1f))
-            .border(1.dp, tokens.contentPrimary.copy(alpha = .18f), CircleShape).padding(4.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
-            Box(Modifier.size(18.dp).background(if (checked) MaterialTheme.colorScheme.onPrimary else tokens.contentSecondary, CircleShape))
-        }
+        SwitchTrack(checked)
     }
 }
 
@@ -200,7 +207,8 @@ private fun AppearanceRow(
     val ink = LocalVisualTheme.current.tokens.contentPrimary
     Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).then(modifier).padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(icon, null, Modifier.size(20.dp), tint = ink)
+        Icon(icon, null, Modifier.size(32.dp).background(MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.shapes.small).padding(6.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = ink)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
@@ -208,7 +216,7 @@ private fun AppearanceRow(
         }
         trailing()
     }
-    Divider(color = ink.copy(alpha = .1f), thickness = .5.dp)
+    Divider(Modifier.padding(start = 42.dp), color = ink.copy(alpha = .1f), thickness = .5.dp)
 }
 
 @Composable
@@ -222,7 +230,7 @@ internal fun <T> ChoiceDialog(
             Column(Modifier.selectableGroup()) {
                 choices.forEach { (value, label) ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(selected == value, role = Role.RadioButton,
-                        onClick = { onSelect(value); onDismiss() }).padding(vertical = 8.dp),
+                        onClick = rememberTactileAction { onSelect(value); onDismiss() }).padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         leading?.invoke(value)
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)

@@ -9,12 +9,12 @@ import com.companion.cc.data.local.dao.MemoryReviewDao
 import com.companion.cc.data.local.dao.MemorySourceDao
 import com.companion.cc.data.local.dao.ReflectionJobDao
 import com.companion.cc.data.local.database.AppDatabase
-import com.companion.cc.data.local.entity.MemoryReviewEntity
+import com.companion.cc.data.local.repository.MemoryCaptureSettings
 import com.companion.cc.data.local.entity.MemorySourceEntity
 import com.companion.cc.data.local.repository.MemoryRepository
 import com.companion.cc.data.local.repository.ReflectionProposalWriter
 import com.companion.cc.domain.identity.CurrentUserProvider
-import com.companion.cc.domain.repository.CustomCharacterRepository
+import kotlinx.coroutines.flow.first
 import com.companion.cc.util.NotificationHelper
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -35,7 +35,7 @@ class ReflectionWorker @AssistedInject constructor(
     private val llmClient: ReflectionLlmClient,
     private val proposalWriter: ReflectionProposalWriter,
     private val memoryRepository: MemoryRepository,
-    private val characterRepository: CustomCharacterRepository
+    private val captureSettings: MemoryCaptureSettings
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val userId = try {
@@ -74,21 +74,18 @@ class ReflectionWorker @AssistedInject constructor(
                         ReflectionResponseParser.parse(llmClient.reflect(transcript)).getOrThrow().candidates
                     }
                     check(currentUserProvider.requireUserId() == userId) { "当前用户已切换" }
-                    val preference = MemoryCapturePreference.from(
-                        characterRepository.getCharacterByIdForUser(characterId, userId)?.personality?.customTraits.orEmpty()
-                    )
-                    val written: List<MemoryReviewEntity> = database.withTransaction {
+                    val preference = captureSettings.observe(userId, characterId).first()
+                    val pending = database.withTransaction {
                         // A reclaimed lease or deleted character must not resurrect proposals from stale snapshots.
                         check(jobDao.markCompleted(job.id, scopeKey, owner, System.currentTimeMillis()) == 1)
-                        if (candidates.isEmpty()) return@withTransaction emptyList()
+                        if (candidates.isEmpty()) return@withTransaction 0
                         val support = statements.mapTo(hashSetOf()) { it.sourceId }
                         val live = window.filter { it.id in support && sourceDao.findByIdForScope(scopeKey, it.id) == it }
                         val reviews = proposalWriter.write(scopeKey, live, candidates)
-                        autoCaptureAllowedReviews(scopeKey, preference, reviews)
-                        reviews
+                        memoryRepository.captureAllowed(scopeKey, preference, reviews).pending
                     }
                     covered += coveredCursors(window)
-                    if (written.isNotEmpty()) notifyInbox(scopeKey, preference)
+                    if (pending > 0) notifyInbox(scopeKey, preference)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (error: Exception) {
@@ -107,20 +104,6 @@ class ReflectionWorker @AssistedInject constructor(
         return if (retryableFailure) Result.retry() else Result.success()
     }
 
-    private suspend fun autoCaptureAllowedReviews(
-        scopeKey: String,
-        preference: MemoryCapturePreference,
-        reviews: List<MemoryReviewEntity>
-    ) {
-        for (review in reviews) {
-            if (!mayCapture(preference, review)) continue
-            memoryRepository.acceptReview(
-                scopeKey = scopeKey, reviewId = review.id, subjectRole = "user", subjectKey = "user",
-                actor = "policy:auto-capture", note = "auto-captured under the user's memory preference"
-            ).getOrThrow()
-        }
-    }
-
     private suspend fun notifyInbox(scopeKey: String, preference: MemoryCapturePreference) {
         NotificationHelper.sendMemoryInboxNotification(
             context = applicationContext,
@@ -137,10 +120,6 @@ class ReflectionWorker @AssistedInject constructor(
         private const val WINDOW_SIZE = 10
         private const val LEASE_MS = 5 * 60 * 1000L
         private const val RETRY_DELAY_MS = 15 * 60 * 1000L
-
-        fun mayCapture(preference: MemoryCapturePreference, review: MemoryReviewEntity): Boolean =
-            review.status == "pending" && preference.mayAutoCapture(review.kind, review.confidence) &&
-                !ReviewInboxPolicy.isSensitive(review) && !ReflectionEvidence.isCorrection(review.content)
 
         /** Newest first. A boundary assistant row alone does not cover the preceding user turn. */
         fun coveredCursors(window: List<MemorySourceEntity>): Set<String> {

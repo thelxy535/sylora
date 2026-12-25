@@ -136,12 +136,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
     steps:
       - name: Download debug APK
         uses: actions/download-artifact@v4
         with:
           name: app-debug
           path: release-assets
+
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          version: '1.5.0'
 
       - name: Prepare APK and checksum
         shell: bash
@@ -170,3 +175,19 @@ jobs:
             - 安装包：Android Debug 体验构建（`com.companion.cc.debug`）
             - 安装前请导出应用内备份。当前尚未配置长期稳定的发布签名，升级时可能需要卸载旧体验版；卸载会清除本地数据。
             - APK SHA-256 校验值见同名 `.sha256` 文件。
+
+      - name: Publish the same APK to GitHub Packages
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk="sylora-${GITHUB_REF_NAME}-android-debug.apk"
+          sha256sum -c "$apk.sha256"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          oras push "ghcr.io/${GITHUB_REPOSITORY,,}-android:${GITHUB_REF_NAME}" \
+            --artifact-type application/vnd.android.package-archive \
+            --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "org.opencontainers.image.description=Sylora Android preview APK and SHA-256 checksum" \
+            "$apk:application/vnd.android.package-archive" "$apk.sha256:text/plain"

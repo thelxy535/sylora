@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import com.companion.cc.ui.components.V9PMIconButton
+import com.companion.cc.ui.designsystem.pressResponse
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -16,7 +20,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -76,7 +79,7 @@ fun CharacterListScreen(
             viewModel.setImportError(error.message ?: "无法读取角色卡文件")
         }
     }
-    val createCharacter = rememberTactileAction {
+    val createCharacter = {
         viewModel.startNewCharacter()
         onCreateCharacter()
     }
@@ -103,21 +106,17 @@ fun CharacterListScreen(
     }
 
     val tokens = LocalVisualTheme.current.tokens
-    Column(Modifier.fillMaxSize().padding(top = 48.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = 48.dp).wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
+            Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 24.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "角色", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.displayMedium,
+                "角色", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
                 fontWeight = FontWeight.Normal, color = tokens.contentPrimary
             )
-            IconButton(onClick = rememberTactileAction { importLauncher.launch(arrayOf("*/*")) }) {
-                Icon(Icons.Outlined.FileOpen, "导入角色卡", tint = tokens.contentPrimary, modifier = Modifier.size(21.dp))
-            }
-            IconButton(onClick = createCharacter) {
-                Icon(Icons.Outlined.Add, "创建角色", tint = tokens.contentPrimary)
-            }
+            V9PMIconButton(Icons.Outlined.FileOpen, "导入角色卡", { importLauncher.launch(arrayOf("*/*")) }, size = 40.dp)
+            V9PMIconButton(Icons.Outlined.Add, "创建角色", createCharacter, size = 40.dp, iconSize = 22.dp)
         }
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -151,7 +150,7 @@ fun EmptyState(modifier: Modifier = Modifier, onCreateCharacter: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text("还没有角色", style = MaterialTheme.typography.titleMedium)
-        Button(onClick = onCreateCharacter, modifier = Modifier.heightIn(min = 48.dp)) {
+        Button(onClick = rememberTactileAction(action = onCreateCharacter), modifier = Modifier.heightIn(min = 48.dp)) {
             Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("创建角色")
@@ -174,17 +173,18 @@ fun CharacterRow(
     var showExportMenu by remember(character.id) { mutableStateOf(false) }
     val custom = character.isCustom()
     val rowInteraction = if (custom) {
+        val interaction = remember { MutableInteractionSource() }
         Modifier.combinedClickable(
-            role = Role.Button,
+            interactionSource = interaction, indication = null, role = Role.Button,
             onClick = rememberTactileAction(action = onStartChat),
             onLongClickLabel = "角色操作",
             onLongClick = rememberTactileAction(gesture = TactileGesture.LONG_PRESS) { showActionMenu = true }
-        )
+        ).pressResponse(interaction, tokens.backdrop.isDark, MaterialTheme.shapes.medium)
     } else {
         Modifier.tactileClickable(role = Role.Button, onClick = onStartChat)
     }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).then(rowInteraction).padding(vertical = 18.dp),
+        Modifier.fillMaxWidth().then(rowInteraction).padding(vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val avatar = CharacterAvatarResolver.resolve(character, overrideAvatar = avatarOverride)
@@ -200,24 +200,23 @@ fun CharacterRow(
                 Text(character.description, style = MaterialTheme.typography.bodyMedium, color = tokens.contentSecondary,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (custom) "自定义" else "内置", style = MaterialTheme.typography.labelSmall, color = tokens.contentMuted)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("开始对话", style = MaterialTheme.typography.labelSmall, color = tokens.contentPrimary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (custom) "自定义" else "内置", Modifier.background(MaterialTheme.colorScheme.primaryContainer,
+                    CircleShape).padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("开始对话", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = tokens.contentPrimary)
                     Icon(Icons.Outlined.NorthEast, contentDescription = null, modifier = Modifier.padding(start = 4.dp).size(14.dp),
                         tint = tokens.contentPrimary)
                 }
             }
         }
         if (custom) {
-            IconButton(onClick = rememberTactileAction { showActionMenu = true }) {
-                Icon(Icons.Outlined.MoreHoriz, "角色操作：${character.name}", tint = tokens.contentSecondary)
-            }
+            V9PMIconButton(Icons.Outlined.MoreHoriz, "角色操作：${character.name}", { showActionMenu = true },
+                size = 36.dp, tint = tokens.contentSecondary)
         } else if (onExport != null) {
-            IconButton(onClick = rememberTactileAction { showExportMenu = true }) {
-                Icon(Icons.Outlined.FileDownload, "导出角色卡：${character.name}", tint = tokens.contentSecondary,
-                    modifier = Modifier.size(20.dp))
-            }
+            V9PMIconButton(Icons.Outlined.FileDownload, "导出角色卡：${character.name}", { showExportMenu = true },
+                size = 36.dp, tint = tokens.contentSecondary)
         }
     }
     if (custom && showActionMenu) {

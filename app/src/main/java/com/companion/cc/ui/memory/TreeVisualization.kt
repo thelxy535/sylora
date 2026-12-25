@@ -1,15 +1,9 @@
 package com.companion.cc.ui.memory
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import com.companion.cc.ui.designsystem.ExpandableContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import com.companion.cc.ui.theme.tactileClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,8 +50,6 @@ import androidx.compose.ui.unit.dp
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.domain.model.MessagesByDate
-import com.companion.cc.ui.theme.GlassEffectTier
-import com.companion.cc.ui.theme.LocalVisualTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,7 +79,6 @@ fun TreeVisualizedMemoryList(
 @Composable
 private fun TreeDateNode(dateGroup: MessagesByDate) {
     var isExpanded by remember { mutableStateOf(true) }
-    val expansionMotionEnabled = LocalVisualTheme.current.effectTier != GlassEffectTier.STEADY
 
     Column {
         TreeNodeCard(
@@ -99,11 +90,7 @@ private fun TreeDateNode(dateGroup: MessagesByDate) {
             color = MaterialTheme.colorScheme.primary
         )
 
-        AnimatedVisibility(
-            visible = isExpanded,
-            enter = if (expansionMotionEnabled) expandVertically() + fadeIn() else EnterTransition.None,
-            exit = if (expansionMotionEnabled) shrinkVertically() + fadeOut() else ExitTransition.None
-        ) {
+        ExpandableContent(isExpanded) {
             Column {
                 dateGroup.messages.forEachIndexed { index, message ->
                     key(message.id) {
@@ -126,7 +113,6 @@ private fun TreeMessageNode(
     level: Int
 ) {
     var isExpanded by remember { mutableStateOf(false) }
-    val expansionMotionEnabled = LocalVisualTheme.current.effectTier != GlassEffectTier.STEADY
 
     Row(modifier = Modifier.fillMaxWidth()) {
         TreeConnector(level = level, isLast = isLast)
@@ -150,11 +136,7 @@ private fun TreeMessageNode(
                 importance = message.importance
             )
 
-            AnimatedVisibility(
-                visible = isExpanded,
-                enter = if (expansionMotionEnabled) expandVertically() + fadeIn() else EnterTransition.None,
-                exit = if (expansionMotionEnabled) shrinkVertically() + fadeOut() else ExitTransition.None
-            ) {
+            ExpandableContent(isExpanded) {
                 MessageDetailCard(message = message)
             }
         }
@@ -206,7 +188,7 @@ private fun TreeNodeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle)
+                .tactileClickable(onClick = onToggle)
                 .padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically

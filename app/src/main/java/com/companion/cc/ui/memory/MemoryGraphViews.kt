@@ -2,7 +2,10 @@ package com.companion.cc.ui.memory
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import com.companion.cc.ui.theme.tactileClickable
+import com.companion.cc.ui.theme.CompactGlassSurface
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,7 +68,10 @@ internal fun MemoryGraphView(
         val cardGap = 12.dp
         val horizontalPadding = 16.dp
         val verticalPadding = 18.dp
-        val cardHeight = 84.dp
+        val type = MaterialTheme.typography
+        val cardHeight = with(LocalDensity.current) {
+            maxOf(84.dp, type.labelLarge.lineHeight.toDp() * 2 + type.labelSmall.lineHeight.toDp() + 24.dp)
+        }
         val rowGap = 16.dp
         val cardWidth = graphCardWidth(maxWidth, columns, horizontalPadding, cardGap)
         val graphContentWidth = cardWidth * columns + cardGap * (columns - 1)
@@ -84,7 +90,8 @@ internal fun MemoryGraphView(
                 }
 
                 Canvas(Modifier.fillMaxSize()) {
-                    graph.edges.filter { it.status == "active" }.forEach { edge ->
+                    graph.edges.forEach { edge ->
+                        if (edge.status != "active") return@forEach
                         val from = nodes.indexOfFirst { it.id == edge.fromNodeId }
                         val to = nodes.indexOfFirst { it.id == edge.toNodeId }
                         if (from >= 0 && to >= 0) {
@@ -105,9 +112,8 @@ internal fun MemoryGraphView(
                     MemoryGraphNodeCard(
                         title = node.title,
                         subtitle = "${node.kind} · ${node.confidence.formatPercent()}",
-                        width = cardWidth,
                         onClick = { onNodeClick(node.id) },
-                        modifier = Modifier
+                        modifier = Modifier.width(cardWidth).height(cardHeight)
                             .align(Alignment.TopStart)
                             .offset(
                                 x = x,
@@ -145,7 +151,7 @@ internal fun MemoryTimelineView(
     ) {
         items(graph.nodes, key = { it.id }) { node ->
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { onNodeClick(node.id) }.padding(vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().tactileClickable(role = Role.Button) { onNodeClick(node.id) }.padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -178,34 +184,17 @@ private fun EmptyMemoryGraph(modifier: Modifier) {
 private fun MemoryGraphNodeCard(
     title: String,
     subtitle: String,
-    width: Dp,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
-    Column(
-        modifier = modifier
-            .clickable(onClick = onClick)
-            .width(width)
-            .height(84.dp)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Text(
-            text = title.ifBlank { "未命名记忆" },
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 2,
-            softWrap = true,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+    CompactGlassSurface(modifier = modifier, onClick = onClick) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+            Text(title.ifBlank { "未命名记忆" }, style = MaterialTheme.typography.labelLarge,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

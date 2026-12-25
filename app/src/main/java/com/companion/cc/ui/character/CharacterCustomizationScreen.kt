@@ -1,5 +1,7 @@
 package com.companion.cc.ui.character
 
+import com.companion.cc.domain.memory.MemoryCapturePreference
+import com.companion.cc.ui.memory.MemoryCapturePicker
 import com.companion.cc.ui.designsystem.auroraScreenBackground
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMDialogSurface
@@ -472,11 +474,6 @@ fun PersonalityStep(viewModel: CharacterCustomizationViewModel) {
     val personality by viewModel.personality.collectAsState()
     val naturalDescription by viewModel.naturalPersonalityDescription.collectAsState()
     val rhythm by viewModel.rhythm.collectAsState()
-    var memoryPreferenceMenuOpen by remember { mutableStateOf(false) }
-    val memoryPreferenceOptions = listOf("普通记忆先问我", "自动记住日常偏好", "只记住共同经历", "低打扰模式")
-    val selectedMemoryPreference = personality.customTraits[
-        com.companion.cc.domain.model.PersonalityTraits.MEMORY_PREFERENCE_KEY
-    ].orEmpty().ifBlank { "普通记忆先问我" }
 
     Column(
         modifier = Modifier
@@ -509,39 +506,10 @@ fun PersonalityStep(viewModel: CharacterCustomizationViewModel) {
             supportingText = { Text("这段话会影响表达和相处方式，不会把角色锁死成固定台词。") }
         )
 
-        Box(modifier = Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = selectedMemoryPreference,
-                onValueChange = {},
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { memoryPreferenceMenuOpen = true },
-                readOnly = true,
-                label = { Text("记忆偏好") },
-                supportingText = { Text("决定这个角色整理记忆时更主动还是更克制，不会自动保存承诺或敏感内容。") },
-                trailingIcon = {
-                    IconButton(onClick = { memoryPreferenceMenuOpen = !memoryPreferenceMenuOpen }) {
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = "选择记忆偏好")
-                    }
-                }
+        MemoryCapturePicker(MemoryCapturePreference.from(personality.customTraits)) { preference ->
+            viewModel.updateCustomPersonalityTrait(
+                com.companion.cc.domain.model.PersonalityTraits.MEMORY_PREFERENCE_KEY, preference.label
             )
-            DropdownMenu(
-                expanded = memoryPreferenceMenuOpen,
-                onDismissRequest = { memoryPreferenceMenuOpen = false }
-            ) {
-                memoryPreferenceOptions.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option) },
-                        onClick = {
-                            viewModel.updateCustomPersonalityTrait(
-                                com.companion.cc.domain.model.PersonalityTraits.MEMORY_PREFERENCE_KEY,
-                                option
-                            )
-                            memoryPreferenceMenuOpen = false
-                        }
-                    )
-                }
-            }
         }
 
         listOf(

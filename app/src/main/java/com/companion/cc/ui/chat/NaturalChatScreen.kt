@@ -350,16 +350,27 @@ fun NaturalChatScreen(
             onProposeMemory = {
                 selectedMessage = null
                 scope.launch {
-                    val count = try {
+                    val capture = try {
                         viewModel.proposeMemory(message)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        snackbarHostState.showSnackbar("未能加入记忆收件箱，请稍后重试")
+                        snackbarHostState.showSnackbar("未能整理记忆，请稍后重试")
                         return@launch
                     }
-                    if (count > 0) onNavigateToReview()
-                    else snackbarHostState.showSnackbar("没有新的个人陈述，或这条记忆已处理过")
+                    val notice = when {
+                        capture.pending > 0 && capture.saved > 0 -> "已记住 ${capture.saved} 条，另有 ${capture.pending} 条待确认"
+                        capture.pending > 0 -> "${capture.pending} 条已放入记忆收件箱"
+                        capture.saved > 0 -> "已记住 ${capture.saved} 条偏好"
+                        else -> "没有新的个人陈述，或这条记忆已处理过"
+                    }
+                    val result = snackbarHostState.showSnackbar(
+                        message = notice, actionLabel = if (capture.pending + capture.saved > 0) "查看" else null,
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        if (capture.pending > 0) onNavigateToReview() else onNavigateToMemory()
+                    }
                 }
             },
             onMarkImportant = {
@@ -1127,7 +1138,7 @@ private fun MessageActionsMenu(
                 if (message.isFavorited) MaterialTheme.colorScheme.error else colors.ink,
             )
             if (message.role == MessageRole.USER && message.origin == "chat" && message.content.isNotBlank()) {
-                PopupActionRow(Icons.Default.Inbox, "送到记忆收件箱", onProposeMemory, colors.ink)
+                PopupActionRow(Icons.Default.Inbox, "整理为记忆", onProposeMemory, colors.ink)
             }
             if (message.importance < 90) {
                 PopupActionRow(Icons.Default.Star, "标记为重要", onMarkImportant, LocalVisualTheme.current.tokens.status.importance)

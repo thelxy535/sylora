@@ -7,6 +7,8 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.workDataOf
+import com.companion.cc.data.local.repository.MemoryCaptureSettings
+import kotlinx.coroutines.flow.flowOf
 import com.companion.cc.data.local.database.AppDatabase
 import com.companion.cc.data.local.entity.MemoryNodeEntity
 import com.companion.cc.data.local.entity.MemoryReviewEntity
@@ -68,15 +70,18 @@ class ReflectionWorkerTest {
             whenever(character.personality).thenReturn(PersonalityTraits.default().copy(
                 customTraits = mapOf(PersonalityTraits.MEMORY_PREFERENCE_KEY to "自动记住日常偏好")
             ))
-            whenever(characters.getCharacterByIdForUser("c", "u_1")).thenReturn(character)
+            whenever(characters.getCharacterByIdFlowForUser("c", "u_1")).thenReturn(flowOf(character))
+        } else {
+            whenever(characters.getCharacterByIdFlowForUser("c", "u_1")).thenReturn(flowOf(null))
         }
+        val settings = MemoryCaptureSettings(mock(), mock(), characters, db)
         whenever(router.complete(any(), any())).thenReturn(Json.encodeToString(ReflectionOutput(claims.map(::candidate))))
         val worker = TestListenableWorkerBuilder<ReflectionWorker>(context)
             .setInputData(workDataOf("scopeKey" to requested))
             .setWorkerFactory(object : WorkerFactory() {
                 override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker =
                     ReflectionWorker(appContext, workerParameters, identity, db, db.reflectionJobDao(), db.memorySourceDao(),
-                        reviews, ReflectionLlmClient(router), writer, AppModule.provideMemoryRepository(db), characters)
+                        reviews, ReflectionLlmClient(router), writer, AppModule.provideMemoryRepository(db), settings)
             }).build()
         assertEquals(ListenableWorker.Result.success(), worker.doWork())
     }
@@ -138,6 +143,18 @@ class ReflectionWorkerTest {
         assertEquals(setOf("我喜欢茶。", "我喜欢咖啡。"), reviews.findAllInScope(scope).map { it.content }.toSet())
         assertTrue(reviews.findAllInScope(other).isEmpty())
         assertEquals(1, db.reflectionJobDao().findDue(other, Long.MAX_VALUE, 4).size)
+    }
+
+    @Test fun `a request not to remember excludes the entire message before inference`() = runBlocking {
+        source(1, "user: 我喜欢茉莉花茶。这条不要记住。")
+        source(2, "user: 我喜欢绿茶。别把这条消息保存。")
+        source(3, "user: 我喜欢红茶。请别记。")
+        source(4, "user: I like tea! Don’t remember this.")
+        enqueue(source(5, "assistant: 好。"))
+        runWorker("我喜欢茉莉花茶", auto = true)
+        verifyNoInteractions(router)
+        assertTrue(reviews.findAllInScope(scope).isEmpty())
+        assertTrue(nodes.findAllInScope(scope).isEmpty())
     }
 
     @Test fun `assistant questions and guesses alone never invoke inference`() = runBlocking {

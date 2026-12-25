@@ -1,7 +1,10 @@
 package com.companion.cc.ui.chat
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import com.companion.cc.ui.designsystem.staggerRise
+import com.companion.cc.ui.designsystem.AuroraDuration
+import com.companion.cc.ui.designsystem.pressableV5
+import androidx.compose.ui.semantics.role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,7 +57,8 @@ internal fun ImmersiveChat(
     onMessageLongPress: (Message) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BoxWithConstraints(modifier.clipToBounds().semantics { paneTitle = "沉浸模式" }) {
+    BoxWithConstraints(modifier.clipToBounds().semantics { paneTitle = "沉浸模式" }
+        .staggerRise(played = true, index = 0, durationMillis = AuroraDuration.Select)) {
         val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
         val sideBySide = maxWidth > maxHeight * 1.3f
         val dialogueHeight = maxOf(maxHeight * 0.36f, 72.dp + line * 4).coerceAtMost(maxHeight * 0.57f)
@@ -84,15 +88,18 @@ internal fun ImmersiveChat(
         val shade = MaterialTheme.colorScheme.surface
         val contrast = if (hasPortrait && !sideBySide) Modifier.background(
             Brush.verticalGradient(0f to Color.Transparent, 0.22f to shade.copy(alpha = 0.9f), 1f to shade)
-        ).padding(top = 40.dp) else Modifier
+        ).padding(top = minOf(40.dp, dialogueHeight * .18f)) else Modifier
         StageDialogue(
             name = name,
             latest = latest,
             stream = stream,
             replying = replying,
             onMessageLongPress = onMessageLongPress,
-            modifier = dialogue.then(contrast).padding(horizontal = if (sideBySide) 12.dp else 26.dp,
-                vertical = if (sideBySide) 4.dp else 16.dp)
+            modifier = dialogue.then(contrast).padding(horizontal = when {
+                sideBySide -> 12.dp
+                maxWidth < 360.dp || line > 36.dp -> 18.dp
+                else -> 24.dp
+            }, vertical = if (sideBySide || maxHeight < 320.dp) 4.dp else 16.dp)
         )
     }
 }
@@ -130,9 +137,8 @@ private fun GlassStarCore(name: String, onOpen: (() -> Unit)?, modifier: Modifie
     val light = lerp(tokens.accent, Color.White, if (night) 0.6f else 0.82f)
     val poolTint = lerp(tokens.accent, refractionTint, 0.72f)
     val edge = if (night) light else tokens.accent
-    val action = if (onOpen != null) Modifier.clip(CircleShape).clickable(
-        role = Role.Button, onClickLabel = "角色形象", onClick = onOpen
-    ) else Modifier
+    val action = if (onOpen != null) Modifier.semantics { role = Role.Button }
+        .pressableV5(onOpen, isNight = night, outlineShape = CircleShape, onClickLabel = "角色形象") else Modifier
     Box(modifier.semantics { contentDescription = "$name 的星核" }.drawWithCache {
         val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
         val c = size.center
@@ -210,6 +216,7 @@ private fun StageDialogue(
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!compact) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ChatStar(Modifier.size(14.dp), colors.onPrimaryContainer)
                     Text(if (fromUser) "我" else name, style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
@@ -227,7 +234,7 @@ private fun StageDialogue(
                     .semantics { if (stream == null) liveRegion = LiveRegionMode.Polite },
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (compact && fromUser) "我：$dialogue" else dialogue, color = colors.onSurface,
-                        style = if (compact) body else body.copy(fontSize = body.fontSize * 1.2f, lineHeight = body.lineHeight * 1.3f))
+                        style = if (compact || line > 36.dp) body else body.copy(fontSize = body.fontSize * 1.2f, lineHeight = body.lineHeight * 1.3f))
                     if (!action.isNullOrBlank()) {
                         Text(action, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     }

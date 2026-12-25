@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.companion.cc.data.local.dao.LocalModelDao
 import com.companion.cc.data.local.entity.managedFile
 import com.companion.cc.domain.inference.LocalInferenceEngine
+import com.companion.cc.domain.memory.MemoryCapturePreference
+import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.repository.LocalModelException
 import com.companion.cc.util.EncryptionHelper
 import com.companion.cc.util.Logger
@@ -569,12 +571,22 @@ class SettingsManager @Inject constructor(
         }
     }
 
+    internal fun builtInMemoryPreference(scope: String): Flow<MemoryCapturePreference> {
+        val key = stringPreferencesKey("memory_capture:$scope")
+        return context.dataStore.data.map { MemoryCapturePreference.fromLabel(it[key]) }.distinctUntilChanged()
+    }
+
+    internal suspend fun saveBuiltInMemoryPreference(scope: String, preference: MemoryCapturePreference) {
+        context.dataStore.edit { it[stringPreferencesKey("memory_capture:$scope")] = preference.label }
+    }
+
     /** Remove every per-character DataStore value after a character is deleted. */
     suspend fun clearCharacterData(userId: String, characterId: String) {
         val scope = "$userId:$characterId"
         val usagePrefix = "usage:$scope:"
         val capabilityPrefix = "capability:$scope:"
         val exactKeys = setOf(
+            "memory_capture:${MemoryScopeKey.forCharacter(userId, characterId)}",
             "emotion_$scope",
             "inner_state_$scope",
             "${Keys.COMPANION_AVATAR_PREFIX}$characterId",

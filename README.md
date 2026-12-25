@@ -51,13 +51,13 @@
 
 ## Android 体验版
 
-**[下载 0.0.94-beta.1 测试包（PR #3）](https://github.com/thelxy535/sylora/pull/3)** · [查看 Android 构建](https://github.com/thelxy535/sylora/actions/workflows/android.yml?query=branch%3Athelxy535%2Fchar)
+**[直接下载 0.0.94-beta.1 通用 APK](https://github.com/thelxy535/sylora/releases/download/v0.0.94-beta.1/sylora-v0.0.94-beta.1-android-debug.apk)** · [版本说明与 SHA-256 校验文件](https://github.com/thelxy535/sylora/releases/tag/v0.0.94-beta.1)
 
-1. 登录 GitHub，打开上面的 PR，点击说明顶部的 `app-debug`。下载的是 ZIP，解压后安装 `app-debug.apk`。如果链接已过期，可从同分支最近一次成功的 Android 构建中查看 **Artifacts**。测试包保留 30 天。
+1. 手机用户直接下载并打开上方 `.apk`，无需登录 GitHub 或解压。其他版本见 [Releases](https://github.com/thelxy535/sylora/releases)。
 2. 支持 Android 8.0 及以上版本。首次安装时，系统可能要求允许浏览器或文件管理器安装应用。**升级前请先导出备份。** Debug 包名为 `com.companion.cc.debug`，不同构建的签名可能不同；若必须卸载旧版，卸载会清除本地数据。
 3. 首次使用可下载或导入 GGUF 模型并点选启用，本机文字对话无需 API Key。使用云端时，请自行配置 OpenAI 兼容服务的地址、模型和 API Key。
 
-**只想下载已发布版本？** 打开 [Releases](https://github.com/thelxy535/sylora/releases)，在对应版本的 **Assets** 中选择 `.apk`，可用同名 `.sha256` 文件校验。仓库右侧的 **Packages** 不提供 Android 安装包。
+**开发者下载：** [GitHub Packages](https://github.com/thelxy535/sylora/pkgs/container/sylora-android) 以 OCI 制品形式保存同一份 APK 和校验文件。有读取权限时可用 `oras pull ghcr.io/thelxy535/sylora-android:v0.0.94-beta.1` 下载，不需要运行容器。
 
 ### 流光与沉浸聊天
 
@@ -65,7 +65,11 @@
 
 消息页右上角可直接选择角色开始聊天。底部「记忆」页会显示所选角色的记忆数量，点头像切换；「记忆收件箱」中的冲突逐条确认，选择「稍后」再恢复也不会混入批量操作。界面沿用当前主题、材质和字号，支持深色模式和系统大字。
 
-长按自己发出的消息，选择「送到记忆收件箱」，即可把可核对的个人陈述送审，无需等待模型整理。手动送审不会直接建立长期记忆；在收件箱里接受后才会参与召回。提问、猜测和重复内容会被过滤。
+不想逐条确认？在「记忆」页或「记忆收件箱」点「记忆偏好」，为当前角色选择「自动记住日常偏好」。内置角色和自定义角色都能单独设置。默认先问你；开启后，有原话支持、把握高的普通偏好、事实和经历可以自动入库。已在收件箱的内容不会被自动批准。敏感信息、冲突、纠错、承诺和关系变化仍需单独确认。记忆库里可以编辑或禁止召回。
+
+长按自己的消息，选择「整理为记忆」，不用等模型，也不会跳出聊天。自动模式下，像「我喜欢喝绿茶」这样的直接偏好可以当场记住，其他候选留在收件箱，点提示里的「查看」再处理。提问、猜测和重复内容会被过滤。同一条消息里写明「不要记住」，整条消息就不会提取为长期记忆；这不会删除聊天记录或之前已保存的记忆。
+
+普通片段可一次保留、忽略或稍后处理。收件箱默认积累 3 条才通知，两次提醒至少间隔一天；「低打扰模式」不自动保存，积累 5 条才通知，至少间隔 3 天。
 
 角色会从当前账号、当前角色已确认且仍有效的记忆中找相关细节，简短追问可以承接刚才的话题。新候选先检查用户原话和冲突，保留角色的记忆偏好。发送消息后，在聊天右上角菜单选择「本次记忆召回」，可查看匹配原因、反馈是否有帮助，或进入详情禁止召回。「无帮助」调整排序，不等于删除记忆。
 
@@ -145,7 +149,7 @@ macOS / Linux：
 ./gradlew :app:assembleDebug
 ```
 
-GitHub Actions 会运行单元测试、Lint 和 Debug 构建。推送 `v*` 版本标签时，成功构建的 Debug APK 会作为 GitHub Release 资产发布。
+GitHub Actions 会运行单元测试、Lint 和 Debug 构建。推送 `v*` 版本标签时，检查通过的通用 APK 和校验文件会发布到 GitHub Releases 和 GitHub Packages。
 
 ### 文档
 

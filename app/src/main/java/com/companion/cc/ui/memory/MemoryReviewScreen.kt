@@ -29,8 +29,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,8 +39,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.companion.cc.ui.theme.TactileGesture
-import com.companion.cc.ui.theme.rememberTactileAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.companion.cc.domain.memory.ReviewInboxPolicy
 
 /** 候选类型的中文标签（V9PM）。 */
@@ -62,7 +64,7 @@ fun MemoryReviewScreen(
     viewModel: MemoryReviewViewModel = hiltViewModel()
 ) {
     LaunchedEffect(companionId) { viewModel.setCompanion(companionId) }
-    val state by viewModel.state.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
 
     Scaffold(
         modifier = Modifier.auroraScreenBackground(LocalVisualTheme.current.tokens.backdrop.isDark),
@@ -70,7 +72,7 @@ fun MemoryReviewScreen(
             V9PMTopBar(
                 title = { Text("记忆收件箱", fontWeight = FontWeight.SemiBold) },
                 onNavigateBack = onNavigateBack,
-                modifier = Modifier.padding(top = 44.dp)
+                modifier = Modifier.padding(top = 48.dp)
             )
         },
         containerColor = Color.Transparent,
@@ -85,17 +87,20 @@ fun MemoryReviewScreen(
                     .padding(24.dp)
             )
             is MemoryReviewState.Error -> ReviewList(
+                companionId = companionId,
                 reviews = current.previous,
-                deferred = emptyList(),
+                deferred = current.deferred,
                 padding = padding,
                 viewModel = viewModel,
                 errorMessage = current.message
             )
             is MemoryReviewState.Content -> ReviewList(
+                companionId = companionId,
                 reviews = current.reviews,
                 deferred = current.deferred,
                 padding = padding,
-                viewModel = viewModel
+                viewModel = viewModel,
+                busy = current.busy
             )
         }
     }
@@ -103,71 +108,36 @@ fun MemoryReviewScreen(
 
 @Composable
 private fun ReviewList(
+    companionId: String,
     reviews: List<com.companion.cc.data.local.entity.MemoryReviewEntity>,
     deferred: List<com.companion.cc.data.local.entity.MemoryReviewEntity>,
     padding: PaddingValues,
     viewModel: MemoryReviewViewModel,
-    errorMessage: String? = null
+    errorMessage: String? = null,
+    busy: Boolean = false
 ) {
-    val groups = ReviewInboxPolicy.group(reviews)
-    val regularGroups = groups.filter { group -> group.items.all(ReviewInboxPolicy::isBatchable) }
-    val deliberateGroups = groups.filterNot { group -> group.items.all(ReviewInboxPolicy::isBatchable) }
-    if (reviews.isEmpty() && deferred.isEmpty()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .navigationBarsPadding()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = if (errorMessage == null) {
-                    Icons.Default.CheckCircle
-                } else {
-                    Icons.Default.ErrorOutline
-                },
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = if (errorMessage == null) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.error
-                }
-            )
-            Text(
-                text = if (errorMessage == null) "记忆收件箱是空的" else "暂时无法加载",
-                modifier = Modifier.padding(top = 16.dp),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = errorMessage ?: "之后有值得留下的片段，会在这里安静出现",
-                modifier = Modifier.padding(top = 6.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (errorMessage == null) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.error
-                }
-            )
-        }
-        return
+    val (regularGroups, deliberateGroups) = remember(reviews) {
+        ReviewInboxPolicy.group(reviews).partition { group -> group.items.all(ReviewInboxPolicy::isBatchable) }
     }
-
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .navigationBarsPadding(),
+        modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
     ) {
-        if (errorMessage != null) {
+        item(key = "capture") {
+            Column { MemoryCaptureControl(companionId) }
+        }
+        if (busy) item(key = "progress") {
+            Text("正在处理记忆…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (reviews.isEmpty() && deferred.isEmpty()) item {
+            EmptyInbox(errorMessage)
+        }
+        if (errorMessage != null && (reviews.isNotEmpty() || deferred.isNotEmpty())) {
             item {
                 Text(
                     text = "操作未完成：$errorMessage",
-                    modifier = Modifier.padding(vertical = 12.dp),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 12.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -175,27 +145,26 @@ private fun ReviewList(
             }
         }
 
-        if (deliberateGroups.isNotEmpty()) {
-            item { ReviewHeading("需要逐条确认 · ${deliberateGroups.size} 条") }
-            items(deliberateGroups, key = { it.representative.id }) { group ->
-                val review = group.items.single()
-                ReviewCard(group, onAccept = { viewModel.accept(review) }, onReject = { viewModel.reject(review) },
-                    onDefer = { viewModel.defer(review) })
-            }
-        }
         if (regularGroups.isNotEmpty()) {
             item { ReviewHeading("普通片段 · ${regularGroups.sumOf { it.items.size }} 条") }
             if (regularGroups.size > 1) item {
-                ReviewActions("全部保留", "全部拒绝", "全部稍后",
+                ReviewActions("全部保留", "全部忽略", "全部稍后", enabled = !busy,
                     onAccept = { viewModel.acceptAll(regularGroups) }, onReject = { viewModel.rejectAll(regularGroups) },
                     onDefer = { viewModel.deferAll(regularGroups) })
             }
             items(regularGroups, key = { it.key }) { group ->
-                ReviewCard(group, onAccept = { viewModel.acceptGroup(group) }, onReject = { viewModel.rejectGroup(group) },
+                ReviewCard(group, enabled = !busy, onAccept = { viewModel.acceptGroup(group) }, onReject = { viewModel.rejectGroup(group) },
                     onDefer = { viewModel.deferGroup(group) })
             }
         }
-
+        if (deliberateGroups.isNotEmpty()) {
+            item { ReviewHeading("单独确认 · ${deliberateGroups.size} 条") }
+            items(deliberateGroups, key = { "check:${it.representative.id}" }) { group ->
+                val review = group.items.single()
+                ReviewCard(group, enabled = !busy, onAccept = { viewModel.accept(review) }, onReject = { viewModel.reject(review) },
+                    onDefer = { viewModel.defer(review) })
+            }
+        }
         if (deferred.isNotEmpty()) {
             item {
                 Text(
@@ -229,14 +198,30 @@ private fun ReviewList(
                     V9PMActionButton(
                         label = "恢复待审核",
                         icon = Icons.Default.Refresh,
-                        onClick = rememberTactileAction { viewModel.restore(review) },
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 40.dp
+                        onClick = { viewModel.restore(review) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Divider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EmptyInbox(errorMessage: String?) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(if (errorMessage == null) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+            contentDescription = null, modifier = Modifier.size(48.dp),
+            tint = if (errorMessage == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+        Text(if (errorMessage == null) "没有需要确认的记忆" else "暂时无法加载", style = MaterialTheme.typography.titleLarge)
+        Text(errorMessage ?: "已保存的内容可以在记忆库查看和修改。", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -247,7 +232,7 @@ private fun ReviewHeading(text: String) {
 }
 
 @Composable
-private fun ReviewCard(group: ReviewInboxGroup, onAccept: () -> Unit, onReject: () -> Unit, onDefer: () -> Unit) {
+private fun ReviewCard(group: ReviewInboxGroup, enabled: Boolean, onAccept: () -> Unit, onReject: () -> Unit, onDefer: () -> Unit) {
     val review = group.representative
     val conflict = review.status == "conflict"
     CompactGlassSurface(Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -268,20 +253,19 @@ private fun ReviewCard(group: ReviewInboxGroup, onAccept: () -> Unit, onReject: 
                 }
                 Text(item.content, style = MaterialTheme.typography.bodyLarge)
             }
-            ReviewActions(onAccept = onAccept, onReject = onReject, onDefer = onDefer)
+            ReviewActions(enabled = enabled, onAccept = onAccept, onReject = onReject, onDefer = onDefer)
         }
     }
 }
 
 @Composable
 private fun ReviewActions(
-    accept: String = "接受", reject: String = "拒绝", defer: String = "稍后",
-    onAccept: () -> Unit, onReject: () -> Unit, onDefer: () -> Unit
+    accept: String = "记住", reject: String = "忽略", defer: String = "稍后",
+    enabled: Boolean, onAccept: () -> Unit, onReject: () -> Unit, onDefer: () -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        V9PMActionButton(defer, rememberTactileAction(gesture = TactileGesture.CANCEL) { onDefer() }, Modifier.weight(1f))
-        V9PMActionButton(reject, rememberTactileAction(gesture = TactileGesture.DESTRUCTIVE_CONFIRM) { onReject() },
-            Modifier.weight(1f), destructive = true)
-        V9PMActionButton(accept, rememberTactileAction { onAccept() }, Modifier.weight(1f), selected = true)
+        V9PMActionButton(defer, onDefer, Modifier.weight(1f), enabled = enabled)
+        V9PMActionButton(reject, onReject, Modifier.weight(1f), enabled = enabled, destructive = true)
+        V9PMActionButton(accept, onAccept, Modifier.weight(1f), enabled = enabled)
     }
 }

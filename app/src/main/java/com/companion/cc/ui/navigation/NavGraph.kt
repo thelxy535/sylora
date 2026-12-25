@@ -2,6 +2,13 @@ package com.companion.cc.ui.navigation
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import com.companion.cc.ui.designsystem.AuroraDuration
+import com.companion.cc.ui.designsystem.AuroraCurves
 import androidx.compose.runtime.Composable
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -54,45 +61,30 @@ fun NavGraph(
             // V9PM 修复：去掉此处不透明底色——根容器极光需要透出，否则切换时露出纯色底（黑闪）
             .padding(bottom = contentPadding.calculateBottomPadding()),
         startDestination = Screen.Splash.route,
-        // V9PM：统一页面转场。聊天不再额外 scale/26dp/initialAlpha，避免重列表进入时卡顿与跳动
         enterTransition = {
-            if (!motion) androidx.compose.animation.EnterTransition.None
-            else if (initialState.destination.route == Screen.Splash.route &&
-                targetState.destination.route == Screen.Home.route
-            ) {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-                ) + androidx.compose.animation.slideInVertically(
-                    androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-                ) { riseOffsetPx / 2 }
-            } else {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-                ) + androidx.compose.animation.slideInVertically(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
+            when {
+                !motion -> EnterTransition.None
+                targetState.destination.route in mainBottomBarRoutes -> fadeIn(tween(AuroraDuration.Select))
+                else -> fadeIn(tween(AuroraDuration.Select)) + slideInVertically(
+                    tween(AuroraDuration.Rise, easing = AuroraCurves.M3Emphasized)
                 ) { riseOffsetPx }
             }
         },
         exitTransition = {
-            if (!motion) androidx.compose.animation.ExitTransition.None
-            else if (initialState.destination.route == Screen.Splash.route &&
-                targetState.destination.route == Screen.Home.route
-            ) androidx.compose.animation.ExitTransition.None
-            else androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-            )
+            if (!motion || initialState.destination.route == Screen.Splash.route) ExitTransition.None
+            else fadeOut(tween(AuroraDuration.Fade))
         },
         popEnterTransition = {
-            if (!motion) androidx.compose.animation.EnterTransition.None
-            else androidx.compose.animation.fadeIn(
-                androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-            )
+            if (!motion) EnterTransition.None else fadeIn(tween(AuroraDuration.Select))
         },
         popExitTransition = {
-            if (!motion) androidx.compose.animation.ExitTransition.None
-            else androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-            )
+            when {
+                !motion -> ExitTransition.None
+                initialState.destination.route in mainBottomBarRoutes -> fadeOut(tween(AuroraDuration.Fade))
+                else -> fadeOut(tween(AuroraDuration.Fade)) + slideOutVertically(
+                    tween(AuroraDuration.Select, easing = AuroraCurves.M3Emphasized)
+                ) { riseOffsetPx }
+            }
         }
     ) {
         composable(Screen.Splash.route) {

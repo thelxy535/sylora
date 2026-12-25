@@ -17,6 +17,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import com.companion.cc.ui.designsystem.selectionMotion
+import com.companion.cc.ui.components.V9PMIconButton
+import com.companion.cc.ui.components.V9PMActionButton
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.domain.character.CompanionLife
@@ -41,7 +47,7 @@ internal fun EmoMiniBar(
     val tokens = LocalVisualTheme.current.tokens
     GlassSurface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(24.dp)
+        shape = MaterialTheme.shapes.large, useStrongFill = true
     ) {
         Column(Modifier.fillMaxWidth().heightIn(max = 192.dp).verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
@@ -53,20 +59,34 @@ internal fun EmoMiniBar(
                 Text(it.activity(LocalDateTime.now()), style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Meter(Icons.Default.Favorite, "好感", state.affection, tokens.chart.affection, Modifier.weight(1f))
-                Meter(Icons.Default.Bolt, "精力", state.energy, tokens.status.success, Modifier.weight(1f))
-                Meter(Icons.Default.Speed, "压力", state.stress, tokens.status.warning, Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onDetails, modifier = Modifier.weight(1f)) { Text("角色详情") }
-                TextButton(onClick = onHistory, modifier = Modifier.weight(1f)) { Text("情感历史") }
-                if (onPortrait != null) {
-                    IconButton(onClick = onPortrait) { Icon(Icons.Default.Portrait, "角色形象") }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val em = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.fontSize.toDp() }
+                val stacked = maxWidth < (em * 4.5f + 18.dp) * 3 + 24.dp
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HudGroup(stacked) { cell ->
+                        Meter(Icons.Default.Favorite, "好感", state.affection, tokens.chart.affection, cell)
+                        Meter(Icons.Default.Bolt, "精力", state.energy, tokens.status.success, cell)
+                        Meter(Icons.Default.Speed, "压力", state.stress, tokens.status.warning, cell)
+                    }
+                    HudGroup(stacked) { cell ->
+                        V9PMActionButton("角色详情", onDetails, cell)
+                        V9PMActionButton("情感历史", onHistory, cell)
+                        if (onPortrait != null) {
+                            if (stacked) V9PMActionButton("角色形象", onPortrait, icon = Icons.Default.Portrait)
+                            else V9PMIconButton(Icons.Default.Portrait, "角色形象", onPortrait)
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun HudGroup(stacked: Boolean, content: @Composable (Modifier) -> Unit) {
+    if (stacked) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content(Modifier.fillMaxWidth()) }
+    else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) { content(Modifier.weight(1f)) }
 }
 
 @Composable
@@ -79,7 +99,11 @@ private fun Meter(icon: ImageVector, label: String, value: Float, color: Color, 
                 color = MaterialTheme.colorScheme.onSurface)
         }
         Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(color.copy(alpha = 0.16f))) {
-            Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(color))
+            val progress = selectionMotion(fraction)
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                transformOrigin = TransformOrigin(0f, .5f)
+                scaleX = progress?.value ?: fraction
+            }.background(color))
         }
     }
 }

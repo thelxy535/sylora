@@ -91,6 +91,7 @@ class ChatViewModelResolverTest {
             messageRepository = messageRepository,
             memoryManagementUseCase = mock(),
             memoryRepository = mock(),
+            captureSettings = mock(),
             memorySourceWriter = mock(),
             reflectionJobScheduler = mock(),
             memoryLayerManager = memoryLayerManager,
