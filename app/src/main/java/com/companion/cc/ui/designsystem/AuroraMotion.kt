@@ -5,6 +5,14 @@
 package com.companion.cc.ui.designsystem
 
 import androidx.compose.animation.core.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.State
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
@@ -15,8 +23,32 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.companion.cc.ui.theme.GlassEffectTier
+import com.companion.cc.ui.theme.LocalVisualTheme
 import kotlin.math.PI
 import kotlin.math.sin
+
+/** A disabled animator, battery saver, low RAM or reduced effects all skip decorative motion. */
+@Composable
+internal fun auroraMotionEnabled() = LocalVisualTheme.current.effectTier == GlassEffectTier.IMMERSIVE
+
+/** Callers read the animated value in draw or layer scope, never during composition. */
+@Composable
+internal fun selectionMotion(target: Float): State<Float>? = if (auroraMotionEnabled()) {
+    animateFloatAsState(target, tween(AuroraDuration.Select, easing = AuroraCurves.M3Emphasized), label = "selection")
+} else null
+
+@Composable
+internal fun ExpandableContent(visible: Boolean, content: @Composable () -> Unit) {
+    val motion = auroraMotionEnabled()
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (motion) expandVertically(tween(AuroraDuration.Select, easing = AuroraCurves.M3Emphasized)) +
+            fadeIn(tween(AuroraDuration.Fade)) else EnterTransition.None,
+        exit = if (motion) shrinkVertically(tween(AuroraDuration.Fade)) + fadeOut(tween(AuroraDuration.Fade))
+            else ExitTransition.None
+    ) { content() }
+}
 
 // ---------- 曲线 ----------
 object AuroraCurves {
@@ -31,6 +63,7 @@ object AuroraCurves {
 object AuroraDuration {
     const val Press = 90
     const val Fade = 150
+    const val Select = 200
     const val BubbleIn = 260
     const val TypeRevealChar = 28      // 逐字浮现 每字 stagger
     const val TypeRevealUnit = 200     // 逐字浮现 单字动画
@@ -121,7 +154,7 @@ fun Modifier.staggerRise(
     cap: Int = 8,
     durationMillis: Int = AuroraDuration.Rise
 ): Modifier {
-    if (!played || index >= cap) return this
+    if (!played || index >= cap || !auroraMotionEnabled()) return this
     val risePx = with(LocalDensity.current) { 10.dp.toPx() }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {

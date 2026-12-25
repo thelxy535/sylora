@@ -40,6 +40,21 @@ class MemoryConflictDetectorTest {
         assertTrue((result as MemoryConflictResult.Conflict).reason.contains("不同场景"))
     }
 
+    @Test fun `negative agreement and unrelated negative do not conflict through title or user prefix`() {
+        val old = node("喜欢的饮品", "用户不喜欢咖啡")
+        assertEquals(MemoryConflictResult.None, MemoryConflictDetector.detect(review("咖啡", "我不喜欢咖啡。"), listOf(old)))
+        assertEquals(MemoryConflictResult.None, MemoryConflictDetector.detect(review("喜欢的饮品", "用户喜欢红茶"), listOf(old)))
+    }
+
+    @Test fun `an explicit correction can cross kinds but not scopes or subjects`() {
+        val old = node("居住地", "用户住在杭州").copy(kind = "fact")
+        val correction = review("搬家", "更正一下，我现在住在上海，不是杭州。")
+        assertTrue(MemoryConflictDetector.detect(correction, listOf(old)) is MemoryConflictResult.Conflict)
+        assertEquals(MemoryConflictResult.None, MemoryConflictDetector.detect(correction, listOf(
+            old.copy(scopeKey = "other"), old.copy(subjectRole = "assistant"), old.copy(status = "deleted")
+        )))
+    }
+
     private fun review(title: String, content: String) = MemoryReviewEntity(
         id = "review", scopeKey = "scope", kind = "preference", title = title,
         content = content, confidence = 0.9, proposalHash = title, createdAt = 1

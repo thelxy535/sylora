@@ -59,7 +59,7 @@ class MemoryLibraryViewModel @Inject constructor(
     }
     fun setKind(value: String) { kind.value = normalizeKind(value) }
     fun setQuery(value: String) { query.value = value.trim() }
-    fun setStatus(value: String) { status.value = normalizeStatus(value) }
+    fun setStatus(value: String) { status.value = memoryFilterValue(value) }
 
     private data class LibraryQuery(
         val scopeKey: String?,
@@ -70,10 +70,5 @@ class MemoryLibraryViewModel @Inject constructor(
 
     companion object {
         fun normalizeKind(value: String): String = if (value == "全部") "" else value
-        fun normalizeStatus(value: String): String = when (value) {
-            "已禁止召回" -> "do_not_recall"
-            "已删除" -> "deleted"
-            else -> "active"
-        }
     }
 }

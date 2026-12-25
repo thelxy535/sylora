@@ -156,6 +156,22 @@ class MemoryDetailViewModel @Inject constructor(
     }
 }
 
+private fun memoryStatus(value: String) = when (value) {
+    "active" -> "正常"
+    "do_not_recall" -> "已禁止召回"
+    "deleted" -> "已删除"
+    "superseded" -> "已被取代"
+    else -> value
+}
+
+private fun changeLabel(reason: String) = when (reason) {
+    "accepted" -> "已接受"
+    "marked do not recall" -> "禁止召回"
+    "restored" -> "恢复召回"
+    "soft deleted" -> "移至已删除"
+    else -> if (reason.startsWith("restored version ")) "恢复版本 ${reason.substringAfterLast(' ')}" else reason
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemoryDetailScreen(
@@ -194,11 +210,11 @@ fun MemoryDetailScreen(
                     .padding(padding)
                     .navigationBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
-                    UtilitySection(title = node.title) {
+                    UtilitySection(title = node.title.takeUnless { it.isBlank() || node.content.startsWith(it) } ?: "记忆内容") {
                         Text(node.content)
                         UtilityDivider()
                         Text(
-                            "${node.kind} · ${node.status} · 版本 ${node.currentVersion}",
+                            "${kindLabel(node.kind)} · ${memoryStatus(node.status)} · 版本 ${node.currentVersion}",
                             color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         UtilityDivider()
@@ -232,7 +248,7 @@ fun MemoryDetailScreen(
                         } else {
                             state.evidence.forEachIndexed { index, evidence ->
                                 if (index > 0) UtilityDivider()
-                                Text("${evidence.evidenceRole} · ${evidence.summarySnapshot}")
+                                Text(evidence.summarySnapshot)
                             }
                         }
                     }
@@ -244,7 +260,8 @@ fun MemoryDetailScreen(
                         } else {
                             state.versions.forEachIndexed { index, version ->
                                 if (index > 0) UtilityDivider()
-                                Text("v${version.version} · ${version.changeReason} · ${version.content}")
+                                Text("版本 ${version.version} · ${changeLabel(version.changeReason)}")
+                                Text(version.content)
                                 V9PMActionButton(
                                     label = "恢复此版本",
                                     onClick = rememberTactileAction {

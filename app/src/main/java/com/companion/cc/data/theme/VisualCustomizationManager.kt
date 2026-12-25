@@ -8,7 +8,13 @@ import com.companion.cc.domain.model.VisualBackdrop
 import com.companion.cc.domain.model.VisualCustomization
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -20,68 +26,69 @@ class VisualCustomizationManager @Inject constructor(
     private val backdropStore: VisualBackdropStore
 ) {
     val customizationFlow: Flow<VisualCustomization> =
-        settingsManager.visualCustomizationFlow.map(codec::decode)
+        settingsManager.visualCustomizationFlow.distinctUntilChanged().map(codec::decode)
+
+    // A picker import and quick successive controls must never publish stale snapshots.
+    private val edits = Mutex()
 
     suspend fun save(customization: VisualCustomization) {
+        edits.withLock { persist(customization) }
+    }
+
+    private suspend fun persist(customization: VisualCustomization) {
         settingsManager.saveVisualCustomization(codec.encode(customization))
     }
 
-    suspend fun replaceBackdrop(target: BackdropTarget, source: Uri): VisualCustomization {
-        val current = customizationFlow.first()
-        val stagedReference = backdropStore.stage(source)
-        val previous = current.backdropFor(target)
-        val next = current.withBackdrop(
-            target,
-            VisualBackdrop(
-                kind = BackdropKind.IMAGE,
-                managedImageReference = stagedReference,
-                imageOpacity = previous.imageOpacity,
-                scrimOpacity = previous.scrimOpacity
-            )
-        )
-
-        try {
-            save(next)
-        } catch (error: Exception) {
-            backdropStore.discardManaged(stagedReference)
-            throw error
+    internal suspend fun update(transform: (VisualCustomization) -> VisualCustomization): VisualCustomization =
+        edits.withLock {
+            val current = customizationFlow.first()
+            val next = transform(current)
+            if (next != current) {
+                persist(next)
+                if (current.backdrops != next.backdrops) discardReferencesRemovedBy(current, next)
+            }
+            next
         }
-        discardReferencesRemovedBy(current, next)
-        return next
+
+    suspend fun replaceBackdrop(target: BackdropTarget, source: Uri): VisualCustomization =
+        edits.withLock {
+            val current = customizationFlow.first()
+            // Once a private file is published, either commit its reference or discard it.
+            withContext(NonCancellable + Dispatchers.IO) {
+                val staged = backdropStore.stage(source)
+                val next = current.withBackdrop(target, current.backdropFor(target).copy(
+                    kind = BackdropKind.IMAGE,
+                    managedImageReference = staged
+                ))
+                try {
+                    persist(next)
+                } catch (error: Exception) {
+                    backdropStore.discardManaged(staged)
+                    throw error
+                }
+                discardReferencesRemovedBy(current, next)
+                next
+            }
+        }
+
+    suspend fun clearBackdrop(target: BackdropTarget): VisualCustomization = update { current ->
+        current.withBackdrop(target, current.backdropFor(target).copy(
+            kind = BackdropKind.NONE,
+            managedImageReference = null
+        ))
     }
 
-    suspend fun clearBackdrop(target: BackdropTarget): VisualCustomization {
-        val current = customizationFlow.first()
-        val previous = current.backdropFor(target)
-        val next = current.withBackdrop(
-            target,
-            VisualBackdrop(
-                imageOpacity = previous.imageOpacity,
-                scrimOpacity = previous.scrimOpacity
-            )
-        )
-        save(next)
-        discardReferencesRemovedBy(current, next)
-        return next
-    }
-
-    suspend fun reset(): VisualCustomization {
-        val current = customizationFlow.first()
-        val next = VisualCustomization.default()
-        save(next)
-        discardReferencesRemovedBy(current, next)
-        return next
-    }
+    suspend fun reset(): VisualCustomization = update { VisualCustomization.default() }
 
     private fun VisualCustomization.withBackdrop(
         target: BackdropTarget,
         backdrop: VisualBackdrop
     ): VisualCustomization = copy(backdrops = backdrops + (target to backdrop))
 
-    private fun discardReferencesRemovedBy(
+    private suspend fun discardReferencesRemovedBy(
         previous: VisualCustomization,
         next: VisualCustomization
-    ) {
+    ) = withContext(NonCancellable + Dispatchers.IO) {
         (previous.managedReferences() - next.managedReferences())
             .forEach(backdropStore::discardManaged)
     }

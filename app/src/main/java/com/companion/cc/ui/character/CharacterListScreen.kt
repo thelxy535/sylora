@@ -2,53 +2,45 @@ package com.companion.cc.ui.character
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.border
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import com.companion.cc.ui.components.V9PMIconButton
+import com.companion.cc.ui.designsystem.pressResponse
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.companion.cc.domain.model.ChatCharacter
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.data.character.CharacterExportFormat
 import com.companion.cc.domain.model.CharacterAvatarResolver
-import com.companion.cc.ui.designsystem.staggerRise
-import com.companion.cc.ui.designsystem.smoothCorner
-import com.companion.cc.ui.designsystem.rememberStaggerFirstPlay
-import com.companion.cc.ui.designsystem.auroraScreenBackground
+import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.ui.components.Avatar
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMDialogSurface
-import com.companion.cc.ui.components.V9PMIconButton
+import com.companion.cc.ui.components.auraColorFor
 import com.companion.cc.ui.theme.LocalVisualTheme
-import com.companion.cc.ui.components.Avatar
 import com.companion.cc.ui.theme.TactileGesture
 import com.companion.cc.ui.theme.rememberTactileAction
-import com.companion.cc.ui.theme.tactileLongClickable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import com.companion.cc.ui.theme.tactileClickable
 
-/**
- * 角色列表界面
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CharacterListScreen(
     onNavigateBack: () -> Unit,
@@ -60,19 +52,18 @@ fun CharacterListScreen(
 ) {
     val characters by viewModel.characters.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // V9PM 头像一致性：设置页/聊天页自定义的伴侣头像覆盖，列表页同样应用
     val avatarOverrides by viewModel.avatarOverrides.collectAsStateWithLifecycle()
     val pendingImported by viewModel.pendingImportedCharacter.collectAsStateWithLifecycle()
     val importError by viewModel.importError.collectAsStateWithLifecycle()
     val pendingCardExport by viewModel.pendingCardExport.collectAsStateWithLifecycle()
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val export = pendingCardExport ?: return@rememberLauncherForActivityResult
+        viewModel.clearPendingCardExport()
         if (uri != null) {
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { output ->
                     output.write(export.second.toByteArray(Charsets.UTF_8))
                 } ?: error("无法写入角色卡文件")
-                viewModel.clearPendingCardExport()
             }.onFailure { error -> viewModel.setImportError(error.message ?: "角色卡导出失败") }
         }
     }
@@ -88,173 +79,86 @@ fun CharacterListScreen(
             viewModel.setImportError(error.message ?: "无法读取角色卡文件")
         }
     }
-    // 冷加载标记：首次收到非空数据后置 true，此后为空才是真的没角色
-    var hasLoadedOnce by remember { mutableStateOf(false) }
-    if (characters.isNotEmpty()) hasLoadedOnce = true
-    val createCharacter = rememberTactileAction {
+    val createCharacter = {
         viewModel.startNewCharacter()
         onCreateCharacter()
     }
-
-    val staggerPlay = rememberStaggerFirstPlay("character")
     LaunchedEffect(pendingCardExport) {
         pendingCardExport?.let { exportLauncher.launch(it.first) }
     }
-    if (pendingImported != null) {
-        val imported = pendingImported!!
-        V9PMDialogSurface(onDismissRequest = viewModel::clearPendingImport) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("导入角色卡", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(imported.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                Text(imported.description.ifBlank { "未提供角色描述" }, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                Text("备用问候 ${imported.alternateGreetings.size} 条 · 标签 ${imported.tags.size} 个", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    V9PMActionButton(label = "取消", onClick = viewModel::clearPendingImport, modifier = Modifier.weight(1f), height = 40.dp)
-                    V9PMActionButton(label = "导入并新建", onClick = viewModel::confirmImportedCharacter, modifier = Modifier.weight(1f), height = 40.dp)
-                }
-            }
+    val imported = pendingImported
+    val error = importError
+    if (imported != null) {
+        CharacterDialog("导入角色卡", viewModel::clearPendingImport) {
+            Text(imported.name, style = MaterialTheme.typography.titleMedium)
+            Text(imported.description.ifBlank { "未提供角色描述" }, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            Text("备用问候 ${imported.alternateGreetings.size} 条 · 标签 ${imported.tags.size} 个",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+            V9PMActionButton(label = "导入并新建", onClick = viewModel::confirmImportedCharacter)
+            V9PMActionButton(label = "取消", onClick = viewModel::clearPendingImport)
         }
-    } else if (importError != null) {
-        V9PMDialogSurface(onDismissRequest = viewModel::clearPendingImport) {
-            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("角色卡导入失败", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(importError!!, color = MaterialTheme.colorScheme.error)
-                V9PMActionButton(label = "关闭", onClick = viewModel::clearPendingImport, modifier = Modifier.fillMaxWidth(), height = 40.dp)
-            }
+    } else if (error != null) {
+        CharacterDialog("角色卡操作失败", viewModel::clearPendingImport) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+            V9PMActionButton(label = "关闭", onClick = viewModel::clearPendingImport)
         }
     }
-    Scaffold(
-        modifier = Modifier.auroraScreenBackground(LocalVisualTheme.current.tokens.backdrop.isDark),
-        topBar = {
-            // V7 view-head：大标题 + 副标题
-            Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 52.dp, bottom = 8.dp)) {
-                Text(
-                    "角色",
-                    modifier = Modifier.staggerRise(staggerPlay, 0),
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    "长按角色可编辑 · 点击开始聊天",
-                    modifier = Modifier.staggerRise(staggerPlay, 1, intervalMs = 60),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                V9PMActionButton(
-                    label = "导入角色卡",
-                    icon = Icons.Default.FileOpen,
-                    onClick = { importLauncher.launch(arrayOf("*/*")) },
-                    modifier = Modifier
-                        .padding(top = 10.dp)
-                        .widthIn(min = 156.dp),
-                    height = 40.dp
-                )
-            }
-        },
-        containerColor = Color.Transparent,
-        contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
-        floatingActionButton = {
-            V9PMIconButton(
-                icon = Icons.Default.Add,
-                contentDescription = "创建角色",
-                onClick = createCharacter,
-                size = 56.dp,
-                iconSize = 24.dp,
-                shape = smoothCorner(24.dp),
-                tint = Color.White
+
+    val tokens = LocalVisualTheme.current.tokens
+    Column(Modifier.fillMaxSize().padding(top = 48.dp).wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 24.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "角色", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.Normal, color = tokens.contentPrimary
             )
+            V9PMIconButton(Icons.Outlined.FileOpen, "导入角色卡", { importLauncher.launch(arrayOf("*/*")) }, size = 40.dp)
+            V9PMIconButton(Icons.Outlined.Add, "创建角色", createCharacter, size = 40.dp, iconSize = 22.dp)
         }
-    ) { padding ->
-        if (characters.isEmpty() && !hasLoadedOnce) {
-            // V7 冷加载期：极光背景静默（不闪 EmptyState 引导页）
-            Box(modifier = Modifier.fillMaxSize())
-        } else if (characters.isEmpty()) {
-            EmptyState(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                onCreateCharacter = createCharacter
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                itemsIndexed(
-                    items = characters,
-                    key = { _, c -> c.id }
-                ) { index, character ->
-                    Box(modifier = Modifier.staggerRise(staggerPlay, index)) {
-                        CharacterRow(
-                            character = character,
-                            avatarOverride = avatarOverrides[character.id],
-                            onStartChat = { onStartChat(character.id) },
-                            onEdit = { onEditCharacter(character.id) },
-                            onDelete = { onDeleteCharacter(character.id) },
-                            onExport = { format -> viewModel.exportCharacterCard(character.id, format) }
-                        )
-                    }
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 24.dp, end = 16.dp, bottom = 16.dp)
+        ) {
+            if (characters.isEmpty()) {
+                item { EmptyState(Modifier.fillMaxWidth(), onCreateCharacter = createCharacter) }
+            } else {
+                items(characters, key = { it.id }) { character ->
+                    CharacterRow(
+                        character = character,
+                        avatarOverride = avatarOverrides[character.id],
+                        onStartChat = { onStartChat(character.id) },
+                        onEdit = { onEditCharacter(character.id) },
+                        onDelete = { onDeleteCharacter(character.id) },
+                        onExport = { format -> viewModel.exportCharacterCard(character.id, format) }
+                    )
+                    Divider(Modifier.padding(start = 66.dp, end = 8.dp), thickness = .5.dp,
+                        color = tokens.contentPrimary.copy(alpha = .12f))
                 }
             }
         }
     }
 }
 
-/**
- * 空状态
- */
 @Composable
-fun EmptyState(
-    modifier: Modifier = Modifier,
-    onCreateCharacter: () -> Unit
-) {
+fun EmptyState(modifier: Modifier = Modifier, onCreateCharacter: () -> Unit) {
     Column(
-        modifier = modifier
-            .padding(24.dp),
+        modifier.padding(vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Icon(
-            imageVector = Icons.Default.Person,
-            contentDescription = null,
-            modifier = Modifier.size(80.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "还没有自定义角色",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "创建属于你的独特AI伴侣",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        V9PMActionButton(
-            label = "创建角色",
-            icon = Icons.Default.Add,
-            onClick = onCreateCharacter,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            height = 48.dp
-        )
+        Text("还没有角色", style = MaterialTheme.typography.titleMedium)
+        Button(onClick = rememberTactileAction(action = onCreateCharacter), modifier = Modifier.heightIn(min = 48.dp)) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("创建角色")
+        }
     }
 }
 
-/**
- * 角色行
- */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun CharacterRow(
     character: ChatCharacter,
@@ -264,196 +168,99 @@ fun CharacterRow(
     onDelete: () -> Unit,
     onExport: ((CharacterExportFormat) -> Unit)? = null
 ) {
-    var showActionMenu by remember { mutableStateOf(false) }
-    var showExportMenu by remember { mutableStateOf(false) }
-    val startChat = rememberTactileAction(action = onStartChat)
-    val editCharacter = rememberTactileAction(action = onEdit)
-
-    // V9PM：长按行弹出操作菜单（编辑/删除/导出），不占行内空间
-    val rowInteraction = if (character.isCustom()) {
-        Modifier.tactileLongClickable(
-            role = androidx.compose.ui.semantics.Role.Button,
-            onClick = startChat,
-            onLongClick = { showActionMenu = true }
-        )
+    val tokens = LocalVisualTheme.current.tokens
+    var showActionMenu by remember(character.id) { mutableStateOf(false) }
+    var showExportMenu by remember(character.id) { mutableStateOf(false) }
+    val custom = character.isCustom()
+    val rowInteraction = if (custom) {
+        val interaction = remember { MutableInteractionSource() }
+        Modifier.combinedClickable(
+            interactionSource = interaction, indication = null, role = Role.Button,
+            onClick = rememberTactileAction(action = onStartChat),
+            onLongClickLabel = "角色操作",
+            onLongClick = rememberTactileAction(gesture = TactileGesture.LONG_PRESS) { showActionMenu = true }
+        ).pressResponse(interaction, tokens.backdrop.isDark, MaterialTheme.shapes.medium)
     } else {
-        Modifier.clickable(onClick = startChat)
+        Modifier.tactileClickable(role = Role.Button, onClick = onStartChat)
     }
-
-    // V7 会话行玻璃卡片参数：18 圆角 + hairline 描边
-    val rowShape = com.companion.cc.ui.designsystem.smoothCorner(24.dp) // V9PM 角色卡连续大圆角
-    val rowNight = com.companion.cc.ui.theme.LocalVisualTheme.current.tokens.backdrop.isDark
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .background(
-                if (rowNight) androidx.compose.ui.graphics.Color(0x59142028) else androidx.compose.ui.graphics.Color(0x66FFFFFF),
-                rowShape
-            )
-            .border(
-                1.dp,
-                if (rowNight) androidx.compose.ui.graphics.Color(0x1AFFFFFF) else androidx.compose.ui.graphics.Color(0xCCFFFFFF),
-                rowShape
-            )
-            .then(rowInteraction)
+    Row(
+        Modifier.fillMaxWidth().then(rowInteraction).padding(vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 头像（V9PM：应用 DataStore 覆盖，与聊天页/设置页一致）
-            val avatar = CharacterAvatarResolver.resolve(character, overrideAvatar = avatarOverride)
-            Avatar(
-                backgroundColor = com.companion.cc.ui.components.auraColorFor(character.name),
-                avatarUrl = avatar.avatarUrl,
-                emoji = avatar.emoji,
-                size = 56.dp,
-                showRing = true,
-            )
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            // 信息
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = character.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = character.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // 特质标签（仅自定义角色显示）
-                if (character is ChatCharacter.Custom) {
-                    Text(
-                        text = "自定义角色",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+        val avatar = CharacterAvatarResolver.resolve(character, overrideAvatar = avatarOverride)
+        Avatar(
+            backgroundColor = auraColorFor(character.name), avatarUrl = avatar.avatarUrl, emoji = avatar.emoji,
+            size = 52.dp, showRing = true
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(character.name, style = MaterialTheme.typography.titleMedium, color = tokens.contentPrimary,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (character.description.isNotBlank()) {
+                Text(character.description, style = MaterialTheme.typography.bodyMedium, color = tokens.contentSecondary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-
-            // 操作按钮：内置角色只提供聊天；自定义角色长按弹出操作菜单（编辑/删除/导出）
-            // V9PM：操作区紧凑布局——聊天按钮 + 导出图标（自定义角色长按行调出删除等更多操作）
-            Column(horizontalAlignment = Alignment.End) {
-                V9PMActionButton(
-                    label = "开始聊天",
-                    onClick = startChat,
-                    modifier = Modifier.widthIn(min = 96.dp).height(40.dp),
-                    height = 40.dp
-                )
-                onExport?.let { export ->
-                    V9PMIconButton(
-                        icon = Icons.Default.FileDownload,
-                        contentDescription = "导出角色卡",
-                        onClick = { showExportMenu = true },
-                        size = 40.dp,
-                        iconSize = 18.dp
-                    )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (custom) "自定义" else "内置", Modifier.background(MaterialTheme.colorScheme.primaryContainer,
+                    CircleShape).padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("开始对话", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = tokens.contentPrimary)
+                    Icon(Icons.Outlined.NorthEast, contentDescription = null, modifier = Modifier.padding(start = 4.dp).size(14.dp),
+                        tint = tokens.contentPrimary)
                 }
             }
         }
-    }
-
-    // V9PM：长按行弹出操作菜单（编辑/删除/导出）
-    if (showActionMenu) {
-        V9PMDialogSurface(onDismissRequest = { showActionMenu = false }) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(character.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                V9PMActionButton(
-                    label = "编辑角色",
-                    icon = Icons.Default.Edit,
-                    onClick = {
-                        showActionMenu = false
-                        onEdit()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 44.dp
-                )
-                onExport?.let { export ->
-                    V9PMActionButton(
-                        label = "导出角色卡",
-                        icon = Icons.Default.FileDownload,
-                        onClick = {
-                            showActionMenu = false
-                            showExportMenu = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 44.dp
-                    )
-                }
-                V9PMActionButton(
-                    label = "删除角色",
-                    icon = Icons.Default.Delete,
-                    onClick = {
-                        showActionMenu = false
-                        onDelete()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 44.dp,
-                    destructive = true
-                )
-                V9PMActionButton(
-                    label = "取消",
-                    onClick = { showActionMenu = false },
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 40.dp
-                )
-            }
+        if (custom) {
+            V9PMIconButton(Icons.Outlined.MoreHoriz, "角色操作：${character.name}", { showActionMenu = true },
+                size = 36.dp, tint = tokens.contentSecondary)
+        } else if (onExport != null) {
+            V9PMIconButton(Icons.Outlined.FileDownload, "导出角色卡：${character.name}", { showExportMenu = true },
+                size = 36.dp, tint = tokens.contentSecondary)
         }
     }
-
+    if (custom && showActionMenu) {
+        CharacterDialog(character.name, { showActionMenu = false }) {
+            V9PMActionButton(label = "编辑角色", icon = Icons.Outlined.Edit, onClick = {
+                showActionMenu = false
+                onEdit()
+            })
+            if (onExport != null) {
+                V9PMActionButton(label = "导出角色卡", icon = Icons.Outlined.FileDownload, onClick = {
+                    showActionMenu = false
+                    showExportMenu = true
+                })
+            }
+            V9PMActionButton(label = "删除角色", icon = Icons.Outlined.Delete, destructive = true, onClick = {
+                showActionMenu = false
+                onDelete()
+            })
+            V9PMActionButton(label = "取消", onClick = { showActionMenu = false })
+        }
+    }
     if (showExportMenu && onExport != null) {
-        V9PMDialogSurface(onDismissRequest = { showExportMenu = false }) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("导出 ${character.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("选择文件格式", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                CharacterExportFormat.values().forEach { format ->
-                    V9PMActionButton(
-                        label = format.label,
-                        icon = Icons.Default.FileDownload,
-                        onClick = {
-                            showExportMenu = false
-                            onExport(format)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 44.dp
-                    )
-                }
+        CharacterDialog("导出 ${character.name}", { showExportMenu = false }) {
+            Text("选择文件格式", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            CharacterExportFormat.values().forEach { format ->
+                V9PMActionButton(label = format.label, icon = Icons.Outlined.FileDownload, onClick = {
+                    showExportMenu = false
+                    onExport(format)
+                })
             }
+            V9PMActionButton(label = "取消", onClick = { showExportMenu = false })
         }
     }
 }
 
-/**
- * 特质标签
- */
 @Composable
-fun TraitChip(text: String) {
-    Box(
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.secondaryContainer)
-    ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer
-        )
+private fun CharacterDialog(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    V9PMDialogSurface(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+            content()
+        }
     }
 }

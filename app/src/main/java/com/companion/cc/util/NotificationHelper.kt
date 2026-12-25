@@ -203,7 +203,7 @@ object NotificationHelper {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("记忆收件箱")
-            .setContentText("整理出 $pendingCount 组可能值得留下的片段")
+            .setContentText("有 $pendingCount 条记忆待确认，方便时再看")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)

@@ -31,7 +31,10 @@ data class InnerState(
     val currentActivity: String = "",
     val sceneUpdatedAt: Long = 0L,
     /** Nullable for backward-compatible Gson reads of states saved before this field existed. */
-    val physicalScene: SceneState? = null
+    val physicalScene: SceneState? = null,
+    val completedTurns: Int = 0,
+    val lastInteractionAt: Long = 0L,
+    val stageBeforeConflict: String? = null
 )
 
 data class SceneState(
@@ -93,14 +96,32 @@ object InnerStateTransition {
             (temperament.interruptionCost * 0.18f) + tiredness * 0.18f).coerceIn(0f, 1f)
         val shareImpulse = (previous.shareImpulse * 0.72f +
             temperament.shareImpulse * 0.18f + warmth).coerceIn(0f, 1f)
+        val turns = previous.completedTurns + 1
+        val established = previous.stageBeforeConflict ?: previous.relationshipStage
+        val conflict = emotionalState.attitude.isUpsetOrCold()
+        val stage = when {
+            conflict -> "需要修复"
+            established == "亲近" -> established
+            established == "初识" && turns < 4 -> "初识"
+            turns >= 12 && emotionalState.affection >= 0.62f -> "亲近"
+            else -> "熟悉"
+        }
         val meaning = userMessage.trim().take(80)
         return previous.copy(
+            completedTurns = turns,
+            lastInteractionAt = now,
+            relationshipStage = stage,
+            stageBeforeConflict = if (conflict) established else null,
+            socialBattery = (previous.socialBattery - 0.015f * (1f + temperament.interruptionCost)).coerceAtLeast(0f),
             shareImpulse = shareImpulse,
             hesitation = hesitation,
             emotionalAftertaste = when {
+                conflict -> "还有一点别扭，先听对方说完"
+                previous.relationshipStage == "需要修复" -> "刚缓和下来，不急着表现得亲密"
                 emotionalState.mood == Mood.TIRED -> "还带着一点疲惫，不急着把话说满"
+                emotionalState.mood == Mood.ANXIOUS -> "有些牵挂，先听再回应"
                 warmth > 0.1f -> "这段互动让心情亮了一点"
-                else -> previous.emotionalAftertaste
+                else -> ""
             },
             lastInteractionMeaning = meaning.ifBlank { previous.lastInteractionMeaning },
             updatedAt = now
@@ -115,8 +136,14 @@ class InnerStateRepository @Inject constructor(
 ) {
     suspend fun load(userId: String, characterId: String): InnerState =
         settings.loadInnerState(key(userId, characterId))?.let {
-            runCatching { gson.fromJson(it, InnerState::class.java) }.getOrNull()
-        } ?: InnerState()
+            runCatching { gson.fromJson(it, InnerState::class.java) }.getOrNull()?.let { state ->
+                // Older builds copied a recalled fact into the proactive cue, even after it was hidden.
+                if (state.lastMemoryResonance.isBlank()) state else state.copy(
+                    caringAbout = state.caringAbout.takeUnless { cue -> cue == state.lastMemoryResonance }.orEmpty(),
+                    lastMemoryResonance = ""
+                )
+            }
+        } ?: InnerState(relationshipStage = "初识")
 
     suspend fun save(userId: String, characterId: String, state: InnerState) {
         settings.saveInnerState(key(userId, characterId), gson.toJson(state))

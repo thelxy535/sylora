@@ -1,28 +1,27 @@
 package com.companion.cc.ui.theme
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -34,14 +33,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -141,12 +137,18 @@ fun AppBackdropHost(
         ).tokens.backdrop
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        AdaptiveBackdropLayer(
-            backdrop = backdrop,
-            modifier = Modifier.matchParentSize()
-        )
-        content()
+    val scene = remember { FluxScene() }
+    val custom = backdrop.userBackdrop.managedImageReference != null
+    val animate = !custom && effectTier == GlassEffectTier.IMMERSIVE
+    CompositionLocalProvider(LocalFluxScene provides scene) {
+        Box(modifier = modifier.fillMaxSize().then(if (animate) Modifier.fluxTouch(scene) else Modifier)) {
+            if (custom) {
+                AdaptiveBackdropLayer(backdrop, Modifier.matchParentSize())
+            } else {
+                FluxField(scene, backdrop, route, animate)
+            }
+            content()
+        }
     }
 }
 
@@ -213,30 +215,24 @@ fun AdaptiveBackdropLayer(
     backdrop: BackdropSpec,
     modifier: Modifier = Modifier
 ) {
-    // Theme toggle: 800ms ease matching the global aurora rhythm.
-    // Route navigation lands on the new color immediately — animateColorAsState snaps
-    // when recomposition outpaces the animation, which is the correct nav behavior.
-    val animSpec = androidx.compose.animation.core.tween<androidx.compose.ui.graphics.Color>(
-        800, easing = androidx.compose.animation.core.LinearEasing
-    )
-    val startColor by androidx.compose.animation.animateColorAsState(
-        backdrop.baseStart, animSpec, label = "backdropStart"
-    )
-    val endColor by androidx.compose.animation.animateColorAsState(
-        backdrop.baseEnd, animSpec, label = "backdropEnd"
-    )
-
-    Box(modifier = modifier) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(startColor, endColor),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height)
-                )
-            )
+    // Switch ink and canvas together. Cache the two pools of light, not a screen-sized bitmap.
+    Box(modifier = modifier.drawWithCache {
+        val wash = Brush.linearGradient(listOf(backdrop.baseStart, backdrop.baseEnd))
+        val radius = size.minDimension.coerceAtLeast(1f)
+        val primary = Brush.radialGradient(
+            listOf(backdrop.primaryBloom, Color.Transparent),
+            center = Offset(size.width * 0.08f, size.height * 0.06f), radius = radius * 0.92f
+        )
+        val secondary = Brush.radialGradient(
+            listOf(backdrop.secondaryBloom, Color.Transparent),
+            center = Offset(size.width * 0.95f, size.height * 0.66f), radius = radius * 0.82f
+        )
+        onDrawBehind {
+            drawRect(wash)
+            drawRect(primary)
+            drawRect(secondary)
         }
-
+    }) {
         val userBackdrop = backdrop.userBackdrop
         if (userBackdrop.managedImageReference != null) {
             AsyncImage(
@@ -246,19 +242,9 @@ fun AdaptiveBackdropLayer(
                 alpha = userBackdrop.imageOpacity,
                 modifier = Modifier.fillMaxSize()
             )
+            val scrim = if (backdrop.isDark) Color.Black else Color.White
+            Box(Modifier.matchParentSize().background(scrim.copy(alpha = userBackdrop.scrimOpacity)))
         }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    if (backdrop.isDark) {
-                        androidx.compose.ui.graphics.Color.Black.copy(alpha = userBackdrop.scrimOpacity)
-                    } else {
-                        androidx.compose.ui.graphics.Color.White.copy(alpha = userBackdrop.scrimOpacity)
-                    }
-                )
-        )
     }
 }
 
@@ -270,7 +256,7 @@ fun AdaptiveBackdropLayer(
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(20.dp),
+    shape: Shape = MaterialTheme.shapes.large,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     useStrongFill: Boolean = false,
     fillOverride: androidx.compose.ui.graphics.Color? = null,
@@ -284,38 +270,54 @@ fun GlassSurface(
     val effectProfile = LocalGlassEffectProfile.current
     var surfaceOffset by remember { mutableStateOf(Offset.Zero) }
     val glass = visualTheme.tokens.glass
-    val shouldBlur = enableBackdropBlur && glass.usesBackdropBlur &&
+    // The live field is drawn once. Never create another frame clock for a glass replica.
+    val matte = LocalMatteSurfaces.current
+    val shouldBlur = !matte && enableBackdropBlur && !useStrongFill && glass.usesBackdropBlur &&
+        visualTheme.tokens.backdrop.userBackdrop.managedImageReference != null &&
         effectProfile.backdropBackend != GlassBackdropBackend.NONE &&
         scene != null && scene.size != IntSize.Zero
     val fill = when {
+        matte -> MaterialTheme.colorScheme.surface
         useStrongFill -> glass.strongFill
         shouldBlur -> glass.fill
+        visualTheme.tokens.backdrop.userBackdrop.managedImageReference == null &&
+            visualTheme.effectTier == GlassEffectTier.IMMERSIVE -> glass.fill.copy(alpha = glass.fill.alpha * .73f)
         else -> glass.compactFill
     }
     val resolvedFill = fillOverride ?: fill
+    val edge = borderOverride ?: glass.border
+    val optical = !matte && visualTheme.effectTier != GlassEffectTier.STEADY && !useStrongFill
+    val rim = remember(edge, optical) {
+        if (optical) Brush.linearGradient(listOf(Color.White.copy(alpha = .56f), edge, edge.copy(alpha = .08f), edge))
+        else androidx.compose.ui.graphics.SolidColor(edge)
+    }
     var pressed by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var touchPosition by remember { mutableStateOf(Offset.Unspecified) }
-    val pressScale by animateFloatAsState(
-        targetValue = if (enableTouchFeedback && (pressed || dragging)) glass.pressScale else 1f,
-        animationSpec = tween(durationMillis = if (pressed || dragging) 90 else effectProfile.releaseDurationMillis),
-        label = "glassPressScale"
-    )
+    val motion = enableTouchFeedback && optical && visualTheme.effectTier == GlassEffectTier.IMMERSIVE
+    val transform = if (motion) {
+        val pressScale by animateFloatAsState(
+            targetValue = if (pressed) glass.pressScale else 1f,
+            animationSpec = tween(durationMillis = if (pressed) 90 else effectProfile.releaseDurationMillis),
+            label = "glassPressScale"
+        )
+        Modifier.graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+    } else Modifier
 
     Box(
         modifier = modifier
-            .shadow(if (enableTouchFeedback && pressed) 5.dp else 2.dp, shape, clip = false)
-            // Draw the glass fill on the shaped host itself. A separate matchParentSize
-            // background can be measured independently and expose a rectangular layer.
-            .then(if (resolvedFill.alpha > 0f) Modifier.background(resolvedFill, shape) else Modifier)
-            .border(1.dp, borderOverride ?: glass.border, shape)
+            .then(transform)
+            .then(if (!matte && visualTheme.effectTier == GlassEffectTier.IMMERSIVE) {
+                Modifier.shadow(3.dp, shape, clip = false, ambientColor = glass.shadow, spotColor = glass.shadow)
+            } else Modifier)
             .clip(shape)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-                shadowElevation = 0f
-            }
-            .then(if (enableTouchFeedback) Modifier.pointerInput(effectProfile.followsPointer) {
+            .background(resolvedFill)
+            .border(1.dp, rim, shape)
+            .then(if (optical) Modifier.drawWithCache {
+                val sheen = Brush.linearGradient(listOf(glass.highlight, Color.Transparent, glass.highlight.copy(alpha = .04f)))
+                onDrawBehind { drawRect(sheen) }
+            } else Modifier)
+            .then(if (enableTouchFeedback && optical) Modifier.pointerInput(effectProfile.followsPointer) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     pressed = true
@@ -377,18 +379,18 @@ fun GlassSurface(
                     )
                 }
             }
-            .onGloballyPositioned { coordinates ->
+            .then(if (shouldBlur) Modifier.onGloballyPositioned { coordinates ->
                 surfaceOffset = scene?.offsetOf(coordinates) ?: Offset.Zero
-            }
+            } else Modifier)
     ) {
-        if (shouldBlur && enableBackdropBlur) {
+        if (shouldBlur) {
             AlignedBackdropReplica(
                 modifier = Modifier.matchParentSize(),
                 sceneSize = scene?.size ?: IntSize.Zero,
                 sceneOffset = surfaceOffset,
                 backdrop = visualTheme.tokens.backdrop,
                 blurRadius = glass.blurRadiusDp.dp,
-                backdropDetail = glass.backdropDetail,
+                backdropDetail = glass.backdropDetail * (1f - resolvedFill.alpha),
                 shape = shape
             )
         }
@@ -408,7 +410,7 @@ fun GlassSurface(
 @Composable
 fun CompactGlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(18.dp),
+    shape: Shape = MaterialTheme.shapes.medium,
     fillOverride: androidx.compose.ui.graphics.Color? = null,
     color: androidx.compose.ui.graphics.Color? = null,
     borderOverride: androidx.compose.ui.graphics.Color? = null,
@@ -417,33 +419,18 @@ fun CompactGlassSurface(
     content: @Composable () -> Unit
 ) {
     val visualTheme = LocalVisualTheme.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) visualTheme.tokens.glass.pressScale else 1f,
-        animationSpec = tween(durationMillis = if (pressed) 90 else 180),
-        label = "compactGlassPressScale"
-    )
-    val fill = fillOverride ?: color ?: visualTheme.tokens.glass.compactFill
+    val fill = fillOverride ?: color ?: if (LocalMatteSurfaces.current) MaterialTheme.colorScheme.surface
+        else visualTheme.tokens.glass.compactFill
     val border = borderOverride ?: visualTheme.tokens.glass.border
 
     Box(
         modifier = modifier
-            // .shadow(if (pressed) 3.dp else 0.5.dp, shape, clip = false)  // 暂时移除阴影测试
-            .then(if (fill.alpha > 0f) Modifier.background(fill, shape) else Modifier)
-            .border(0.5.dp, border, shape)
             .clip(shape)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .background(fill)
+            .border(0.5.dp, border, shape)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick
-                    )
+                    Modifier.tactileClickable(role = Role.Button, onClick = onClick)
                 } else {
                     Modifier
                 }
@@ -494,7 +481,7 @@ private fun AlignedBackdropReplica(
 @Composable
 fun GlassDialogSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     content: @Composable () -> Unit
 ) {
     GlassSurface(
@@ -505,6 +492,7 @@ fun GlassDialogSurface(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GlassAlertDialog(
     onDismissRequest: () -> Unit,
@@ -521,14 +509,13 @@ fun GlassAlertDialog(
                     it()
                     Spacer(modifier = Modifier.padding(top = 12.dp))
                 }
-                title?.invoke()
+                if (title != null) ProvideTextStyle(MaterialTheme.typography.titleLarge, title)
                 if (title != null && text != null) {
                     Spacer(modifier = Modifier.padding(top = 12.dp))
                 }
-                text?.invoke()
+                if (text != null) ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
                 Spacer(modifier = Modifier.padding(top = 20.dp))
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Spacer(modifier = Modifier.weight(1f))
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     dismissButton?.invoke()
                     confirmButton()
                 }
@@ -544,7 +531,7 @@ fun AppPanel(
     content: @Composable BoxScope.() -> Unit
 ) = GlassSurface(
     modifier = modifier,
-    shape = RoundedCornerShape(20.dp),
+    shape = MaterialTheme.shapes.large,
     contentPadding = contentPadding,
     content = content
 )

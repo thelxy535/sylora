@@ -2,6 +2,13 @@ package com.companion.cc.ui.navigation
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import com.companion.cc.ui.designsystem.AuroraDuration
+import com.companion.cc.ui.designsystem.AuroraCurves
 import androidx.compose.runtime.Composable
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -46,6 +53,7 @@ fun NavGraph(
 ) {
     // 页面级唯一转场参数：内容只做一次轻量 m-rise，背景和 Root Chrome 保持稳定
     val riseOffsetPx = with(androidx.compose.ui.platform.LocalDensity.current) { 10.dp.roundToPx() }
+    val motion = com.companion.cc.ui.designsystem.auroraMotionEnabled()
     NavHost(
         navController = navController,
         modifier = Modifier
@@ -53,41 +61,30 @@ fun NavGraph(
             // V9PM 修复：去掉此处不透明底色——根容器极光需要透出，否则切换时露出纯色底（黑闪）
             .padding(bottom = contentPadding.calculateBottomPadding()),
         startDestination = Screen.Splash.route,
-        // V9PM：统一页面转场。聊天不再额外 scale/26dp/initialAlpha，避免重列表进入时卡顿与跳动
         enterTransition = {
-            if (initialState.destination.route == Screen.Splash.route &&
-                targetState.destination.route == Screen.Home.route
-            ) {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-                ) + androidx.compose.animation.slideInVertically(
-                    androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-                ) { riseOffsetPx / 2 }
-            } else {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-                ) + androidx.compose.animation.slideInVertically(
-                    androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
+            when {
+                !motion -> EnterTransition.None
+                targetState.destination.route in mainBottomBarRoutes -> fadeIn(tween(AuroraDuration.Select))
+                else -> fadeIn(tween(AuroraDuration.Select)) + slideInVertically(
+                    tween(AuroraDuration.Rise, easing = AuroraCurves.M3Emphasized)
                 ) { riseOffsetPx }
             }
         },
         exitTransition = {
-            if (initialState.destination.route == Screen.Splash.route &&
-                targetState.destination.route == Screen.Home.route
-            ) androidx.compose.animation.ExitTransition.None
-            else androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-            )
+            if (!motion || initialState.destination.route == Screen.Splash.route) ExitTransition.None
+            else fadeOut(tween(AuroraDuration.Fade))
         },
         popEnterTransition = {
-            androidx.compose.animation.fadeIn(
-                androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-            )
+            if (!motion) EnterTransition.None else fadeIn(tween(AuroraDuration.Select))
         },
         popExitTransition = {
-            androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))
-            )
+            when {
+                !motion -> ExitTransition.None
+                initialState.destination.route in mainBottomBarRoutes -> fadeOut(tween(AuroraDuration.Fade))
+                else -> fadeOut(tween(AuroraDuration.Fade)) + slideOutVertically(
+                    tween(AuroraDuration.Select, easing = AuroraCurves.M3Emphasized)
+                ) { riseOffsetPx }
+            }
         }
     ) {
         composable(Screen.Splash.route) {
@@ -136,6 +133,8 @@ fun NavGraph(
                     companionId = companionId,
                     onNavigateBack = { navController.navigateUp() },
                      onNavigateToMemory = { navController.navigateSafely(Screen.Memory.createRoute(companionId)) },
+                     onNavigateToTrace = { navController.navigateSafely(Screen.MemoryRetrievalTrace.createRoute(companionId, it)) },
+                     onNavigateToReview = { navController.navigateSafely(Screen.MemoryReview.createRoute(companionId)) },
                      onNavigateToStats = { navController.navigateSafely(Screen.Stats.createRoute(companionId)) },
                      onNavigateToData = { navController.navigateSafely(Screen.DataManagement.createRoute(companionId)) },
                      onNavigateToFavorites = { navController.navigateSafely(Screen.Favorites.createRoute(companionId)) },
@@ -156,7 +155,10 @@ fun NavGraph(
                     onOpenMemory = { id -> navController.navigate(Screen.MemoryLibrary.createRoute(id)) },
                     onOpenTree = { id -> navController.navigate(Screen.Memory.createRoute(id)) },
                     onOpenReview = { id -> navController.navigate(Screen.MemoryReview.createRoute(id)) },
-                    onOpenFavorites = { id -> navController.navigate(Screen.Favorites.createRoute(id)) }
+                    onOpenFavorites = { id -> navController.navigate(Screen.Favorites.createRoute(id)) },
+                    onOpenDetail = { companionId, nodeId ->
+                        navController.navigate(Screen.MemoryDetail.createRoute(companionId, nodeId))
+                    }
                 )
             }
         }
@@ -389,6 +391,8 @@ fun NavGraph(
                     companionId = characterId,
                     onNavigateBack = { navController.navigateUp() },
                     onNavigateToMemory = { navController.navigateSafely(Screen.Memory.createRoute(characterId)) },
+                    onNavigateToTrace = { navController.navigateSafely(Screen.MemoryRetrievalTrace.createRoute(characterId, it)) },
+                    onNavigateToReview = { navController.navigateSafely(Screen.MemoryReview.createRoute(characterId)) },
                     onNavigateToStats = { navController.navigateSafely(Screen.Stats.createRoute(characterId)) },
                     onNavigateToData = { navController.navigateSafely(Screen.DataManagement.createRoute(characterId)) },
                     onNavigateToFavorites = { navController.navigateSafely(Screen.Favorites.createRoute(characterId)) },

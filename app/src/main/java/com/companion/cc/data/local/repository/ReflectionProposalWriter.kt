@@ -1,53 +1,64 @@
 package com.companion.cc.data.local.repository
 
-import com.companion.cc.data.local.dao.MemoryReviewDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
+import com.companion.cc.data.local.dao.MemoryReviewDao
 import com.companion.cc.data.local.entity.MemoryReviewEntity
-import com.companion.cc.domain.memory.ReflectionCandidate
+import com.companion.cc.data.local.entity.MemorySourceEntity
 import com.companion.cc.domain.memory.MemoryConflictDetector
+import com.companion.cc.domain.memory.MemoryConflictResult
+import com.companion.cc.domain.memory.ReflectionCandidate
+import com.companion.cc.domain.memory.ReflectionEvidence
 import java.security.MessageDigest
-import org.json.JSONArray
 import javax.inject.Inject
+import org.json.JSONArray
 
-/** Writes reflection results as user-reviewable proposals only. */
+/** Called in the worker's review transaction. Never return an old proposal as newly inserted. */
 class ReflectionProposalWriter @Inject constructor(
     private val reviewDao: MemoryReviewDao,
     private val nodeDao: MemoryNodeDao
 ) {
     suspend fun write(
         scopeKey: String,
-        sourceIds: List<String>,
+        sources: List<MemorySourceEntity>,
         candidates: List<ReflectionCandidate>,
         now: Long = System.currentTimeMillis()
     ): List<MemoryReviewEntity> {
-        val written = mutableListOf<MemoryReviewEntity>()
-        candidates.forEach { candidate ->
-            val sourceJson = JSONArray(sourceIds).toString()
-            // 去重哈希不含证据窗口：窗口滑动时相同内容的候选只保留一条审核，
-            // 避免对话级批量反思的窗口重叠造成候选刷屏；证据取首次出现时的来源
-            val proposalHash = sha256("$scopeKey|${candidate.kind}|${candidate.title}|${candidate.content}")
-            val draft = MemoryReviewEntity(
-                id = "reflection:$proposalHash",
-                scopeKey = scopeKey,
-                kind = candidate.kind,
-                title = candidate.title,
-                content = candidate.content,
-                confidence = candidate.confidence,
-                sourceIdsJson = sourceJson,
-                proposalHash = proposalHash,
-                createdAt = now
-            )
-            val existing = nodeDao.findActiveByKind(scopeKey, candidate.kind, now, 30)
-            val conflict = MemoryConflictDetector.detect(draft, existing)
-            val status = if (conflict is com.companion.cc.domain.memory.MemoryConflictResult.Conflict) "conflict" else "pending"
-            val stored = draft.copy(
-                status = status,
-                resolutionNote = (conflict as? com.companion.cc.domain.memory.MemoryConflictResult.Conflict)?.reason.orEmpty()
-            )
-            reviewDao.insert(stored)
-            written += stored
+        if (candidates.isEmpty()) return emptyList()
+        val statements = ReflectionEvidence.statements(scopeKey, sources).groupBy { ReflectionEvidence.key(it.text) }
+        if (statements.isEmpty()) return emptyList()
+        val reviewed = reviewDao.findAllInScope(scopeKey)
+        val active = nodeDao.findAllInScope(scopeKey).filter {
+            it.status == "active" && it.validFrom <= now && (it.validUntil == null || it.validUntil > now) &&
+                (it.subjectRole == "user" || it.subjectRole == "relationship")
         }
-        return written
+        // The title, classification and sliding window are not part of a statement's identity.
+        val known = reviewed.mapTo(hashSetOf()) { ReflectionEvidence.key(it.content) }
+        active.mapTo(known) { ReflectionEvidence.key(it.content) }
+        val drafts = candidates.mapNotNull { candidate ->
+            val key = ReflectionEvidence.key(candidate.content)
+            val support = statements[key] ?: return@mapNotNull null
+            if (key.isBlank() || !known.add(key)) return@mapNotNull null
+            val content = support.first().text
+            val hash = sha256("$scopeKey|$key")
+            MemoryReviewEntity(
+                id = "reflection:$hash", scopeKey = scopeKey, kind = candidate.kind,
+                title = content.take(32),
+                content = content, confidence = candidate.confidence,
+                sourceIdsJson = JSONArray(support.map { it.sourceId }.distinct()).toString(),
+                proposalHash = hash, createdAt = now
+            )
+        }
+        val open = reviewed.filter { it.status == "pending" || it.status == "conflict" ||
+            it.status == "deferred" || it.status == "deferred_conflict" } + drafts
+        return drafts.map { draft ->
+            val conflict = MemoryConflictDetector.detect(draft, active) as? MemoryConflictResult.Conflict
+            val reason = conflict?.reason ?: open.firstNotNullOfOrNull { other ->
+                if (other.id == draft.id) null else MemoryConflictDetector.reason(draft.content, other.content)
+            }
+            val review = if (reason == null) draft else draft.copy(status = "conflict", resolutionNote = reason)
+            reviewDao.insert(review)
+            review
+        }
     }
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")

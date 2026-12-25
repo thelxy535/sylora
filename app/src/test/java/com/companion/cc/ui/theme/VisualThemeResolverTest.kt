@@ -1,6 +1,9 @@
 package com.companion.cc.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import com.companion.cc.ui.designsystem.AuroraDay
+import com.companion.cc.ui.designsystem.AuroraNight
 import androidx.compose.ui.graphics.luminance
 import com.companion.cc.domain.model.VisualCustomization
 import org.junit.Assert.assertEquals
@@ -174,6 +177,47 @@ class VisualThemeResolverTest {
         assertTrue(steady.tokens.glass.contactHighlightAlpha > 0f)
         assertTrue(steady.tokens.glass.blurRadiusDp == 0f)
         assertTrue(steady.tokens.glass.contactRadiusDp < light.tokens.glass.contactRadiusDp)
+    }
+
+    @Test
+    fun `chat ink stays readable with extreme accents and the clearest glass`() {
+        for (night in listOf(false, true)) {
+            val palette = if (night) AuroraNight else AuroraDay
+            for (end in listOf(palette.bubbleMeStart, palette.bubbleMeEnd)) {
+                assertTrue(contrastRatio(Color.White, end) >= 4.5)
+            }
+            for (accent in listOf("#000000", "#ffffff", "#777777", "#D96B8B")) {
+                val theme = VisualThemeResolver.resolve(night, VisualRoute.CHAT, null,
+                    VisualCustomization(accentHex = accent, glassOpacity = 0.28f), GlassEffectTier.IMMERSIVE)
+                val colors = theme.materialColors
+                val glass = theme.tokens.glass
+                val photo = if (night) Color.White else Color.Black
+                assertTrue(contrastRatio(colors.onPrimary, colors.primary) >= 4.5)
+                assertTrue(contrastRatio(colors.onPrimaryContainer, colors.primaryContainer) >= 4.5)
+                assertTrue(contrastRatio(colors.onSurfaceVariant, glass.compactFill.compositeOver(photo)) >= 4.5)
+                assertTrue(contrastRatio(theme.tokens.contentMuted, glass.strongFill.compositeOver(photo)) >= 4.5)
+            }
+        }
+    }
+    @Test
+    fun `flux presets distinguish the canvases without replacing an explicit accent or backdrop`() {
+        val image = com.companion.cc.domain.model.VisualBackdrop(
+            kind = com.companion.cc.domain.model.BackdropKind.IMAGE,
+            managedImageReference = "file:///example/wallpaper.webp"
+        )
+        val canvases = listOf("light", "dark", "glacier", "dawn").map { preset ->
+            val theme = VisualThemeResolver.resolve(
+                preset == "dark" || preset == "glacier", VisualRoute.CHAT, "muse",
+                VisualCustomization(accentHex = "#406080", fluxTheme = preset,
+                    backdrops = mapOf(com.companion.cc.domain.model.BackdropTarget.CHAT to image)),
+                GlassEffectTier.BALANCED
+            )
+            assertEquals(image, theme.tokens.backdrop.userBackdrop)
+            assertEquals(Color(0xFF406080), theme.tokens.accent)
+            assertTrue(contrastRatio(theme.tokens.contentPrimary, theme.tokens.backdrop.baseStart) >= 4.5)
+            theme.tokens.backdrop.baseStart
+        }
+        assertEquals(4, canvases.toSet().size)
     }
 
     private fun contrastRatio(foreground: Color, background: Color): Double {

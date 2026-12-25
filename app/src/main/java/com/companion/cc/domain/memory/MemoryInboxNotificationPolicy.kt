@@ -10,6 +10,5 @@ object MemoryInboxNotificationPolicy {
         lastNotifiedAt: Long,
         threshold: Int = DEFAULT_THRESHOLD,
         cooldownMs: Long = DEFAULT_COOLDOWN_MS
-    ): Boolean = pendingCount > 0 &&
-        (pendingCount >= threshold || now - lastNotifiedAt >= cooldownMs)
+    ): Boolean = pendingCount >= threshold && (lastNotifiedAt == 0L || now - lastNotifiedAt >= cooldownMs)
 }

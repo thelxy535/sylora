@@ -41,7 +41,7 @@ import com.companion.cc.domain.usecase.MoodStateDao
 import com.companion.cc.domain.usecase.MoodStateEntity
 
 /** Single source of truth for the exported Room schema and migration gates. */
-const val APP_DATABASE_VERSION = 20
+const val APP_DATABASE_VERSION = 21
 
 @Database(
     entities = [
@@ -67,7 +67,8 @@ const val APP_DATABASE_VERSION = 20
         MemoryRetrievalTraceEntity::class,
         MemoryRetrievalFeedbackEntity::class,
         MemoryScopeQuarantineEntity::class,
-        ReflectionJobEntity::class
+        ReflectionJobEntity::class,
+        com.companion.cc.data.local.entity.LocalModelEntity::class
     ],
     version = APP_DATABASE_VERSION,
 )
@@ -96,6 +97,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun memoryRetrievalDao(): com.companion.cc.data.local.dao.MemoryRetrievalDao
     abstract fun memoryScopeQuarantineDao(): MemoryScopeQuarantineDao
     abstract fun reflectionJobDao(): com.companion.cc.data.local.dao.ReflectionJobDao
+    abstract fun localModelDao(): com.companion.cc.data.local.dao.LocalModelDao
 
     companion object {
         @Volatile
@@ -127,7 +129,8 @@ abstract class AppDatabase : RoomDatabase() {
                         APP_MIGRATION_16_17,
                         APP_MIGRATION_17_18,
                         APP_MIGRATION_18_19,
-                        APP_MIGRATION_19_20
+                        APP_MIGRATION_19_20,
+                        APP_MIGRATION_20_21
                     )
                     .build()
                 INSTANCE = instance

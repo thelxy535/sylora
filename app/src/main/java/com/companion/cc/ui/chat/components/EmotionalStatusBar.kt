@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.Mood
@@ -122,8 +123,8 @@ fun VoiceListeningIndicator(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-            .padding(12.dp),
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -152,12 +153,13 @@ fun TTSSpeakingIndicator(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-            .padding(12.dp),
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -168,6 +170,8 @@ fun TTSSpeakingIndicator(
             )
             Text(
                 text = "正在播放...",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
@@ -177,7 +181,7 @@ fun TTSSpeakingIndicator(
             icon = Icons.Default.Stop,
             contentDescription = "停止播放",
             onClick = onStop,
-            size = 42.dp,
+            size = 48.dp,
             iconSize = 18.dp,
             tint = MaterialTheme.colorScheme.onSecondaryContainer
         )

@@ -8,6 +8,7 @@ import com.companion.cc.ui.theme.VisualEffectsPreference
 import com.google.gson.Gson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class VisualCustomizationCodecTest {
@@ -30,6 +31,24 @@ class VisualCustomizationCodecTest {
         )
 
         assertEquals(customization, codec.decode(codec.encode(customization)))
+    }
+
+    @Test
+    fun `runtime palettes never override the independently stored theme mode`() {
+        for (mode in listOf("dark", "light", "glacier", "dawn", "system")) {
+            val visual = VisualCustomization(accentHex = "#112233", effectsPreference = VisualEffectsPreference.REDUCED)
+            val encoded = codec.encode(visual.copy(fluxTheme = mode))
+            assertFalse(encoded.contains("fluxTheme"))
+            assertEquals(visual, codec.decode(encoded))
+            assertEquals("system", codec.decode("""{"fluxTheme":"$mode"}""").fluxTheme)
+        }
+    }
+
+    @Test
+    fun `cleared backdrop retains adjustment values without retaining image access`() {
+        val backdrop = codec.decode("""{"backdrops":{"UTILITY":{"kind":"NONE","managedImageReference":"file:/old.png","imageOpacity":0.41,"scrimOpacity":0.55}}}""")
+            .backdropFor(BackdropTarget.UTILITY)
+        assertEquals(VisualBackdrop(imageOpacity = .41f, scrimOpacity = .55f), backdrop)
     }
 
     @Test

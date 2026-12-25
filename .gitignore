@@ -32,6 +32,7 @@ build/
 /test_all_features.sh
 
 # Android
+*.gguf
 *.apk
 *.ap_
 *.aab

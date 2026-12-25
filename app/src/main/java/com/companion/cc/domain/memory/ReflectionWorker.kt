@@ -2,83 +2,101 @@ package com.companion.cc.domain.memory
 
 import android.content.Context
 import androidx.hilt.work.HiltWorker
+import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.companion.cc.data.local.dao.MemoryReviewDao
 import com.companion.cc.data.local.dao.MemorySourceDao
 import com.companion.cc.data.local.dao.ReflectionJobDao
-import com.companion.cc.data.local.entity.ReflectionJobEntity
-import com.companion.cc.data.local.repository.ReflectionProposalWriter
+import com.companion.cc.data.local.database.AppDatabase
+import com.companion.cc.data.local.repository.MemoryCaptureSettings
+import com.companion.cc.data.local.entity.MemorySourceEntity
 import com.companion.cc.data.local.repository.MemoryRepository
-import com.companion.cc.domain.repository.CustomCharacterRepository
-import com.companion.cc.data.local.dao.CustomCharacterDao
-import com.companion.cc.data.mapper.CustomCharacterMapper
-import com.companion.cc.util.NotificationHelper
+import com.companion.cc.data.local.repository.ReflectionProposalWriter
 import com.companion.cc.domain.identity.CurrentUserProvider
+import kotlinx.coroutines.flow.first
+import com.companion.cc.util.NotificationHelper
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 @HiltWorker
 class ReflectionWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val currentUserProvider: CurrentUserProvider,
+    private val database: AppDatabase,
     private val jobDao: ReflectionJobDao,
     private val sourceDao: MemorySourceDao,
-    private val reviewDao: com.companion.cc.data.local.dao.MemoryReviewDao,
-    private val customCharacterDao: CustomCharacterDao,
+    private val reviewDao: MemoryReviewDao,
     private val llmClient: ReflectionLlmClient,
     private val proposalWriter: ReflectionProposalWriter,
     private val memoryRepository: MemoryRepository,
-    private val characterRepository: CustomCharacterRepository
+    private val captureSettings: MemoryCaptureSettings
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
-        val userId = runCatching { currentUserProvider.requireUserId() }.getOrNull()
-            ?: return Result.success()
+        val userId = try {
+            currentUserProvider.requireUserId()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IllegalStateException) {
+            return Result.success()
+        }
         val owner = "worker:${UUID.randomUUID()}"
-        val now = System.currentTimeMillis()
         val requestedScope = inputData.getString("scopeKey")
-        val scopes = if (requestedScope != null && MemoryScopeKey.belongsToUser(requestedScope, userId)) {
-            listOf(requestedScope)
-        } else {
-            sourceDao.findAllInScopePrefix("user:$userId:companion:%")
-                .map { it.scopeKey }
-                .distinct()
+        val scopes = if (requestedScope != null) listOf(requestedScope) else {
+            sourceDao.findAllInScopePrefix("user:$userId:companion:%").map { it.scopeKey }.distinct()
         }
         var retryableFailure = false
-        scopes.forEach scopeLoop@{ scopeKey ->
-            val jobs = jobDao.findDue(scopeKey, now, MAX_JOBS_PER_RUN)
-            jobs.forEach { job ->
-                if (jobDao.claim(job.id, scopeKey, owner, now + LEASE_MS, now) == 0) return@scopeLoop
-                runCatching {
-                    val cursorSource = sourceDao.findByIdForScope(scopeKey, job.sourceCursor)
-                        ?: error("找不到反思来源")
-                    // 对话级批量反思：取该消息及之前最近 WINDOW_SIZE 条来源，跨轮次整体回味
-                    val window = sourceDao.findRecentBefore(scopeKey, cursorSource.occurredAt, WINDOW_SIZE)
-                    val transcript = window.asReversed().joinToString("\n\n") { src ->
-                        "[${windowTimeFormat.format(src.occurredAt)}] ${src.contentSnapshot}"
+        for (scopeKey in scopes) {
+            // LIKE treats '_' and '%' as wildcards. Validate the exact owner before reading any jobs.
+            if (!MemoryScopeKey.belongsToUser(scopeKey, userId)) continue
+            val characterId = MemoryScopeKey.companionId(scopeKey) ?: continue
+            val jobs = jobDao.findDue(scopeKey, System.currentTimeMillis(), MAX_JOBS_PER_RUN)
+            val covered = mutableSetOf<String>()
+            for (job in jobs.asReversed()) {
+                if (currentUserProvider.requireUserId() != userId) return Result.success()
+                val now = System.currentTimeMillis()
+                if (jobDao.claim(job.id, scopeKey, owner, now + LEASE_MS, now) == 0) continue
+                try {
+                    if (job.sourceCursor in covered) {
+                        jobDao.markCompleted(job.id, scopeKey, owner, now)
+                        continue
                     }
-                    val output = ReflectionResponseParser
-                        .parse(llmClient.reflect(ReflectionPromptBuilder.build(transcript)))
-                        .getOrThrow()
-                    // 证据链覆盖整个窗口
-                    val writtenReviews = proposalWriter.write(scopeKey, window.map { it.id }, output.candidates, now)
-                    autoCaptureAllowedReviews(scopeKey, userId, writtenReviews)
-                    notifyInbox(scopeKey, userId, now)
-                    check(jobDao.markCompleted(job.id, scopeKey, owner, System.currentTimeMillis()) == 1)
-                    // 同批合并：本次窗口已覆盖的同 scope 其他在途任务直接完成，避免重复反思
-                    jobs.filter { it.id != job.id }.forEach { covered ->
-                        if (jobDao.claim(covered.id, scopeKey, owner, now + LEASE_MS, now) == 1) {
-                            jobDao.markCompleted(covered.id, scopeKey, owner, System.currentTimeMillis())
-                        }
+                    val cursor = sourceDao.findByIdForScope(scopeKey, job.sourceCursor) ?: error("找不到反思来源")
+                    val window = sourceDao.findRecentBefore(scopeKey, cursor.occurredAt, WINDOW_SIZE)
+                    val statements = ReflectionEvidence.statements(scopeKey, window.asReversed())
+                    val candidates = if (statements.isEmpty()) emptyList() else {
+                        val transcript = statements.joinToString("\n") { it.text }
+                        ReflectionResponseParser.parse(llmClient.reflect(transcript)).getOrThrow().candidates
                     }
-                }.onFailure { error ->
+                    check(currentUserProvider.requireUserId() == userId) { "当前用户已切换" }
+                    val preference = captureSettings.observe(userId, characterId).first()
+                    val pending = database.withTransaction {
+                        // A reclaimed lease or deleted character must not resurrect proposals from stale snapshots.
+                        check(jobDao.markCompleted(job.id, scopeKey, owner, System.currentTimeMillis()) == 1)
+                        if (candidates.isEmpty()) return@withTransaction 0
+                        val support = statements.mapTo(hashSetOf()) { it.sourceId }
+                        val live = window.filter { it.id in support && sourceDao.findByIdForScope(scopeKey, it.id) == it }
+                        val reviews = proposalWriter.write(scopeKey, live, candidates)
+                        memoryRepository.captureAllowed(scopeKey, preference, reviews).pending
+                    }
+                    covered += coveredCursors(window)
+                    if (pending > 0) notifyInbox(scopeKey, preference)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    val failedAt = System.currentTimeMillis()
                     val transient = error is java.io.IOException || error is retrofit2.HttpException
                     if (transient) {
                         retryableFailure = true
-                        jobDao.requeue(job.id, scopeKey, owner, now + RETRY_DELAY_MS, error.message, System.currentTimeMillis())
+                        jobDao.requeue(job.id, scopeKey, owner, failedAt + RETRY_DELAY_MS, error.message, failedAt)
                     } else {
-                        jobDao.markFailed(job.id, scopeKey, owner, error.message, System.currentTimeMillis())
+                        jobDao.markFailed(job.id, scopeKey, owner, error.message, failedAt)
                     }
                 }
             }
@@ -86,55 +104,27 @@ class ReflectionWorker @AssistedInject constructor(
         return if (retryableFailure) Result.retry() else Result.success()
     }
 
-    private suspend fun autoCaptureAllowedReviews(
-        scopeKey: String,
-        userId: String,
-        reviews: List<com.companion.cc.data.local.entity.MemoryReviewEntity>
-    ) {
-        val characterId = scopeKey.substringAfter("companion:", "")
-        val preference = MemoryCapturePreference.from(
-            characterRepository.getCharacterByIdForUser(characterId, userId)?.personality?.customTraits.orEmpty()
+    private suspend fun notifyInbox(scopeKey: String, preference: MemoryCapturePreference) {
+        NotificationHelper.sendMemoryInboxNotification(
+            context = applicationContext,
+            scopeKey = scopeKey,
+            pendingCount = reviewDao.countPending(scopeKey),
+            threshold = preference.notificationThreshold,
+            cooldownMs = preference.notificationCooldownMs,
+            now = System.currentTimeMillis()
         )
-        if (preference == MemoryCapturePreference.ASK_FIRST || preference == MemoryCapturePreference.LOW_DISTURBANCE) return
-        reviews.filter { it.status == "pending" && preference.mayAutoCapture(it.kind, it.confidence) }
-            .forEach { review ->
-                runCatching {
-                    memoryRepository.acceptReview(
-                        scopeKey = scopeKey,
-                        reviewId = review.id,
-                        subjectRole = "user",
-                        subjectKey = "user",
-                        actor = "policy:auto-capture",
-                        note = "auto-captured under the user's memory preference"
-                    ).getOrThrow()
-                }
-            }
     }
 
-    private suspend fun notifyInbox(scopeKey: String, userId: String, now: Long) {
-        runCatching {
-            val characterId = scopeKey.substringAfter("companion:", "")
-            val character = customCharacterDao.getCharacterByIdForUser(characterId, userId)
-                ?.let(CustomCharacterMapper::toDomain)
-            val preference = MemoryCapturePreference.from(character?.personality?.customTraits.orEmpty())
-            val pending = reviewDao.countPending(scopeKey)
-            NotificationHelper.sendMemoryInboxNotification(
-                context = applicationContext,
-                scopeKey = scopeKey,
-                pendingCount = pending,
-                threshold = preference.notificationThreshold,
-                cooldownMs = preference.notificationCooldownMs,
-                now = now
-            )
+    internal companion object {
+        private const val MAX_JOBS_PER_RUN = 4
+        private const val WINDOW_SIZE = 10
+        private const val LEASE_MS = 5 * 60 * 1000L
+        private const val RETRY_DELAY_MS = 15 * 60 * 1000L
+
+        /** Newest first. A boundary assistant row alone does not cover the preceding user turn. */
+        fun coveredCursors(window: List<MemorySourceEntity>): Set<String> {
+            val oldestUser = window.indexOfLast { it.contentSnapshot.startsWith("user: ") }
+            return if (oldestUser < 0) emptySet() else window.take(oldestUser + 1).mapTo(hashSetOf()) { it.id }
         }
-    }
-
-    private val windowTimeFormat = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
-
-    private companion object {
-        const val MAX_JOBS_PER_RUN = 4
-        const val WINDOW_SIZE = 10
-        const val LEASE_MS = 5 * 60 * 1000L
-        const val RETRY_DELAY_MS = 15 * 60 * 1000L
     }
 }

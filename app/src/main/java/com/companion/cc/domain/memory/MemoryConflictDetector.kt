@@ -8,45 +8,54 @@ sealed interface MemoryConflictResult {
     data class Conflict(val existing: MemoryNodeEntity, val reason: String) : MemoryConflictResult
 }
 
-/** Conservative conflict check: only flag shared keywords with opposite preference polarity. */
+/** Only compare claims, never model-generated titles or the shared word “用户”. */
 object MemoryConflictDetector {
-    private val negations = setOf("不喜欢", "不再", "讨厌", "不想", "不愿意", "不爱")
-    private val positives = setOf("喜欢", "爱吃", "想吃", "偏好", "习惯")
+    private val scene = Regex("在工作时|在家时|周末|平时|有时候|最近|以前|现在")
+    private val distinctContext = Regex("在工作时|在家时|周末|平时|有时候")
+
+    internal fun supersedes(new: String, old: String): Boolean =
+        distinctContext.find(new)?.value == distinctContext.find(old)?.value && reason(new, old) != null
+    private val preference = Regex("(不再喜欢|不喜欢|讨厌|不爱|不想|喜欢|偏好|爱吃|爱喝|想吃|想喝)(?:吃|喝)?([^，,。；;！!]+)")
+    private val fields = listOf(
+        Regex("(?:居住在|住在|住址是|住址为|搬到了?|搬去)([^，,。；;！!]+)"),
+        Regex("(?:我叫|用户叫|名字是|姓名是|改名叫|改名为)([^，,。；;！!]+)"),
+        Regex("(?:生日是|生日在)([^，,。；;！!]+)"),
+        Regex("(?:职业是|工作是)([^，,。；;！!]+)")
+    )
+    private val replaced = Regex("不是([^，,。；;]+?)[，, ]*(?:而是|是)(.+)")
 
     fun detect(candidate: MemoryReviewEntity, existing: List<MemoryNodeEntity>): MemoryConflictResult {
-        val candidateText = candidate.title + candidate.content
-        val candidateNegative = negations.any(candidateText::contains)
-        val candidatePositive = positives.any(candidateText::contains)
-        if (!candidateNegative && !candidatePositive) return MemoryConflictResult.None
-        return existing.firstOrNull { node ->
-            if (node.kind != candidate.kind) return@firstOrNull false
-            val existingText = node.title + node.content
-            val topicOverlap = topicTokens(candidateText).any { it in existingText }
-            val existingNegative = negations.any(existingText::contains)
-            val existingPositive = positives.any(existingText::contains)
-            topicOverlap && ((candidateNegative && existingPositive) || (candidatePositive && existingNegative))
-        }?.let { existingNode ->
-            val differentScene = hasSceneMarker(candidateText) || hasSceneMarker(existingNode.content + existingNode.title)
-            MemoryConflictResult.Conflict(
-                existingNode,
-                if (differentScene) "同一主题在不同场景出现了相反倾向，可能需要分别保留"
-                else "同一主题出现了相反倾向"
-            )
-        } ?: MemoryConflictResult.None
+        for (node in existing) {
+            if (node.scopeKey != candidate.scopeKey || node.status != "active" || node.subjectRole != "user") continue
+            val reason = reason(candidate.content, node.content) ?: continue
+            return MemoryConflictResult.Conflict(node, reason)
+        }
+        return MemoryConflictResult.None
     }
 
-    private fun topicTokens(text: String): Set<String> {
-        val normalized = text
-            .replace(Regex("不喜欢|不再|讨厌|不想|不愿意|不爱|喜欢|爱吃|想吃|偏好|习惯"), "")
-            .replace(Regex("[^一-龥A-Za-z0-9]"), "")
-        return buildSet {
-            addAll(normalized.split(Regex("(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=[^A-Za-z])")))
-            normalized.windowed(2).forEach(::add)
-        }.filter { it.length > 1 }.toSet()
+    internal fun reason(new: String, old: String): String? {
+        val left = ReflectionEvidence.key(new)
+        val right = ReflectionEvidence.key(old)
+        if (left == right) return null
+        for (field in fields) {
+            val current = field.findAll(new).lastOrNull()?.groupValues?.get(1) ?: continue
+            val previous = field.findAll(old).lastOrNull()?.groupValues?.get(1) ?: continue
+            if (current.trimEnd('了') != previous.trimEnd('了')) return "同一项个人信息出现了不同说法，请核对原话"
+        }
+        val replacement = replaced.find(left)
+        if (replacement != null && replacement.groupValues[1].trim() in right) return "用户明确更正了已有信息，请核对原话"
+        for (a in preference.findAll(left)) {
+            for (b in preference.findAll(right)) {
+                val topic = a.groupValues[2].trimEnd('了')
+                if (topic.isEmpty() || topic != b.groupValues[2].trimEnd('了')) continue
+                if (isNegative(a) == isNegative(b)) continue
+                return if (scene.containsMatchIn(left) || scene.containsMatchIn(right)) {
+                    "同一主题在不同场景出现了相反倾向，可能需要分别保留"
+                } else "同一主题出现了相反倾向"
+            }
+        }
+        return null
     }
 
-    private fun hasSceneMarker(text: String): Boolean =
-        text.containsAny("在工作时", "在家时", "周末", "平时", "有时候", "最近", "以前", "现在")
-
-    private fun String.containsAny(vararg values: String): Boolean = values.any { contains(it) }
+    private fun isNegative(match: MatchResult) = match.value.startsWith('不') || match.value.startsWith("讨厌")
 }

@@ -1,12 +1,16 @@
 package com.companion.cc.ui.settings
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -16,11 +20,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.companion.cc.ui.components.Avatar
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMDialogSurface
@@ -42,6 +46,18 @@ fun AvatarSettingsDialog(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    fun launchPicker(action: () -> Unit) {
+        error = null
+        try {
+            action()
+        } catch (_: ActivityNotFoundException) {
+            error = "找不到可用的相册或相机应用"
+        } catch (_: SecurityException) {
+            error = "没有访问权限，请检查系统设置"
+        }
+    }
+
     // 图片选择器
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -52,7 +68,7 @@ fun AvatarSettingsDialog(
     }
 
     // 拍照
-    var photoUri by remember { mutableStateOf<Uri?>(null) }
+    var photoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -63,18 +79,19 @@ fun AvatarSettingsDialog(
 
     fun launchCamera() {
         val file = java.io.File(context.cacheDir, "avatar_${System.currentTimeMillis()}.jpg")
-        photoUri = androidx.core.content.FileProvider.getUriForFile(
+        val uri = androidx.core.content.FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
             file
         )
-        takePictureLauncher.launch(photoUri)
+        photoUri = uri
+        launchPicker { takePictureLauncher.launch(uri) }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) launchCamera()
+        if (granted) launchCamera() else error = "需要相机权限才能拍照，也可以从相册选择"
     }
 
     fun startCamera() {
@@ -91,7 +108,7 @@ fun AvatarSettingsDialog(
 
     V9PMDialogSurface(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.padding(20.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -100,8 +117,8 @@ fun AvatarSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                V9PMIconButton(Icons.Default.Close, "关闭", onDismiss, size = 42.dp, iconSize = 18.dp)
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                V9PMIconButton(Icons.Default.Close, "关闭", onDismiss, size = 48.dp, iconSize = 18.dp)
             }
 
             Avatar(
@@ -111,26 +128,20 @@ fun AvatarSettingsDialog(
                 backgroundColor = MaterialTheme.colorScheme.primaryContainer
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                V9PMActionButton(
-                    label = "相册",
-                    icon = Icons.Default.Photo,
-                    onClick = { imagePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.weight(1f),
-                    height = 44.dp
-                )
-                V9PMActionButton(
-                    label = "拍照",
-                    icon = Icons.Default.CameraAlt,
-                    onClick = ::startCamera,
-                    enabled = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
-                    modifier = Modifier.weight(1f),
-                    height = 44.dp
-                )
+            error?.let {
+                Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
             }
+            V9PMActionButton(
+                label = "相册",
+                icon = Icons.Default.Photo,
+                onClick = { launchPicker { imagePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } }
+            )
+            V9PMActionButton(
+                label = "拍照",
+                icon = Icons.Default.CameraAlt,
+                onClick = ::startCamera,
+                enabled = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+            )
 
             if (currentAvatarUrl != null) {
                 V9PMActionButton(

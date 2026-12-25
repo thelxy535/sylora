@@ -37,7 +37,7 @@
     volatile <fields>;
 }
 
-# Keep data classes
+# Also preserves the fully qualified NativeLlama JNI entry points under data.local.inference.
 -keep class com.companion.cc.data.** { *; }
 -keep class com.companion.cc.domain.** { *; }
 

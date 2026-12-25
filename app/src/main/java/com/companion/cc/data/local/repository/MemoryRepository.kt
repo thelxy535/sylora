@@ -1,6 +1,11 @@
 package com.companion.cc.data.local.repository
 
 import androidx.room.withTransaction
+import androidx.sqlite.db.SimpleSQLiteQuery
+import com.companion.cc.domain.memory.MemoryCapturePreference
+import com.companion.cc.domain.memory.NarrativeKinds
+import com.companion.cc.domain.memory.ReflectionCandidate
+import com.companion.cc.domain.memory.ReflectionEvidence
 import com.companion.cc.data.local.dao.MemoryEvidenceDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
 import com.companion.cc.data.local.dao.MemoryReviewDao
@@ -33,6 +38,10 @@ data class MemoryReviewDraft(
     val sourceIdsJson: String = "[]"
 )
 
+internal data class MemoryCaptureResult(val saved: Int, val pending: Int)
+
+private val explicitPreference = Regex("我(?:最|更|很)?(?:喜欢|不喜欢|偏好|爱吃|爱喝|讨厌)[一-龥a-zA-Z]{1,20}[。！!]?")
+
 class MemoryRepository(
     private val database: AppDatabase,
     private val sourceDao: MemorySourceDao,
@@ -43,22 +52,47 @@ class MemoryRepository(
     private val relationDao: MemoryRelationDao,
     private val retrievalDao: MemoryRetrievalDao
 ) {
+    internal suspend fun proposeFromMessage(
+        scope: String, sourceId: String, preference: MemoryCapturePreference
+    ): MemoryCaptureResult = database.withTransaction {
+        val source = requireNotNull(sourceDao.findByIdForScope(scope, sourceId))
+        val sources = listOf(source)
+        val statements = ReflectionEvidence.statements(scope, sources)
+        // A tap confirms the source, not every claim in a long or mixed message.
+        val candidates = statements.map {
+            if (explicitPreference.matches(it.text)) ReflectionCandidate("preference", it.text, it.text, 1.0)
+            else ReflectionCandidate("fact", it.text.take(32), it.text)
+        }
+        val reviews = ReflectionProposalWriter(reviewDao, nodeDao).write(scope, sources, candidates)
+        captureAllowed(scope, preference, reviews)
+    }
+
+    /** Only newly written, evidence-checked proposals enter here, in the same transaction as their insert. */
+    internal suspend fun captureAllowed(
+        scope: String, preference: MemoryCapturePreference, reviews: List<MemoryReviewEntity>
+    ): MemoryCaptureResult {
+        var saved = 0
+        for (review in reviews) {
+            if (!preference.mayAutoCapture(review)) continue
+            acceptReview(
+                scopeKey = scope, reviewId = review.id, subjectRole = "user", subjectKey = "user",
+                actor = "policy:auto-capture", note = "按角色记忆偏好自动保存"
+            ).getOrThrow()
+            saved++
+        }
+        return MemoryCaptureResult(saved, reviews.size - saved)
+    }
+
     fun observePendingReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observePending(scopeKey)
 
     fun observeDeferredReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observeDeferred(scopeKey)
 
-    /** 手动恢复：仅允许 deferred -> pending，用于用户在审核页找回延后的候选。 */
+    /** Restore the original review lane atomically; conflicts must never become batchable. */
     suspend fun restoreReview(
         scopeKey: String,
         reviewId: String
     ): Result<Unit> = runCatching {
-        val review = requireNotNull(
-            reviewDao.findByIdForScope(scopeKey, reviewId)
-        ) { "Memory review not found in scope: $reviewId" }
-        require(review.status == "deferred") { "Only deferred reviews can be restored" }
-        reviewDao.update(
-            review.copy(status = "pending", resolvedAt = null, resolutionNote = "restored by user")
-        )
+        require(reviewDao.restoreById(scopeKey, reviewId) == 1) { "未找到当前角色已延后的记忆" }
     }
 
     /** 到期自动恢复：延后超过 cooldown 的候选在打开审核页时回归待审核队列。 */
@@ -131,13 +165,24 @@ class MemoryRepository(
             limit = limit
         )
 
-    fun observeRecallCandidates(
-        scopeKey: String,
-        now: Long,
-        query: String = "",
-        limit: Int = 100
-    ): Flow<List<MemoryNodeEntity>> =
-        nodeDao.observeRecallCandidates(scopeKey, now = now, query = query, limit = limit)
+    /** Match across the scoped active set *before* applying the window, including older details.
+     * Only the number of placeholders varies; all text is bound and matched literally. */
+    internal suspend fun recallCandidates(
+        scopeKey: String, now: Long, terms: List<String>, limit: Int
+    ): List<MemoryNodeEntity> {
+        if (terms.isEmpty()) return emptyList()
+        val placeholders = terms.joinToString(",") { "(?)" }
+        val sql = """
+            WITH topics(term) AS (VALUES $placeholders)
+            SELECT n.* FROM memory_nodes n JOIN topics t
+              ON instr(lower(n.title), t.term) > 0 OR instr(lower(n.content), t.term) > 0
+            WHERE n.scopeKey = ? AND n.status = 'active' AND n.kind != ?
+              AND n.validFrom <= ? AND (n.validUntil IS NULL OR n.validUntil > ?)
+            GROUP BY n.id ORDER BY count(*) DESC, n.updatedAt DESC, n.id LIMIT ?
+        """.trimIndent()
+        return nodeDao.recallCandidates(SimpleSQLiteQuery(sql,
+            arrayOf(*terms.toTypedArray(), scopeKey, NarrativeKinds.RELATIONSHIP, now, now, limit)))
+    }
 
     suspend fun findNode(scopeKey: String, nodeId: String): MemoryNodeEntity? =
         nodeDao.findByIdForScope(scopeKey, nodeId)
@@ -306,11 +351,12 @@ class MemoryRepository(
         require(review.status == "pending" || review.status == "conflict") {
             "Memory review is already resolved"
         }
+        val keepConflict = status == "deferred" && review.status == "conflict"
         reviewDao.update(
             review.copy(
-                status = status,
-                resolvedAt = if (status == "deferred") null else now,
-                resolutionNote = note
+                status = if (keepConflict) "deferred_conflict" else status,
+                resolvedAt = now,
+                resolutionNote = if (keepConflict) review.resolutionNote else note
             )
         )
     }

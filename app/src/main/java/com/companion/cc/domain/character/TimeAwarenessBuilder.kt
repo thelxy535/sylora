@@ -23,6 +23,16 @@ object TimeAwarenessBuilder {
             "现在是${now.monthValue}月${now.dayOfMonth}日 ${dayOfWeekCn(now.dayOfWeek)} " +
                 String.format("%02d:%02d", now.hour, now.minute)
         )
+        val holiday = when (now.monthValue * 100 + now.dayOfMonth) {
+            101 -> "元旦"
+            501 -> "劳动节"
+            601 -> "儿童节"
+            1001 -> "国庆节"
+            1225 -> "圣诞节"
+            1231 -> "跨年夜"
+            else -> null
+        }
+        if (holiday != null) lines.add("今天是$holiday。只在话题相关时提起，不假定对方过节，不重复祝福。")
         if (lastChatAtMs != null && lastChatAtMs > 0) {
             val gapMs = (nowMs - lastChatAtMs).coerceAtLeast(0L)
             lines.add("距离上次聊天已过 ${humanizeGap(gapMs)}")

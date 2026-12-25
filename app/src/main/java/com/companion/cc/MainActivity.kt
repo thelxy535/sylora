@@ -83,8 +83,9 @@ class MainActivity : ComponentActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         setContent {
-            val themeMode by settingsManager.themeModeFlow.collectAsState(initial = "system")
+            val themeMode by settingsManager.themeModeFlow.collectAsState(initial = "dark")
             val fontSize by settingsManager.fontSizeFlow.collectAsState(initial = "medium")
+            val material by settingsManager.materialStyleFlow.collectAsState(initial = "GLASS")
             val tactileIntensity by settingsManager.tactileIntensityFlow.collectAsState(
                 initial = com.companion.cc.ui.theme.TactileIntensityPreference.SYSTEM
             )
@@ -94,27 +95,29 @@ class MainActivity : ComponentActivity() {
             val systemInDarkTheme = isSystemInDarkTheme()
 
             val darkTheme = when (themeMode) {
-                "dark" -> true
-                "light" -> false
+                "dark", "glacier" -> true
+                "light", "dawn" -> false
                 else -> systemInDarkTheme  // "system" 或其他值跟随系统
             }
 
             AppVisualTheme(
                 darkTheme = darkTheme,
                 fontSize = fontSize,
-                customization = visualCustomization,
+                customization = visualCustomization.copy(fluxTheme = themeMode),
                 tactileIntensity = tactileIntensity
             ) {
-                CCApp(
-                    themeMode = themeMode,
-                    openMemoryInboxCompanionId = intent?.getStringExtra("memory_inbox_companion_id"),
-                    openCompanionId = intent?.getStringExtra("open_companion_id"),
-                    onThemeModeChange = { mode ->
-                        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            settingsManager.saveThemeMode(mode)
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.companion.cc.ui.theme.LocalMatteSurfaces provides (material == "MATTE")
+                ) {
+                    CCApp(
+                        themeMode = themeMode,
+                        openMemoryInboxCompanionId = intent?.getStringExtra("memory_inbox_companion_id"),
+                        openCompanionId = intent?.getStringExtra("open_companion_id"),
+                        onThemeModeChange = { mode ->
+                            lifecycleScope.launch(Dispatchers.IO) { settingsManager.saveThemeMode(mode) }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }

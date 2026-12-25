@@ -1,6 +1,6 @@
 package com.companion.cc.ui.navigation
 
-private val mainBottomBarRoutes = setOf(
+internal val mainBottomBarRoutes = setOf(
     Screen.Home.route,
     Screen.CharacterList.route,
     Screen.MemoryHub.route,

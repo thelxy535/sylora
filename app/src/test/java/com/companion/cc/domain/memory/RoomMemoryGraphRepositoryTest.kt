@@ -93,7 +93,8 @@ class RoomMemoryGraphRepositoryTest {
                             (validUntil == null || validUntil > now)
                     }.sortedByDescending { it.updatedAt }.take(limit)
                 override fun observeActiveCount(userId: String): Flow<Int> = emptyFlow()
-                override fun observeRecallCandidates(scopeKey: String, now: Long, query: String, limit: Int): Flow<List<MemoryNodeEntity>> = emptyFlow()
+                override fun observeActiveCountInScope(scopeKey: String): Flow<Int> = emptyFlow()
+                override suspend fun recallCandidates(query: androidx.sqlite.db.SupportSQLiteQuery): List<MemoryNodeEntity> = error("Graph projection does not run chat recall")
                 override fun observeFiltered(scopeKey: String, status: String, kind: String, query: String, limit: Int): Flow<List<MemoryNodeEntity>> = emptyFlow()
                 override suspend fun update(node: MemoryNodeEntity) = Unit
             },

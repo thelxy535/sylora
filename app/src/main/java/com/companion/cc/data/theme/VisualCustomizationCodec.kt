@@ -63,13 +63,10 @@ class VisualCustomizationCodec @Inject constructor(
             ?.trim()
             ?.takeIf { it.startsWith("file:") }
 
-        if (kind != BackdropKind.IMAGE || reference == null) {
-            return VisualBackdrop()
-        }
-
+        val image = reference.takeIf { kind == BackdropKind.IMAGE }
         return VisualBackdrop(
-            kind = BackdropKind.IMAGE,
-            managedImageReference = reference,
+            kind = if (image != null) BackdropKind.IMAGE else BackdropKind.NONE,
+            managedImageReference = image,
             imageOpacity = stored.imageOpacity.coerceIn(0f, 1f),
             scrimOpacity = stored.scrimOpacity.coerceIn(0f, 1f)
         )

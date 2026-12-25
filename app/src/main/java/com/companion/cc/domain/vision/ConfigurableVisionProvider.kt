@@ -30,10 +30,11 @@ class ConfigurableVisionProvider @Inject constructor(
         conversationContext: List<String>
     ): VisionAnalysis = selectedProvider().analyzeImage(imageUri, userText, conversationContext)
 
-    private suspend fun selectedProvider(): VisionProvider = when (
-        VisionServiceMode.fromStoredValue(settingsManager.visionServiceModeFlow.first())
-    ) {
-        VisionServiceMode.GEMINI -> geminiProvider
-        VisionServiceMode.SELF_HOSTED -> selfHostedProvider
+    private suspend fun selectedProvider(): VisionProvider {
+        check(settingsManager.localModelIdFlow.first() == null) { "本机模型仅支持文字，图片未发送。" }
+        return when (VisionServiceMode.fromStoredValue(settingsManager.visionServiceModeFlow.first())) {
+            VisionServiceMode.GEMINI -> geminiProvider
+            VisionServiceMode.SELF_HOSTED -> selfHostedProvider
+        }
     }
 }

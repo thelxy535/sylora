@@ -9,6 +9,12 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.companion.cc.data.local.dao.LocalModelDao
+import com.companion.cc.data.local.entity.managedFile
+import com.companion.cc.domain.inference.LocalInferenceEngine
+import com.companion.cc.domain.memory.MemoryCapturePreference
+import com.companion.cc.domain.memory.MemoryScopeKey
+import com.companion.cc.domain.repository.LocalModelException
 import com.companion.cc.util.EncryptionHelper
 import com.companion.cc.util.Logger
 import com.companion.cc.domain.capability.CapabilityFlags
@@ -18,6 +24,12 @@ import com.companion.cc.domain.usage.UsageSummary
 import com.companion.cc.domain.usage.UsageCostCalculator
 import com.companion.cc.ui.theme.TactileIntensityPreference
 import com.companion.cc.ui.theme.TactileIntensityPreferenceCodec
+import dagger.Lazy
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -35,7 +47,9 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 @Singleton
 class SettingsManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val encryptionHelper: EncryptionHelper
+    private val encryptionHelper: EncryptionHelper,
+    private val localModels: Lazy<LocalModelDao>,
+    private val inferenceEngine: Lazy<LocalInferenceEngine>
 ) {
     companion object {
         const val ENCRYPTED_VALUE_PREFIX = "keystore:"
@@ -93,11 +107,13 @@ class SettingsManager @Inject constructor(
         val API_KEY = stringPreferencesKey("api_key")
         val BASE_URL = stringPreferencesKey("base_url")
         val MODEL = stringPreferencesKey("model")
+        val LOCAL_MODEL_ID = stringPreferencesKey("local_model_id")
         val VISION_API_KEY = stringPreferencesKey("vision_api_key")  // 视觉模型专用 API Key
         val VISION_SERVICE_MODE = stringPreferencesKey("vision_service_mode")
         val SELF_HOSTED_DEVICE_TOKEN = stringPreferencesKey("self_hosted_device_token")
         val INSTALLATION_ID = stringPreferencesKey("installation_id")
-        val THEME_MODE = stringPreferencesKey("theme_mode")  // 主题模式: "system", "light", "dark"
+        val THEME_MODE = stringPreferencesKey("theme_mode")  // dark, light, glacier, dawn, system
+        val SIMPLE_MATERIAL = booleanPreferencesKey("simple_material")
         val FONT_SIZE = stringPreferencesKey("font_size")  // 字体大小: "small", "medium", "large", "xlarge"
         val TACTILE_INTENSITY = stringPreferencesKey("tactile_intensity")
         val MATERIAL_STYLE = stringPreferencesKey("material_style")
@@ -159,6 +175,39 @@ class SettingsManager @Inject constructor(
         preferences[Keys.MODEL] ?: "deepseek-ai/DeepSeek-V3"  // 原Web版使用的模型
     }
 
+    // Only an explicit switch removes this ID. An unavailable model must not enable cloud chat.
+    val localModelIdFlow: Flow<String?> = context.dataStore.data
+        .map { it[Keys.LOCAL_MODEL_ID] }
+        .distinctUntilChanged()
+
+    private val selectionMutex = Mutex()
+
+    suspend fun selectLocalModel(id: String?) = withContext(Dispatchers.IO) {
+        selectionMutex.withLock {
+            if (localModelIdFlow.first() == id) return@withLock
+            if (id != null) {
+                val model = localModels.get().getModel(id) ?: throw LocalModelException("模型已移除，请重新导入。")
+                val file = model.managedFile(File(context.filesDir, "models"))
+                if (!file.isFile || file.length() != model.sizeBytes) {
+                    throw LocalModelException("模型文件丢失或不完整，请重新导入。")
+                }
+            }
+            // Publish first: the request watcher cancels native decode before unload waits on its mutex.
+            context.dataStore.edit { preferences ->
+                if (id == null) preferences.remove(Keys.LOCAL_MODEL_ID) else preferences[Keys.LOCAL_MODEL_ID] = id
+            }
+            withContext(kotlinx.coroutines.NonCancellable) { inferenceEngine.get().unload() }
+        }
+    }
+
+    /** Serialize the active-model check and removal with any concurrent selection. */
+    internal suspend fun withInactiveLocalModel(id: String, remove: suspend () -> Unit) {
+        selectionMutex.withLock {
+            if (localModelIdFlow.first() == id) throw LocalModelException("请先切换模型，再删除当前模型。")
+            remove()
+        }
+    }
+
     val visionApiKeyFlow: Flow<String?> = context.dataStore.data.map { preferences ->
         val encryptedKey = preferences[Keys.VISION_API_KEY]
         if (encryptedKey != null) {
@@ -203,11 +252,11 @@ class SettingsManager @Inject constructor(
     }
 
     val themeModeFlow: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[Keys.THEME_MODE] ?: "system"  // 默认跟随系统
+        preferences[Keys.THEME_MODE] ?: "dark"
     }
 
     val materialStyleFlow: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[Keys.MATERIAL_STYLE] ?: "GLASS"  // V7 默认玻璃
+        if (preferences[Keys.SIMPLE_MATERIAL] == true) "MATTE" else preferences[Keys.MATERIAL_STYLE] ?: "GLASS"
     }
 
     val fontSizeFlow: Flow<String> = context.dataStore.data.map { preferences ->
@@ -382,8 +431,19 @@ class SettingsManager @Inject constructor(
         }
     }
 
+    /** The quick toggle overlays the chosen texture instead of overwriting it. */
+    suspend fun setSimpleMaterial(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[Keys.SIMPLE_MATERIAL] = enabled
+            if (!enabled && preferences[Keys.MATERIAL_STYLE] == "MATTE") {
+                preferences[Keys.MATERIAL_STYLE] = "GLASS"
+            }
+        }
+    }
+
     suspend fun saveMaterialStyle(style: String) {
         context.dataStore.edit { preferences ->
+            preferences.remove(Keys.SIMPLE_MATERIAL)
             preferences[Keys.MATERIAL_STYLE] = style
             Logger.d("SettingsManager", "材质风格已保存: $style")
         }
@@ -511,12 +571,22 @@ class SettingsManager @Inject constructor(
         }
     }
 
+    internal fun builtInMemoryPreference(scope: String): Flow<MemoryCapturePreference> {
+        val key = stringPreferencesKey("memory_capture:$scope")
+        return context.dataStore.data.map { MemoryCapturePreference.fromLabel(it[key]) }.distinctUntilChanged()
+    }
+
+    internal suspend fun saveBuiltInMemoryPreference(scope: String, preference: MemoryCapturePreference) {
+        context.dataStore.edit { it[stringPreferencesKey("memory_capture:$scope")] = preference.label }
+    }
+
     /** Remove every per-character DataStore value after a character is deleted. */
     suspend fun clearCharacterData(userId: String, characterId: String) {
         val scope = "$userId:$characterId"
         val usagePrefix = "usage:$scope:"
         val capabilityPrefix = "capability:$scope:"
         val exactKeys = setOf(
+            "memory_capture:${MemoryScopeKey.forCharacter(userId, characterId)}",
             "emotion_$scope",
             "inner_state_$scope",
             "${Keys.COMPANION_AVATAR_PREFIX}$characterId",
@@ -536,7 +606,7 @@ class SettingsManager @Inject constructor(
         }
     }
 
-    /** Reset connection/display preferences; per-character state is preserved. */
+    /** Reset cloud/display preferences; preserve local-only routing and per-character state. */
     suspend fun resetUserPreferences() {
         context.dataStore.edit { preferences ->
             preferences.remove(Keys.API_KEY)
@@ -562,8 +632,9 @@ class SettingsManager @Inject constructor(
     }
 
     suspend fun clearAllSettings() {
-        context.dataStore.edit { preferences ->
-            preferences.clear()
+        selectionMutex.withLock {
+            if (localModelIdFlow.first() != null) inferenceEngine.get().unload()
+            context.dataStore.edit { preferences -> preferences.clear() }
         }
         cachedApiKey = null
         apiKeyCacheReady = true

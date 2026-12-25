@@ -1,61 +1,61 @@
 package com.companion.cc.ui.home
 
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import com.companion.cc.ui.designsystem.staggerRise
-import com.companion.cc.ui.designsystem.rememberStaggerFirstPlay
-import com.companion.cc.ui.designsystem.pressableV5
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.NorthEast
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalConfiguration
+import com.companion.cc.ui.components.V9PMIconButton
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.companion.cc.domain.model.ChatCharacter
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.domain.model.CharacterAvatarResolver
+import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.domain.model.MessageRole
+import com.companion.cc.domain.model.Mood
+import com.companion.cc.ui.chat.components.label
 import com.companion.cc.ui.components.Avatar
-import com.companion.cc.ui.theme.LocalVisualTheme
-import com.companion.cc.ui.designsystem.auroraScreenBackground
+import com.companion.cc.ui.components.auraColorFor
+import com.companion.cc.ui.designsystem.pressableV5
+import com.companion.cc.ui.theme.GlassSurface
 import com.companion.cc.ui.theme.LocalFontScale
-import java.text.SimpleDateFormat
-import java.util.*
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.material3.MaterialTheme
+import com.companion.cc.ui.theme.LocalVisualTheme
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.delay
 
-/**
- * 沉浸式主页
- *
- * 响应式目录投影：
- * - 显示所有角色（内置+自定义）
- * - 按最后消息时间排序
- * - 实时更新在线状态
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImmersiveHomeScreen(
     onCompanionSelected: (String) -> Unit,
@@ -65,183 +65,30 @@ fun ImmersiveHomeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val avatarOverrides by viewModel.avatarOverrides.collectAsStateWithLifecycle()
+    val localModel by viewModel.isLocalModel.collectAsStateWithLifecycle(initialValue = null)
+    var query by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = query != null) { query = null }
 
-    // V9PM：背景统一由根容器权威极光承担（本页不再自绘）
-    val night = LocalVisualTheme.current.tokens.backdrop.isDark
-
-    // V7 首帧淡入：极光+内容 300ms 渐现（消除冷启动"空白→突现"跳变）
-    val staggerPlay = rememberStaggerFirstPlay("home")
-    // V8.1 主题切换 .8s ease：主页极光三色+底色对齐全局节奏（与其他页一致）
-    val auroraSpec = tween<Color>(800, easing = LinearEasing)
-    val cBase by androidx.compose.animation.animateColorAsState(if (night) Color(0xFF10121B) else Color(0xFFF9F8FF), auroraSpec, label = "hBase")
-    val cBlobA by androidx.compose.animation.animateColorAsState(if (night) Color(0xFF5B74C4) else Color(0xFF93BCEE), auroraSpec, label = "hBlobA")
-    val cBlobB by androidx.compose.animation.animateColorAsState(if (night) Color(0xFF645BB8) else Color(0xFFE2C2EC), auroraSpec, label = "hBlobB")
-    val cBlobC by androidx.compose.animation.animateColorAsState(if (night) Color(0xFF20364C) else Color(0xFFD5E6E2), auroraSpec, label = "hBlobC")
-    Scaffold(
-        modifier = Modifier
-            .auroraScreenBackground(night),
-        topBar = {
-            // V7 view-head：大标题（避开顶部状态胶囊区域：胶囊高约 44dp + 边距）
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 52.dp, bottom = 6.dp)
-            ) {
-                Text(
-                    modifier = Modifier.staggerRise(staggerPlay, 0, durationMillis = 220),
-                    text = "消息",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                // V7 统计副标题：X 位角色 · Y 位正在回复
-                val onlineCount = uiState.let { state ->
-                    when (state) {
-                        is HomeUiState.Content -> state.items.count { it.isOnline }
-                        else -> 0
-                    }
-                }
-                val totalCount = uiState.let { state ->
-                    when (state) {
-                        is HomeUiState.Content -> state.items.size
-                        else -> 0
-                    }
-                }
-                Text(
-                    modifier = Modifier.staggerRise(staggerPlay, 1, intervalMs = 40, durationMillis = 220),
-                    text = "$totalCount 位角色 · $onlineCount 位在线",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        containerColor = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) { padding ->
+    Column(Modifier.fillMaxSize().padding(top = 48.dp).wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth()) {
+        HomeHeader(query, onQuery = { query = it }, onNewChat = onNavigateToCharacterList)
         when (val state = uiState) {
-            is HomeUiState.Loading -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
+            HomeUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
             }
-
-            is HomeUiState.Failure -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = state.message,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
+            is HomeUiState.Failure -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(state.message, color = MaterialTheme.colorScheme.error)
             }
-
             is HomeUiState.Content -> {
-            // V9PM：主页就绪后后台预热消息缓存——任何角色首次进聊天都零空窗
-            LaunchedEffect(state.items.map { it.character.id }.toSet()) {
-                kotlinx.coroutines.delay(800)
-                viewModel.prewarmMessageCaches(state.items)
-            }
-                if (state.items.isEmpty()) {
-                    // V9PM 消息页空状态：emoji aura 圆底 96dp → 标题 → 副标题 → CTA 药丸（m-rise 进场）
-                    val emptyStagger = com.companion.cc.ui.designsystem.rememberStaggerFirstPlay("home-empty")
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
-                                modifier = Modifier
-                                    .size(96.dp)
-                                    .clip(androidx.compose.foundation.shape.CircleShape)
-                                    .background(
-                                        Brush.radialGradient(
-                                            listOf(
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)
-                                            )
-                                        )
-                                    )
-                                    .staggerRise(emptyStagger, 0),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("💬", fontSize = 64.sp)
-                            }
-                            Spacer(modifier = Modifier.height(18.dp))
-                            Text(
-                                "和 TA 开始对话吧",
-                                fontSize = (17f * LocalFontScale.current).sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.staggerRise(emptyStagger, 1, intervalMs = 60)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                "一切从这里开始",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.staggerRise(emptyStagger, 2, intervalMs = 60)
-                            )
-                            Spacer(modifier = Modifier.height(22.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .pressableV5(
-                                        onClick = onNavigateToCharacterList,
-                                        isNight = night,
-                                        outlineShape = RoundedCornerShape(999.dp)
-                                    )
-                                    .padding(horizontal = 28.dp, vertical = 12.dp)
-                                    .staggerRise(emptyStagger, 3, intervalMs = 60)
-                            ) {
-                                Text(
-                                    "开始聊天",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding)
-                            .background(Color.Transparent),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) {
-                        itemsIndexed(
-                            items = state.items,
-                            key = { _, entry -> entry.character.id }
-                        ) { index, item ->
-                            Box(modifier = Modifier.staggerRise(staggerPlay, index, intervalMs = 32, durationMillis = 220)) {
-                                ChatListItem(
-                avatarOverride = avatarOverrides[item.character.id],
-                                    item = item,
-                                    onClick = {
-                                        viewModel.markConversationRead(item.character.id)
-                                        if (item.character is ChatCharacter.Custom) {
-                                            onCustomCharacterSelected(item.character.id)
-                                        } else {
-                                            onCompanionSelected(item.character.id)
-                                        }
-                                    }
-                                )
-                            }
-                        }
+                val ids = remember(state.items) { state.items.mapTo(mutableSetOf()) { it.character.id } }
+                LaunchedEffect(ids) {
+                    delay(800)
+                    viewModel.prewarmMessageCaches(state.items)
+                }
+                HomeConversations(state.items, avatarOverrides, localModel, query, onNavigateToCharacterList) { character ->
+                    viewModel.markConversationRead(character.id)
+                    when (character) {
+                        is ChatCharacter.Custom -> onCustomCharacterSelected(character.id)
+                        is ChatCharacter.BuiltIn -> onCompanionSelected(character.id)
                     }
                 }
             }
@@ -249,131 +96,213 @@ fun ImmersiveHomeScreen(
     }
 }
 
-/**
- * 聊天列表项
- */
+@Composable
+private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: () -> Unit) {
+    val ink = LocalVisualTheme.current.tokens.contentPrimary
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 24.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (query == null) {
+            Spacer(Modifier.size(24.dp).drawWithCache {
+                val d = size.minDimension
+                val ray = Path().apply {
+                    moveTo(d / 2, 0f)
+                    quadraticBezierTo(d * .56f, d * .44f, d, d / 2)
+                    quadraticBezierTo(d * .56f, d * .56f, d / 2, d)
+                    quadraticBezierTo(d * .44f, d * .56f, 0f, d / 2)
+                    quadraticBezierTo(d * .44f, d * .44f, d / 2, 0f)
+                    close()
+                }
+                onDrawBehind { drawPath(ray, ink) }
+            })
+            Text(
+                "SYLORA", Modifier.weight(1f).padding(start = 10.dp).semantics { heading() },
+                color = ink, fontSize = 14.sp, letterSpacing = if (LocalDensity.current.fontScale > 1.4f) 1.sp else 3.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            V9PMIconButton(Icons.Outlined.Search, "搜索", { onQuery("") }, size = 40.dp)
+            V9PMIconButton(Icons.Outlined.Add, "选择角色开始对话", onNewChat, size = 40.dp, iconSize = 22.dp)
+        } else {
+            val focus = remember { FocusRequester() }
+            val focusManager = LocalFocusManager.current
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQuery,
+                modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "搜索角色或最近消息" },
+                placeholder = { Text("搜索角色或最近消息", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                singleLine = true,
+                shape = CircleShape,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
+            )
+            V9PMIconButton(Icons.Outlined.Close, "关闭搜索", { onQuery(null) }, size = 40.dp)
+            LaunchedEffect(focus) { focus.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun HomeConversations(
+    conversations: List<HomeCharacterItem>,
+    avatarOverrides: Map<String, String>,
+    localModel: Boolean?,
+    query: String?,
+    onNewChat: () -> Unit,
+    onOpen: (ChatCharacter) -> Unit
+) {
+    val tokens = LocalVisualTheme.current.tokens
+    val results = remember(conversations, query) { conversations.homeSearchResults(query) }
+    val latest = conversations.firstOrNull()
+    val configuration = LocalConfiguration.current
+    val large = LocalDensity.current.fontScale * LocalFontScale.current > 1.3f
+    val compact = configuration.screenWidthDp < 360 || large
+    val space = (configuration.screenHeightDp.dp * (if (large) .12f else .20f)).coerceIn(40.dp, 152.dp)
+    val gutter = if (compact) 16.dp else 24.dp
+    key(query != null) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().imePadding(),
+            contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp)
+        ) {
+            if (latest == null) {
+                item {
+                    Spacer(Modifier.height(space))
+                    Text("和 TA 开始对话吧", style = MaterialTheme.typography.headlineMedium, color = tokens.contentPrimary)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = onNewChat, modifier = Modifier.heightIn(min = 48.dp)) { Text("开始聊天") }
+                }
+            } else {
+                if (query == null) {
+                    item { ContinueChat(latest, localModel, compact, space) { onOpen(latest.character) } }
+                }
+                item {
+                    Row(
+                        Modifier.padding(top = 24.dp, bottom = 10.dp).semantics(mergeDescendants = true) { heading() },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(if (query == null) "最近消息" else "搜索结果", style = MaterialTheme.typography.labelLarge, color = tokens.contentPrimary)
+                        Text(results.size.toString().padStart(2, '0'), Modifier.background(MaterialTheme.colorScheme.primaryContainer,
+                            CircleShape).padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                }
+                if (results.isEmpty()) {
+                    item { Text("没有找到匹配的角色或消息", Modifier.padding(vertical = 20.dp), color = tokens.contentSecondary) }
+                }
+                items(results, key = { it.character.id }) { entry ->
+                    ChatListItem(entry, onClick = { onOpen(entry.character) }, avatarOverride = avatarOverrides[entry.character.id])
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueChat(item: HomeCharacterItem, localModel: Boolean?, compact: Boolean,
+    space: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    val tokens = LocalVisualTheme.current.tokens
+    val heroStyle = if (compact) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge
+    val message = item.lastMessage
+    val action = if (message == null) "开始对话" else "继续对话"
+    val mood = message?.takeIf { it.role == MessageRole.ASSISTANT && !item.hasUnreadMessage }?.emotion
+        ?.let { name -> Mood.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }?.label() }
+    val status = mood ?: if (item.isOnline) "在线" else "离线"
+    Text(
+        "01   /   $action", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelSmall,
+        letterSpacing = 1.2.sp, color = tokens.contentPrimary
+    )
+    // The root backdrop owns the light ribbon. Keep this part of the scrollable hero clear.
+    Spacer(Modifier.height(space))
+    Row(
+        Modifier.fillMaxWidth().semantics { role = Role.Button; contentDescription = "$action，${item.character.name}" }
+            .pressableV5(onClick, isNight = tokens.backdrop.isDark),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                item.character.name, color = tokens.contentPrimary, style = heroStyle,
+                fontWeight = FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Spacer(Modifier.size(6.dp).background(if (item.isOnline) tokens.status.info else tokens.contentMuted, CircleShape))
+                Text(
+                    when (localModel) {
+                        true -> "$status   ·   本机对话"
+                        false -> "$status   ·   API 对话"
+                        null -> status
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = tokens.contentPrimary
+                )
+            }
+        }
+        GlassSurface(Modifier.size(52.dp), shape = CircleShape, fillOverride = MaterialTheme.colorScheme.primaryContainer,
+            enableBackdropBlur = false) {
+            Icon(Icons.Outlined.NorthEast, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.fillMaxSize().padding(15.dp))
+        }
+    }
+    Spacer(Modifier.height(if (compact) 20.dp else 32.dp))
+    Divider(color = tokens.contentPrimary.copy(alpha = .12f), thickness = .5.dp)
+}
+
 @Composable
 fun ChatListItem(
     item: HomeCharacterItem,
     onClick: () -> Unit,
     avatarOverride: String? = null
 ) {
-    val night = LocalVisualTheme.current.tokens.backdrop.isDark
-    // V7 会话行：L1 G-Thin 玻璃卡片（18 圆角 + hairline 描边）
-    val rowShape = RoundedCornerShape(18.dp)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .background(
-                if (night) Color(0x59142028) else Color(0x66FFFFFF),
-                rowShape
-            )
-            .border(1.dp, if (night) Color(0x1AFFFFFF) else Color(0xCCFFFFFF), rowShape)
-            .pressableV5(onClick, isNight = night)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+    val tokens = LocalVisualTheme.current.tokens
+    val avatar = CharacterAvatarResolver.resolve(item.character, avatarOverride)
+    Row(
+        Modifier.fillMaxWidth().semantics {
+            role = Role.Button
+            stateDescription = if (item.isOnline) "在线" else "离线"
+        }.pressableV5(onClick, isNight = tokens.backdrop.isDark).padding(vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 头像（V7 aura 渐变 + 光环；在线状态以整圈绿色环表示）
-            val avatar = CharacterAvatarResolver.resolve(item.character, avatarOverride)
-            Avatar(
-                backgroundColor = com.companion.cc.ui.components.auraColorFor(item.character.name),
-                avatarUrl = avatar.avatarUrl,
-                emoji = avatar.emoji,
-                size = 56.dp,
-                showRing = true,
-                showOnlineRing = item.isOnline,
-            )
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            // 信息列（名字 + 最后消息）
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+        Avatar(
+            avatarUrl = avatar.avatarUrl, emoji = avatar.emoji, backgroundColor = auraColorFor(item.character.name),
+            size = 52.dp, showRing = true, showOnlineRing = item.isOnline
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val stacked = LocalDensity.current.fontScale * LocalFontScale.current > 1.4f
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(item.character.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    color = tokens.contentPrimary, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+                if (!stacked) item.lastMessage?.let {
+                    Text(formatTimestamp(it.timestamp), style = MaterialTheme.typography.labelSmall,
+                        color = tokens.contentMuted, maxLines = 1)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (item.hasUnreadMessage) Spacer(Modifier.size(6.dp).background(tokens.status.info, CircleShape))
                 Text(
-                    text = item.character.name,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = (17f * com.companion.cc.ui.theme.LocalFontScale.current).sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = when {
-                        item.hasUnreadMessage -> "有新消息"
-                        item.lastMessage != null -> item.lastMessage.content
-                        else -> "还没有消息"
-                    },
+                    text = if (item.hasUnreadMessage) "有新消息" else item.lastMessage?.content ?: "还没有消息",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (item.hasUnreadMessage) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = if (item.hasUnreadMessage) tokens.contentPrimary else tokens.contentSecondary,
                     fontWeight = if (item.hasUnreadMessage) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // V7 row-side：竖排时间列 + 在线徽标
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                if (item.hasUnreadMessage) {
-                    Text(
-                        text = "新消息",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                item.lastMessage?.let { message ->
-                    Text(
-                        text = formatTimestamp(message.timestamp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (item.isOnline) {
-                    Text(
-                        text = "在线",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF2EA985),
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+            if (stacked) item.lastMessage?.let {
+                Text(formatTimestamp(it.timestamp), style = MaterialTheme.typography.labelSmall, color = tokens.contentMuted)
             }
         }
     }
 }
 
-/**
- * 格式化时间戳
- */
-private fun formatTimestamp(timestamp: Long): String {
-    val now = System.currentTimeMillis()
-    val diff = now - timestamp
-    val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
-    val todayDay = cal.get(java.util.Calendar.DAY_OF_YEAR)
-    cal.timeInMillis = timestamp
-    val msgDay = cal.get(java.util.Calendar.DAY_OF_YEAR)
-    val isYesterday = (todayDay - msgDay == 1) || (todayDay == 1 && msgDay >= 364) // 跨年昨天
+private val clockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+private val dateFormat = DateTimeFormatter.ofPattern("MM/dd", Locale.ROOT)
 
-    return when {
-        diff < 60_000 -> "刚刚"
-        diff < 3600_000 -> "${diff / 60_000}分钟前"
-        isYesterday -> "昨天 " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
-        diff < 86400_000 -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
-        diff < 604800_000 -> SimpleDateFormat("E HH:mm", Locale.getDefault()).format(Date(timestamp))
-        else -> SimpleDateFormat("MM/dd", Locale.getDefault()).format(Date(timestamp))
+internal fun formatTimestamp(timestamp: Long, zone: ZoneId = ZoneId.systemDefault(), today: LocalDate = LocalDate.now(zone)): String {
+    val time = Instant.ofEpochMilli(timestamp).atZone(zone)
+    return when (time.toLocalDate()) {
+        today -> time.format(clockFormat)
+        today.minusDays(1) -> "昨天"
+        else -> time.format(dateFormat)
     }
 }

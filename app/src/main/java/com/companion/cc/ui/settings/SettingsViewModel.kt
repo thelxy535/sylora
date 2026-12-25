@@ -1,16 +1,20 @@
 package com.companion.cc.ui.settings
 
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.local.repository.ModelDownloads
 import com.companion.cc.data.remote.vision.SelfHostedVisionProvider
 import com.companion.cc.data.theme.VisualCustomizationManager
 import com.companion.cc.domain.manager.AIProviderManager
 import com.companion.cc.domain.manager.ApiParameters
 import com.companion.cc.domain.model.AIProvider
 import com.companion.cc.domain.model.BackdropTarget
-import com.companion.cc.domain.model.ProviderConfig
+import com.companion.cc.domain.model.LocalModel
+import com.companion.cc.domain.repository.LocalModelException
+import com.companion.cc.domain.repository.LocalModelRepository
 import com.companion.cc.domain.model.VisionServiceMode
 import com.companion.cc.domain.model.VisualCustomization
 import com.companion.cc.domain.usecase.StreamSendMessageUseCase
@@ -18,17 +22,33 @@ import com.companion.cc.ui.theme.TactileIntensityPreference
 import com.companion.cc.ui.theme.VisualEffectsPreference
 import com.companion.cc.util.ErrorMessageHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+internal data class ModelLibrary(val activeId: String?, val models: List<LocalModel>) {
+    val cloud: Boolean get() = activeId == null
+    val active: LocalModel? get() = models.find { it.id == activeId }
+}
+
+internal sealed interface LibraryTask {
+    data class Copying(val bytes: Long, val total: Long?) : LibraryTask
+    object Saving : LibraryTask
+    data class Notice(val message: String, val error: Boolean = false) : LibraryTask
+}
+
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsManager: SettingsManager,
+    private val localModels: LocalModelRepository,
     private val providerManager: AIProviderManager,
     private val streamSendMessageUseCase: StreamSendMessageUseCase,
     private val selfHostedVisionProvider: SelfHostedVisionProvider,
-    private val visualCustomizationManager: VisualCustomizationManager
+    private val visualCustomizationManager: VisualCustomizationManager,
+    internal val downloads: ModelDownloads
 ) : ViewModel() {
 
     val apiKey = settingsManager.apiKeyFlow.stateIn(
@@ -52,7 +72,7 @@ class SettingsViewModel @Inject constructor(
     val themeMode = settingsManager.themeModeFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        "system"
+        "dark"
     )
 
     val materialStyle = settingsManager.materialStyleFlow.stateIn(
@@ -148,12 +168,92 @@ class SettingsViewModel @Inject constructor(
     private val _selfHostedVisionMessage = MutableStateFlow<String?>(null)
     val selfHostedVisionMessage: StateFlow<String?> = _selfHostedVisionMessage
 
+    private val _libraryTask = MutableStateFlow<LibraryTask?>(null)
+    internal val libraryTask = _libraryTask.asStateFlow()
+    private var libraryJob: Job? = null
+
+    // null while loading is not the same as a confirmed cloud preference.
+    internal val modelLibrary: StateFlow<ModelLibrary?> = combine(
+        settingsManager.localModelIdFlow,
+        localModels.observeModels()
+    ) { id, models ->
+        ModelLibrary(id, models)
+    }.catch { error ->
+        if (error !is IOException && error !is SQLiteException) throw error
+        _libraryTask.value = LibraryTask.Notice("无法读取模型库，请重新打开设置。", error = true)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
-        // 加载当前配置
         viewModelScope.launch {
-            providerManager.getCurrentConfig()?.let { config ->
-                _currentProvider.value = config.provider
-                _availableModels.value = config.availableModels
+            modelLibrary.map { it?.cloud == true }.distinctUntilChanged().collectLatest { cloud ->
+                // getCurrentConfig performs a remote /models request, even for a saved key.
+                if (cloud) {
+                    val config = providerManager.getCurrentConfig()
+                    _currentProvider.value = config?.provider
+                    _availableModels.value = config?.availableModels.orEmpty()
+                }
+            }
+        }
+    }
+
+    fun importLocalModel(uri: Uri) {
+        runLibraryTask(LibraryTask.Copying(0, null)) {
+            val imported = localModels.importModel(uri) { copied, total ->
+                _libraryTask.value = LibraryTask.Copying(copied, total)
+            }
+            if (settingsManager.localModelIdFlow.first() == imported.id) "已恢复当前模型。"
+            else "导入完成。选择下方模型即可启用，当前模式未改变。"
+        }
+    }
+
+    fun reportModelPickerUnavailable() {
+        _libraryTask.value = LibraryTask.Notice("找不到文件选择器，请启用系统文件应用。", error = true)
+    }
+
+    fun cancelModelImport() {
+        if (_libraryTask.value is LibraryTask.Copying) libraryJob?.cancel()
+    }
+
+    fun selectLocalModel(id: String?) {
+        runLibraryTask(LibraryTask.Saving) {
+            settingsManager.selectLocalModel(id)
+            if (id == null) "已切换到云端，请检查 API 与连接。" else "已启用本地模型，下次对话时加载。"
+        }
+    }
+
+    fun setLocalContextSize(id: String, contextSize: Int) {
+        runLibraryTask(LibraryTask.Saving) {
+            localModels.setContextSize(id, contextSize)
+            "已保存 $contextSize 词元。下次使用此模型时生效，不影响正在生成的回复。"
+        }
+    }
+
+    fun deleteLocalModel(id: String) {
+        runLibraryTask(LibraryTask.Saving) {
+            localModels.deleteModel(id)
+            "已删除应用内副本，原文件未改变。"
+        }
+    }
+
+    private fun runLibraryTask(initial: LibraryTask, operation: suspend () -> String) {
+        if (libraryJob?.isCompleted == false) return
+        _libraryTask.value = initial
+        libraryJob = viewModelScope.launch {
+            _libraryTask.value = try {
+                LibraryTask.Notice(operation())
+            } catch (cancelled: CancellationException) {
+                _libraryTask.value = LibraryTask.Notice("已停止导入。")
+                throw cancelled
+            } catch (error: LocalModelException) {
+                LibraryTask.Notice(error.message.orEmpty(), error = true)
+            } catch (_: SecurityException) {
+                LibraryTask.Notice("无法访问该文件，请重新授权或选择其他文件。", error = true)
+            } catch (_: IllegalArgumentException) {
+                LibraryTask.Notice("文件提供方不支持读取，请先将模型保存到设备。", error = true)
+            } catch (_: IOException) {
+                LibraryTask.Notice("读写失败，请检查文件和剩余存储空间。", error = true)
+            } catch (_: SQLiteException) {
+                LibraryTask.Notice("模型库更新失败，请检查剩余存储空间。", error = true)
             }
         }
     }
@@ -163,6 +263,7 @@ class SettingsViewModel @Inject constructor(
      */
     fun validateAndConfigureApiKey(apiKey: String, customBaseUrl: String? = null) {
         viewModelScope.launch {
+            if (settingsManager.localModelIdFlow.first() != null) return@launch
             _isValidating.value = true
             _validationMessage.value = null
 
@@ -201,6 +302,7 @@ class SettingsViewModel @Inject constructor(
      */
     fun switchModel(modelName: String) {
         viewModelScope.launch {
+            if (settingsManager.localModelIdFlow.first() != null) return@launch
             providerManager.switchModel(modelName).onFailure { error ->
                 _validationMessage.value = "❌ ${error.message}"
             }
@@ -243,6 +345,7 @@ class SettingsViewModel @Inject constructor(
 
     fun pairSelfHostedVision(pairingCode: String) {
         viewModelScope.launch {
+            if (settingsManager.localModelIdFlow.first() != null) return@launch
             _isPairingSelfHostedVision.value = true
             _selfHostedVisionMessage.value = null
             selfHostedVisionProvider.pair(pairingCode)
@@ -298,6 +401,7 @@ class SettingsViewModel @Inject constructor(
      */
     fun testConnection() {
         viewModelScope.launch {
+            if (settingsManager.localModelIdFlow.first() != null) return@launch
             _isValidating.value = true
             _validationMessage.value = "⏳ 正在测试连接..."
 
@@ -372,6 +476,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setSimpleMaterial(enabled: Boolean) {
+        viewModelScope.launch { settingsManager.setSimpleMaterial(enabled) }
+    }
+
     fun saveMaterialStyle(style: String) {
         viewModelScope.launch {
             settingsManager.saveMaterialStyle(style)
@@ -403,55 +511,72 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun selectVisualBackdrop(target: BackdropTarget, source: Uri) {
+    private val _backdropBusy = MutableStateFlow(false)
+    internal val backdropBusy = _backdropBusy.asStateFlow()
+
+    fun selectVisualBackdrop(target: BackdropTarget, source: Uri) = changeBackdrop("背景已更新") {
+        visualCustomizationManager.replaceBackdrop(target, source)
+    }
+
+    fun clearVisualBackdrop(target: BackdropTarget) = changeBackdrop("已恢复主题背景") {
+        visualCustomizationManager.clearBackdrop(target)
+    }
+
+    private fun changeBackdrop(success: String, action: suspend () -> Unit) {
+        if (_backdropBusy.value) return
+        _backdropBusy.value = true
+        _visualCustomizationMessage.value = null
         viewModelScope.launch {
-            _visualCustomizationMessage.value = null
-            runCatching {
-                visualCustomizationManager.replaceBackdrop(target, source)
-            }.onSuccess {
-                _visualCustomizationMessage.value = "背景已更新"
-            }.onFailure {
-                _visualCustomizationMessage.value = "无法使用这张背景图片"
+            try {
+                action()
+                _visualCustomizationMessage.value = success
+            } catch (error: IllegalArgumentException) {
+                _visualCustomizationMessage.value = error.message ?: "无法使用这张背景图片"
+            } catch (_: SecurityException) {
+                _visualCustomizationMessage.value = "无权读取这张图片，请重新选择"
+            } catch (_: IOException) {
+                _visualCustomizationMessage.value = "无法读写背景，请检查文件和可用空间"
+            } catch (error: IllegalStateException) {
+                if (error is CancellationException) throw error
+                _visualCustomizationMessage.value = "背景保存失败，请重试"
+            } finally {
+                _backdropBusy.value = false
             }
         }
     }
 
-    fun clearVisualBackdrop(target: BackdropTarget) {
-        viewModelScope.launch {
-            visualCustomizationManager.clearBackdrop(target)
-            _visualCustomizationMessage.value = "背景已移除"
-        }
+    internal fun reportBackdropPickerUnavailable() {
+        _visualCustomizationMessage.value = "无法打开图片选择器，请检查系统相册或文件应用"
     }
 
     fun saveVisualAccent(accentHex: String?) {
         viewModelScope.launch {
-            val current = visualCustomization.value
-            visualCustomizationManager.save(
-                current.copy(accentHex = accentHex?.trim()?.takeIf { it.isNotEmpty() })
-            )
+            visualCustomizationManager.update { it.copy(accentHex = accentHex?.trim()?.ifEmpty { null }) }
         }
     }
 
     fun saveVisualEffectsPreference(preference: VisualEffectsPreference) {
         viewModelScope.launch {
-            visualCustomizationManager.save(
-                visualCustomization.value.copy(effectsPreference = preference)
-            )
+            visualCustomizationManager.update { it.copy(effectsPreference = preference) }
         }
     }
 
     fun saveGlassOpacity(opacity: Float) {
         viewModelScope.launch {
-            visualCustomizationManager.save(
-                visualCustomization.value.copy(glassOpacity = opacity.coerceIn(0.28f, 0.88f))
-            )
+            visualCustomizationManager.update { it.copy(glassOpacity = opacity.coerceIn(0.28f, 0.88f)) }
         }
     }
 
-    fun resetVisualCustomization() {
+    fun resetVisualCustomization() = changeBackdrop("外观已恢复默认") {
+        visualCustomizationManager.reset()
+    }
+
+    internal fun restoreAppearance() {
         viewModelScope.launch {
-            visualCustomizationManager.reset()
-            _visualCustomizationMessage.value = "外观已恢复默认"
+            visualCustomizationManager.update { VisualCustomization(backdrops = it.backdrops) }
+            settingsManager.saveThemeMode("dark")
+            settingsManager.saveMaterialStyle("GLASS")
+            settingsManager.saveFontSize("medium")
         }
     }
 
@@ -461,17 +586,13 @@ class SettingsViewModel @Inject constructor(
         scrimOpacity: Float
     ) {
         viewModelScope.launch {
-            val current = visualCustomization.value
-            visualCustomizationManager.save(
-                current.copy(
-                    backdrops = current.backdrops + (
-                        target to current.backdropFor(target).copy(
-                            imageOpacity = imageOpacity,
-                            scrimOpacity = scrimOpacity
-                        )
-                    )
+            visualCustomizationManager.update { current ->
+                val changed = current.backdropFor(target).copy(
+                    imageOpacity = imageOpacity.coerceIn(0f, 1f),
+                    scrimOpacity = scrimOpacity.coerceIn(0f, 1f)
                 )
-            )
+                current.copy(backdrops = current.backdrops + (target to changed))
+            }
         }
     }
 

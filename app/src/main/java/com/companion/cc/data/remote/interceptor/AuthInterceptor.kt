@@ -10,6 +10,10 @@ class AuthInterceptor @Inject constructor(
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
+        val original = chain.request()
+        if (!original.url.encodedPath.endsWith("/chat/completions") || original.header("Authorization") != null) {
+            return chain.proceed(original)
+        }
         val apiKey = settingsManager.currentApiKey()
 
         val request = if (apiKey != null) {

@@ -13,9 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.companion.cc.ui.chat.typingDotMotionEnabled
+import com.companion.cc.ui.designsystem.auroraMotionEnabled
 import com.companion.cc.ui.components.V9PMIconButton
-import com.companion.cc.ui.theme.LocalVisualTheme
 
 /**
  * 语音输入按钮
@@ -67,7 +66,7 @@ fun VoiceWaveAnimation(
     volumeLevel: Float,
     modifier: Modifier = Modifier
 ) {
-    val motionEnabled = typingDotMotionEnabled(LocalVisualTheme.current.effectTier)
+    val motionEnabled = auroraMotionEnabled()
     val infiniteTransition = if (motionEnabled) {
         rememberInfiniteTransition(label = "wave")
     } else {
@@ -155,7 +154,7 @@ fun TTSSpeakingIndicator(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 跳动的小圆点
-            val motionEnabled = typingDotMotionEnabled(LocalVisualTheme.current.effectTier)
+            val motionEnabled = auroraMotionEnabled()
             repeat(3) { index ->
                 val infiniteTransition = if (motionEnabled) {
                     rememberInfiniteTransition(label = "dot_$index")

@@ -5,10 +5,14 @@ import com.companion.cc.data.character.DefaultCharacterPromptResolver
 import com.companion.cc.data.identity.DataStoreCurrentUserProvider
 import com.companion.cc.data.repository.MessageRepositoryImpl
 import com.companion.cc.data.local.repository.RoomScheduleRepository
+import com.companion.cc.data.local.repository.RoomLocalModelRepository
+import com.companion.cc.data.local.inference.LlamaCppInferenceEngine
+import com.companion.cc.domain.inference.LocalInferenceEngine
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.repository.MessageRepository
+import com.companion.cc.domain.repository.LocalModelRepository
 import com.companion.cc.domain.schedule.ScheduleRepository
 import dagger.Binds
 import dagger.Module
@@ -19,6 +23,14 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindLocalEngine(engine: LlamaCppInferenceEngine): LocalInferenceEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindLocalModelRepository(repository: RoomLocalModelRepository): LocalModelRepository
 
     @Binds
     @Singleton

@@ -22,20 +22,18 @@ interface MemoryReviewDao {
     @Query("SELECT COUNT(*) FROM memory_reviews WHERE scopeKey = :scopeKey AND kind = :kind AND status IN ('pending', 'conflict')")
     suspend fun countPendingOfKind(scopeKey: String, kind: String): Int
 
-    @Query("SELECT * FROM memory_reviews WHERE scopeKey = :scopeKey AND status = 'deferred' ORDER BY createdAt DESC")
+    @Query("SELECT * FROM memory_reviews WHERE scopeKey = :scopeKey AND status IN ('deferred','deferred_conflict') ORDER BY createdAt DESC")
     fun observeDeferred(scopeKey: String): Flow<List<MemoryReviewEntity>>
 
     @Query(
-        "UPDATE memory_reviews SET status = 'pending', resolvedAt = NULL, " +
-            "resolutionNote = 'auto-restored after cooldown' " +
-            "WHERE scopeKey = :scopeKey AND status = 'deferred' AND createdAt <= :threshold"
+        "UPDATE memory_reviews SET status = CASE status WHEN 'deferred_conflict' THEN 'conflict' ELSE 'pending' END, resolvedAt = NULL " +
+            "WHERE scopeKey = :scopeKey AND status IN ('deferred','deferred_conflict') AND COALESCE(resolvedAt, createdAt) <= :threshold"
     )
     suspend fun restoreDueDeferred(scopeKey: String, threshold: Long): Int
 
     @Query(
-        "UPDATE memory_reviews SET status = 'pending', resolvedAt = NULL, " +
-            "resolutionNote = 'restored by user' " +
-            "WHERE scopeKey = :scopeKey AND id = :id AND status = 'deferred'"
+        "UPDATE memory_reviews SET status = CASE status WHEN 'deferred_conflict' THEN 'conflict' ELSE 'pending' END, resolvedAt = NULL " +
+            "WHERE scopeKey = :scopeKey AND id = :id AND status IN ('deferred','deferred_conflict')"
     )
     suspend fun restoreById(scopeKey: String, id: String): Int
 

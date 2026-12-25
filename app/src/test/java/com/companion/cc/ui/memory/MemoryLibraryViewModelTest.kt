@@ -37,7 +37,7 @@ class MemoryLibraryViewModelTest {
         val viewModel = MemoryLibraryViewModel(repository, users)
         viewModel.setCompanion("character-1")
         advanceUntilIdle()
-        viewModel.setStatus("已禁止召回")
+        viewModel.setStatus("do_not_recall")
         advanceUntilIdle()
 
         verify(repository).observeNodes(scopeKey, status = "do_not_recall")

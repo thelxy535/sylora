@@ -9,7 +9,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import com.companion.cc.ui.theme.tactileClickable
+import com.companion.cc.ui.designsystem.ExpandableContent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -25,7 +32,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -147,32 +153,27 @@ fun MemoryTreeScreen(
                     showFilterMenu = true
                 }
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            val wideLabels = with(LocalDensity.current) { MaterialTheme.typography.labelLarge.fontSize.toDp() > 18.dp }
+            val modeLayout = if (wideLabels) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).then(modeLayout),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 MemoryTreeMode.entries.forEach { mode ->
-                    Surface(
-                        onClick = { viewMode = mode },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (viewMode == mode) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                        else Color.Transparent,
-                        tonalElevation = 0.dp
-                    ) {
-                        Text(
-                            mode.label,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                            color = if (viewMode == mode) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
+                    val active = viewMode == mode
+                    val colors = MaterialTheme.colorScheme
+                    Box(Modifier.then(if (wideLabels) Modifier else Modifier.weight(1f)).heightIn(min = 48.dp)
+                        .semantics { selected = active }
+                        .pressableV5({ viewMode = mode }, isNight = LocalVisualTheme.current.tokens.backdrop.isDark,
+                            outlineShape = CircleShape, role = Role.Tab)
+                        .background(if (active) colors.primaryContainer else Color.Transparent, CircleShape)
+                        .padding(horizontal = if (wideLabels) 16.dp else 4.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text(mode.label, style = MaterialTheme.typography.labelLarge,
+                            color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center)
                     }
                 }
             }
-            Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            Divider(color = MaterialTheme.colorScheme.outlineVariant, thickness = .5.dp)
 
             when {
                 isLoading -> Box(
@@ -694,7 +695,7 @@ private fun MemoryDateGroup(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { isExpanded = !isExpanded }
+                .tactileClickable(role = Role.Button) { isExpanded = !isExpanded }
         ) {
             Row(
                 modifier = Modifier
@@ -704,12 +705,13 @@ private fun MemoryDateGroup(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "📁", fontSize = 20.sp)
+                    Icon(Icons.Default.CalendarMonth, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
                     Text(
-                        text = date,
+                        text = date, modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -731,7 +733,7 @@ private fun MemoryDateGroup(
         }
 
         // 消息列表
-        AnimatedVisibility(visible = isExpanded) {
+        ExpandableContent(isExpanded) {
             Column(
                 modifier = Modifier.padding(start = 16.dp, top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -759,10 +761,9 @@ private fun MemoryItem(message: Message) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (message.importance > 80) "⭐" else "💬",
-                fontSize = 18.sp
-            )
+            Icon(if (message.importance > 80) Icons.Default.Star else Icons.Default.ChatBubbleOutline,
+                null, Modifier.size(18.dp), tint = if (message.importance > 80) visualTheme.tokens.status.importance
+                    else visualTheme.tokens.contentSecondary)
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
