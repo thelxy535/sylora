@@ -47,7 +47,7 @@ class GuideContentTest {
             assertEquals(listOf<SetupAction?>(null), choices)
             assertEquals(0, presets)
         }
-        for (label in listOf("查看推荐与下载", "导入已有 GGUF", "配置云端服务", "一键应用安全预设", "返回设置")) {
+        for (label in listOf("本地模型推荐与下载", "导入已有 GGUF", "配置云端服务", "一键应用安全预设", "返回设置")) {
             compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
         }
         compose.runOnIdle {

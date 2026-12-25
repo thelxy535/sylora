@@ -46,6 +46,12 @@ import com.companion.cc.ui.theme.VisualRoute
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.theme.VisualScene
 
+private fun NavHostController.openSetup(action: SetupAction) {
+    if (currentDestination?.route == Screen.Settings.route) return
+    navigate(Screen.Settings.route)
+    currentBackStackEntry?.savedStateHandle?.set("setupAction", action)
+}
+
 private fun NavHostController.openMessage(character: ChatCharacter, messageId: String) {
     val route = if (character.isCustom()) Screen.CustomCharacterChat.createRoute(character.id)
         else Screen.Chat.createRoute(character.id)
@@ -106,8 +112,7 @@ fun NavGraph(
                     popUpTo(Screen.Splash.route) { inclusive = true }
                 }
                 if (action != null && deepLink == null) {
-                    navController.navigate(Screen.Settings.route)
-                    navController.currentBackStackEntry?.savedStateHandle?.set("setupAction", action)
+                    navController.openSetup(action)
                 }
             }
         }
@@ -115,6 +120,7 @@ fun NavGraph(
         composable(Screen.Home.route) {
             VisualScene(route = VisualRoute.HOME) {
                 ImmersiveHomeScreen(
+                    onOpenModels = { navController.openSetup(SetupAction.DOWNLOAD) },
                     onMessageSelected = navController::openMessage,
                     onCompanionSelected = { companionId ->
                         navController.navigate(Screen.Chat.createRoute(companionId))
@@ -139,6 +145,7 @@ fun NavGraph(
             }
             VisualScene(route = VisualRoute.CHAT, companionId = companionId) {
                 NaturalChatScreen(
+                    onOpenModels = { navController.openSetup(SetupAction.DOWNLOAD) },
                     initialMessageId = androidx.compose.runtime.remember(backStackEntry) {
                         backStackEntry.savedStateHandle.remove<String>("initialMessageId")
                     },
@@ -415,6 +422,7 @@ fun NavGraph(
             }
             VisualScene(route = VisualRoute.CHAT, companionId = characterId) {
                 NaturalChatScreen(
+                    onOpenModels = { navController.openSetup(SetupAction.DOWNLOAD) },
                     initialMessageId = androidx.compose.runtime.remember(backStackEntry) {
                         backStackEntry.savedStateHandle.remove<String>("initialMessageId")
                     },

@@ -72,6 +72,7 @@ internal fun ModelLibrarySection(
     val busy = task is LibraryTask.Copying || task is LibraryTask.Saving
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmCloud by rememberSaveable { mutableStateOf(false) }
+    var confirmModelId by rememberSaveable { mutableStateOf<String?>(null) }
     var showDownloads by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -86,12 +87,14 @@ internal fun ModelLibrarySection(
             SetupAction.CLOUD -> Unit // handled by the API section
         }
     }
+    if (library == null) {
+        UtilitySection(title = "对话模型", icon = Icons.Default.Memory) {
+            Text((task as? LibraryTask.Notice)?.message ?: "正在读取模型库…")
+        }
+        return
+    }
     UtilitySection(title = "对话模型", icon = Icons.Default.Memory) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (library == null) {
-                Text((task as? LibraryTask.Notice)?.message ?: "正在读取模型库…")
-                return@Column
-            }
             V9PMChoiceRow(
                 title = "云端服务",
                 subtitle = "需配置 API Key，对话会发送至所选服务。",
@@ -143,11 +146,17 @@ internal fun ModelLibrarySection(
                 key(model.id) {
                     val active = model.id == library.activeId
                     val size = remember(context, model.sizeBytes) { Formatter.formatShortFileSize(context, model.sizeBytes) }
+                    val warning = memory.warning(model.sizeBytes, model.contextSize)
+                    val enable = {
+                        if (!active) {
+                            if (warning == null) onSelect(model.id) else confirmModelId = model.id
+                        }
+                    }
                     Column {
                         V9PMChoiceRow(
                             title = model.displayName,
                             subtitle = "$size · SHA-256 ${model.sha256.take(8)}…",
-                            onClick = { if (!active) onSelect(model.id) },
+                            onClick = enable,
                             selected = active,
                             enabled = !busy && memory.is64Bit,
                             trailing = { RadioButton(selected = active, onClick = null) }
@@ -167,7 +176,11 @@ internal fun ModelLibrarySection(
                                 }
                             }
                         }
-                        memory.warning(model.sizeBytes, model.contextSize)?.let {
+                        if (!active) {
+                            V9PMActionButton("启用本地模型", onClick = enable, enabled = !busy && memory.is64Bit,
+                                modifier = Modifier.semantics { contentDescription = "启用 ${model.displayName}" })
+                        }
+                        warning?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -178,7 +191,7 @@ internal fun ModelLibrarySection(
             }
         }
     }
-    if (library == null || busy) return
+    if (busy) return
     if (showDownloads && memory.is64Bit) {
         ModelDownloadsDialog(
             memory = memory,
@@ -190,8 +203,24 @@ internal fun ModelLibrarySection(
             onImport = {
                 showDownloads = false
                 onImport()
+            },
+            onSelect = { id ->
+                showDownloads = false
+                onSelect(id)
             }
         )
+        return
+    }
+    val confirming = library.models.find { it.id == confirmModelId && it.id != library.activeId }
+    if (confirming != null && memory.is64Bit) {
+        val dismiss = { confirmModelId = null }
+        V9PMDialogSurface(onDismissRequest = dismiss) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("确认启用本地模型？", style = MaterialTheme.typography.titleLarge)
+                ModelActivationConfirmation(confirming.displayName, memory.warning(confirming.sizeBytes, confirming.contextSize),
+                    onConfirm = { dismiss(); onSelect(confirming.id) }, onBack = dismiss)
+            }
+        }
         return
     }
     val editing = library.models.find { it.id == editingId }

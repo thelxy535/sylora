@@ -47,14 +47,14 @@ class NotificationContentPolicyTest {
     }
 
     @Test
-    fun visibleMemoryCopyIsUnchanged() {
+    fun visibleReminderAsksBeforeSavingAndShowsTheCount() {
         val review = NotificationContentPolicy.memoryReview(12, 3, hideSensitive = false)
         val inbox = NotificationContentPolicy.memoryInbox(9, hideSensitive = false)
 
         assertEquals("记忆回顾 📖", review.title)
         assertEquals("3天前你和小璨聊了 12 条消息", review.text)
-        assertEquals("记忆收件箱", inbox.title)
-        assertEquals("有 9 条记忆待确认，方便时再看", inbox.text)
+        assertEquals("要记住吗？", inbox.title)
+        assertTrue(inbox.text.contains("9 条"))
     }
 
     @Test

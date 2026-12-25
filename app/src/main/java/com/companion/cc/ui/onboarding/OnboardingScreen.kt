@@ -32,6 +32,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
+internal fun LocalModelShortcut(onOpen: () -> Unit) {
+    V9PMActionButton("本地模型推荐与下载", onClick = onOpen, icon = Icons.Outlined.Download)
+}
+
+@Composable
 internal fun OnboardingScreen(
     firstRun: Boolean,
     viewModel: SettingsViewModel = hiltViewModel(),
@@ -77,7 +82,7 @@ internal fun GuideContent(
                     Text(if (firstRun) "跳过" else "返回")
                 }
             }
-            Text("先选一种对话方式。可以稍后在「设置 → 关于软件」重新打开引导。",
+            Text("先选一种对话方式。跳过后，也能在消息页和设置顶部找到本地模型。",
                 style = MaterialTheme.typography.bodyMedium, color = tokens.contentPrimary)
             UtilitySection("本机文字对话", icon = Icons.Outlined.Memory) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -98,9 +103,9 @@ internal fun GuideContent(
                         }
                         Text(advice.description, style = MaterialTheme.typography.bodyMedium)
                         if (memory.is64Bit) {
-                            Text("对话在本机生成。下载前会显示来源、大小与许可；导入后需手动选用。",
+                            Text("无需 API Key。可在应用内或浏览器下载，也能导入已有文件。只有你点选启用后才会切换。",
                                 style = MaterialTheme.typography.bodySmall)
-                            V9PMActionButton(if (model == null) "查看模型与下载条件" else "查看推荐与下载",
+                            V9PMActionButton(if (model == null) "查看模型与下载条件" else "本地模型推荐与下载",
                                 onClick = { onFinish(SetupAction.DOWNLOAD) }, icon = Icons.Outlined.Download, enabled = enabled)
                             V9PMActionButton("导入已有 GGUF", onClick = { onFinish(SetupAction.IMPORT) },
                                 icon = Icons.Outlined.FileOpen, enabled = enabled)

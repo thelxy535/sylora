@@ -55,6 +55,7 @@ import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.domain.model.Mood
 import com.companion.cc.ui.chat.components.label
 import com.companion.cc.ui.components.Avatar
+import com.companion.cc.ui.onboarding.LocalModelShortcut
 import com.companion.cc.ui.components.auraColorFor
 import com.companion.cc.ui.designsystem.pressableV5
 import com.companion.cc.ui.theme.GlassSurface
@@ -69,6 +70,7 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun ImmersiveHomeScreen(
+    onOpenModels: () -> Unit,
     onCompanionSelected: (String) -> Unit,
     onCustomCharacterSelected: (String) -> Unit = {},
     onNavigateToCharacterList: () -> Unit = {},
@@ -128,6 +130,7 @@ fun ImmersiveHomeScreen(
                 }
                 HomeConversations(state.items, avatarOverrides, localModel, query, onNavigateToCharacterList,
                     latest, summary, matches, searchFailed, onMessageSelected,
+                    onOpenModels = onOpenModels,
                     onPin = { viewModel.update(state.userId, it.character.id, pinned = !it.pinned) },
                     onMute = { viewModel.update(state.userId, it.character.id, muted = !it.muted) }
                 ) { character ->
@@ -203,6 +206,7 @@ internal fun HomeConversations(
     onMessageSelected: (ChatCharacter, String) -> Unit,
     onPin: (HomeCharacterItem) -> Unit,
     onMute: (HomeCharacterItem) -> Unit,
+    onOpenModels: () -> Unit,
     onOpen: (ChatCharacter) -> Unit
 ) {
     val tokens = LocalVisualTheme.current.tokens
@@ -222,6 +226,9 @@ internal fun HomeConversations(
             modifier = Modifier.fillMaxSize().imePadding(),
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp)
         ) {
+            if (query == null && !onlyUnread) item(key = "localModels") {
+                LocalModelShortcut(onOpenModels)
+            }
             if (latest == null) {
                 item {
                     Spacer(Modifier.height(space))

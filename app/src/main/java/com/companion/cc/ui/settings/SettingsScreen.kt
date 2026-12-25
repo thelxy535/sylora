@@ -33,6 +33,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.domain.model.AIProvider
 import com.companion.cc.ui.memory.MemoryCaptureControl
+import com.companion.cc.ui.onboarding.LocalModelShortcut
 import com.companion.cc.ui.onboarding.OnboardingScreen
 import com.companion.cc.ui.onboarding.SetupAction
 import com.companion.cc.ui.update.AppUpdateSection
@@ -181,6 +182,8 @@ internal fun SettingsScreen(
                 SettingsHeading("对话与模型")
             }
             item(key = "services") {
+                LocalModelShortcut { pendingSetup = SetupAction.DOWNLOAD }
+                Spacer(Modifier.height(8.dp))
                 V7SGroupCard(night, materialStyle) {
                     V7SRow(
                         title = "对话模式与模型库",

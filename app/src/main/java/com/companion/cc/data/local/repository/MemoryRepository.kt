@@ -1,5 +1,7 @@
 package com.companion.cc.data.local.repository
 
+import androidx.room.invalidationTrackerFlow
+import kotlinx.coroutines.flow.map
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
 import com.companion.cc.domain.memory.MemoryCapturePreference
@@ -85,9 +87,35 @@ class MemoryRepository(
         return MemoryCaptureResult(saved, reviews.size - saved)
     }
 
-    fun observePendingReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observePending(scopeKey)
+    fun observePendingReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = observeReviews(scopeKey, deferred = false)
 
-    fun observeDeferredReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observeDeferred(scopeKey)
+    fun observeDeferredReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = observeReviews(scopeKey, deferred = true)
+
+    private fun observeReviews(scope: String, deferred: Boolean) =
+        database.invalidationTrackerFlow("memory_reviews", "memory_sources", "messages").map {
+            database.withTransaction {
+                val rows = if (deferred) reviewDao.deferred(scope) else reviewDao.pending(scope)
+                val visible = visibleSourceLists(scope, rows.map { it.sourceIdsJson })
+                rows.filter { it.sourceIdsJson in visible }
+            }
+        }
+
+    internal suspend fun countPending(scope: String, kind: String? = null): Int = database.withTransaction {
+        val sources = reviewDao.pendingSources(scope, kind)
+        val visible = visibleSourceLists(scope, sources)
+        sources.count { it in visible }
+    }
+
+    // Android 8 SQLite does not guarantee json_each. Check distinct references in bounded batches,
+    // inside the same snapshot as the review rows. One missing source hides the whole proposal.
+    private suspend fun visibleSourceLists(scope: String, sources: List<String>): Set<String> {
+        if (sources.isEmpty()) return emptySet()
+        val references = sources.distinct().associateWith(::parseSourceIds)
+        val ids = references.values.flatten().distinct()
+        val current = hashSetOf<String>()
+        for (batch in ids.chunked(900)) current.addAll(sourceDao.currentIds(scope, batch))
+        return references.filterValues { current.containsAll(it) }.keys
+    }
 
     /** Restore the original review lane atomically; conflicts must never become batchable. */
     suspend fun restoreReview(
@@ -136,10 +164,7 @@ class MemoryRepository(
 
     /** True while an AI narrative candidate is already waiting for the user. */
     suspend fun hasPendingNarrativeCandidate(scopeKey: String): Boolean =
-        reviewDao.countPendingOfKind(
-            scopeKey,
-            com.companion.cc.domain.memory.NarrativeKinds.RELATIONSHIP
-        ) > 0
+        countPending(scopeKey, NarrativeKinds.RELATIONSHIP) > 0
 
     /** Bounded node hydration for retrieval traces. */
     suspend fun getNodesByIds(scopeKey: String, ids: List<String>): List<MemoryNodeEntity> =

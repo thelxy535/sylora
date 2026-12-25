@@ -58,9 +58,29 @@ class MemoryRecallRoomTest {
         repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.ASK_FIRST)
         val review = repository.observePendingReviews(scope).first().single()
         db.messageDao().deleteMessage("m")
+        assertEquals(0, repository.countPending(scope))
+        assertTrue(repository.observePendingReviews(scope).first().isEmpty())
         assertTrue(repository.acceptReview(scope, review.id, "user", "user").isFailure)
         assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
         assertTrue(service.retrieve("星星", scope).memories.isEmpty())
+    }
+
+    @Test fun hiddenBranchesLeaveNeitherPendingCountsNorDeferredPreviewsAndReturnOnRestore() = runBlocking {
+        val tea = retain(Message("a", "u", "c", MessageRole.USER, "我喜欢喝绿茶。", 1L))
+        val stars = retain(Message("b", "u", "c", MessageRole.USER, "我喜欢看星星。", 2L))
+        repository.proposeFromMessage(scope, tea.id, MemoryCapturePreference.ASK_FIRST)
+        val review = repository.observePendingReviews(scope).first().single()
+        repository.resolveReview(scopeKey = scope, reviewId = review.id, status = "deferred").getOrThrow()
+        repository.proposeFromMessage(scope, stars.id, MemoryCapturePreference.ASK_FIRST)
+        assertEquals(1, repository.countPending(scope))
+        val messages = db.messageDao()
+        messages.archiveSuffix("u", "c", 1L, "a", "alt")
+        assertEquals(0, repository.countPending(scope))
+        assertTrue(repository.observePendingReviews(scope).first().isEmpty())
+        assertTrue(repository.observeDeferredReviews(scope).first().isEmpty())
+        messages.restoreSuffix("u", "c", "alt", "a")
+        assertEquals(1, repository.countPending(scope))
+        assertEquals(review.id, repository.observeDeferredReviews(scope).first().single().id)
     }
 
     @Test fun staleAccountCannotOverwriteOrClearCurrentAvatar() = runBlocking {

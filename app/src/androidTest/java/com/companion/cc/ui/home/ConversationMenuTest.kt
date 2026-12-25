@@ -36,7 +36,7 @@ class ConversationMenuTest {
             MaterialTheme {
                 Box(Modifier.width(320.dp)) {
                     HomeConversations(rows, emptyMap(), true, query, {}, recent, null,
-                        listOf(MessageMatch(muse, message)), false, { c, id -> selected = c.id to id }, {}, {}, {})
+                        listOf(MessageMatch(muse, message)), false, { c, id -> selected = c.id to id }, {}, {}, {}, {})
                 }
             }
         }
@@ -48,6 +48,26 @@ class ConversationMenuTest {
         compose.onNodeWithText(message.content).performScrollTo().performClick()
         compose.runOnIdle { assertEquals("muse" to "mid", selected) }
     }
+    @Test fun modelEntryIsVisibleWithNoChatsAndInEitherModeButNotDuringSearch() {
+        var local by mutableStateOf(false)
+        var query by mutableStateOf<String?>(null)
+        var opened = 0
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.width(320.dp)) {
+                    HomeConversations(emptyList(), emptyMap(), local, query, { error("Unexpected new chat") },
+                        null, null, null, false, { _, _ -> }, {}, {}, { opened++ }) { error("Unexpected chat") }
+                }
+            }
+        }
+        val link = compose.onNodeWithText("本地模型推荐与下载")
+        link.assertIsDisplayed().performClick()
+        compose.runOnIdle { local = true }
+        link.assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(2, opened); query = "查找" }
+        link.assertDoesNotExist()
+    }
+
     @Test fun menuDoesNotReadMessageOrOpenChat() {
         val character = ChatCharacter.BuiltIn("muse", "缪斯", null, "")
         val message = Message("id", "u", "muse", MessageRole.ASSISTANT, "还没有打开的内容", 1L)

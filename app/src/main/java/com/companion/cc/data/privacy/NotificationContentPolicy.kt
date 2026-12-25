@@ -48,8 +48,8 @@ object NotificationContentPolicy {
             NotificationText(HIDDEN_TITLE, HIDDEN_INBOX_TEXT, true)
         } else {
             NotificationText(
-                title = "记忆收件箱",
-                text = "有 $pendingCount 条记忆待确认，方便时再看",
+                title = "要记住吗？",
+                text = "有 $pendingCount 条内容等你决定，不急着看",
                 hideSensitive = false
             )
         }

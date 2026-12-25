@@ -92,8 +92,8 @@ internal fun MemoryOrbit(
         } else if (count != null) {
             // With nothing safe to preview, the constellation is navigation, not invented memories.
             val empty = count == 0
-            OrbitStar(anchor(middle), if (empty) "收件箱" else "记忆库", true, openSummary)
-            OrbitStar(anchor(left), if (empty) "记忆库" else "收件箱", false, if (empty) openLibrary else openReview)
+            OrbitStar(anchor(middle), if (empty) "待确认" else "记忆库", true, openSummary)
+            OrbitStar(anchor(left), if (empty) "记忆库" else "待确认", false, if (empty) openLibrary else openReview)
             OrbitStar(anchor(right), "收藏", false, openFavorites)
         }
     }

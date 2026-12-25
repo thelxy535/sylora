@@ -6,10 +6,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ArrowOutward
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.Divider
@@ -31,8 +29,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.room.invalidationTrackerFlow
+import androidx.sqlite.db.SimpleSQLiteQuery
+import com.companion.cc.data.local.dao.CURRENT_EVIDENCE
+import com.companion.cc.data.local.database.AppDatabase
+import com.companion.cc.data.local.repository.MemoryRepository
 import com.companion.cc.data.local.entity.MemoryNodeEntity
+import com.companion.cc.domain.identity.CurrentUserProvider
+import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.CharacterAvatarResolver
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.character.CompanionLifeSummary
@@ -40,9 +46,58 @@ import com.companion.cc.ui.components.Avatar
 import com.companion.cc.ui.components.auraColorFor
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.ui.theme.tactileClickable
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import javax.inject.Inject
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+@HiltViewModel
+internal class MemoryScopeViewModel @Inject constructor(
+    private val database: AppDatabase, private val repository: MemoryRepository, users: CurrentUserProvider
+) : ViewModel() {
+    val account = users.userId
+
+    // Opening the hub must not load proposal text or restore deferred reviews.
+    fun pendingCount(userId: String, characterId: String) = database.invalidationTrackerFlow(
+        "memory_reviews", "memory_sources", "messages"
+    ).map { repository.countPending(MemoryScopeKey.forCharacter(userId, characterId)) }
+        .catch { if (it is android.database.SQLException) emit(0) else throw it }
+
+    // Graph and trace snapshots can outlive a branch switch. Reuse the retrieval policy,
+    // checking only the ids about to be displayed, never loading archived message bodies.
+    fun visibleNodes(userId: String, characterId: String, ids: List<String>, query: String? = null) = database.invalidationTrackerFlow(
+        "messages", "memory_nodes", "memory_evidence", "memory_sources"
+    ).map {
+        // A turn may join several user messages with newlines. Never quote an archived turn,
+        // even when it did not retrieve any memories.
+        if (!query.isNullOrBlank() && database.query(SimpleSQLiteQuery("""
+            SELECT 1 FROM messages old WHERE old.user_id = ? AND old.companion_id = ? AND old.role = 'user'
+              AND old.origin GLOB 'branch:*' AND old.content != ''
+              AND instr(char(10) || ? || char(10), char(10) || old.content || char(10)) > 0
+              AND NOT EXISTS (SELECT 1 FROM messages live WHERE live.user_id = old.user_id
+                AND live.companion_id = old.companion_id AND live.role = 'user' AND live.origin = 'chat'
+                AND live.content = old.content) LIMIT 1
+        """, arrayOf(userId, characterId, query))).use { it.moveToFirst() }) return@map Visibility.Hidden
+        if (ids.isEmpty()) return@map Visibility.Current(emptySet())
+        val scope = MemoryScopeKey.forCharacter(userId, characterId)
+        val sql = "SELECT n.id FROM memory_nodes n WHERE n.scopeKey = ? AND n.status = 'active' " +
+            "AND n.id IN (${ids.joinToString(",") { "?" }}) AND $CURRENT_EVIDENCE"
+        database.query(SimpleSQLiteQuery(sql, arrayOf(scope, *ids.toTypedArray()))).use { rows ->
+            Visibility.Current(buildSet { while (rows.moveToNext()) add(rows.getString(0)) })
+        }
+    }.catch { if (it is android.database.SQLException) emit(Visibility.Error) else throw it }.flowOn(Dispatchers.IO)
+
+    sealed interface Visibility {
+        data class Current(val ids: Set<String>) : Visibility
+        data object Hidden : Visibility
+        data object Error : Visibility
+    }
+}
 
 @Composable
 fun MemoryHubScreen(
@@ -85,8 +140,6 @@ fun MemoryHubScreen(
                     Column {
                         MemoryCaptureControl(character.id)
                         MemoryLink("记忆库", Icons.Outlined.MenuBook, state.count, openLibrary)
-                        MemoryLink("记忆收件箱", Icons.Outlined.Inbox, onClick = openReview)
-                        MemoryLink("收藏", Icons.Outlined.BookmarkBorder, onClick = openFavorites)
                         MemoryLink("记忆树", Icons.Outlined.AccountTree) { onOpenTree(character.id) }
                     }
                 }
@@ -103,22 +156,20 @@ fun MemoryHubScreen(
                         }
                     }
                     if (state.failed) StoryFailure(viewModel::retry)
-                    MemoryStoryMenu(state.story) { page = it }
-                    MemoryLink("记忆收件箱", Icons.Outlined.Inbox, onClick = openReview)
+                    val inbox = hiltViewModel<MemoryScopeViewModel>()
+                    val pending by remember(inbox) { inbox.pendingCount(state.userId, character.id) }
+                        .collectAsStateWithLifecycle(initialValue = 0)
+                    MemoryStoryMenu(state.story, pending, openReview, openFavorites) { page = it }
                 }
-                if (state.failed) return@Column
+                if (state.failed || state.stars.isEmpty()) return@Column
                 var focusedId by remember { mutableStateOf<String?>(null) }
-                val focused = state.stars.firstOrNull { it.id == focusedId } ?: state.stars.firstOrNull()
-                val openSummary = when {
-                    focused != null -> ({ onOpenDetail(character.id, focused.id) })
-                    state.count == 0 -> openReview
-                    else -> openLibrary
-                }
+                val focused = state.stars.firstOrNull { it.id == focusedId } ?: state.stars.first()
+                val openSummary = { onOpenDetail(character.id, focused.id) }
                 MemoryOrbit(state.stars, focused, state.count, openSummary, openLibrary, openReview, openFavorites) {
                     focusedId = it
                 }
                 Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                    MemorySummary(focused, state.count, openSummary)
+                    MemorySummary(focused, openSummary)
                 }
             }
         }
@@ -166,20 +217,10 @@ private fun HubAvatar(character: ChatCharacter, overrides: Map<String, String>) 
 private val memoryDate = DateTimeFormatter.ofPattern("M 月 d 日")
 
 @Composable
-private fun MemorySummary(node: MemoryNodeEntity?, count: Int?, onClick: () -> Unit) {
+private fun MemorySummary(node: MemoryNodeEntity, onClick: () -> Unit) {
     val tokens = LocalVisualTheme.current.tokens
-    val caption = when {
-        node != null -> "已确认   ·   ${Instant.ofEpochMilli(node.updatedAt).atZone(ZoneId.systemDefault()).format(memoryDate)}"
-        count == null -> "记忆库"
-        count == 0 -> "记忆收件箱"
-        else -> "已确认   ·   $count 条"
-    }
-    val summary = when {
-        node != null -> node.content.ifBlank { node.title }
-        count == null -> "正在读取记忆…"
-        count == 0 -> "留下第一条记忆，点亮星轨。"
-        else -> "前往记忆库查看"
-    }
+    val caption = "已确认   ·   ${Instant.ofEpochMilli(node.updatedAt).atZone(ZoneId.systemDefault()).format(memoryDate)}"
+    val summary = node.content.ifBlank { node.title }
     Divider(color = tokens.contentPrimary.copy(alpha = 0.12f), thickness = 0.5.dp)
     Column(Modifier.fillMaxWidth().tactileClickable(role = Role.Button, onClick = onClick).padding(vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

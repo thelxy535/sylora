@@ -136,7 +136,7 @@ private fun MemoryCaptureOptions(
                 Column(Modifier.weight(1f)) {
                     Text(option.label, style = MaterialTheme.typography.titleSmall, color = tokens.contentPrimary)
                     Text(when (option) {
-                        MemoryCapturePreference.ASK_FIRST -> "先放进收件箱，由你决定是否保留。"
+                        MemoryCapturePreference.ASK_FIRST -> "先问你，点「记住」后才会保存。"
                         MemoryCapturePreference.AUTO_DAILY_PREFERENCES -> "有明确原话的日常喜好、事实和经历可直接入库。"
                         MemoryCapturePreference.SHARED_EXPERIENCES -> "只有明确的经历可自动入库，其他内容先问你。"
                         MemoryCapturePreference.LOW_DISTURBANCE -> "不自动保存。积累 5 条后才提醒，至少间隔 3 天。"

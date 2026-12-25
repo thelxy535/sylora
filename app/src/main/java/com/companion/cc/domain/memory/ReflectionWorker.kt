@@ -5,7 +5,6 @@ import androidx.hilt.work.HiltWorker
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.companion.cc.data.local.dao.MemoryReviewDao
 import com.companion.cc.data.local.dao.MemorySourceDao
 import com.companion.cc.data.local.dao.ReflectionJobDao
 import com.companion.cc.data.local.database.AppDatabase
@@ -31,7 +30,6 @@ class ReflectionWorker @AssistedInject constructor(
     private val database: AppDatabase,
     private val jobDao: ReflectionJobDao,
     private val sourceDao: MemorySourceDao,
-    private val reviewDao: MemoryReviewDao,
     private val llmClient: ReflectionLlmClient,
     private val proposalWriter: ReflectionProposalWriter,
     private val memoryRepository: MemoryRepository,
@@ -116,7 +114,7 @@ class ReflectionWorker @AssistedInject constructor(
         NotificationHelper.sendMemoryInboxNotification(
             context = applicationContext,
             scopeKey = scopeKey,
-            pendingCount = reviewDao.countPending(scopeKey),
+            pendingCount = memoryRepository.countPending(scopeKey),
             threshold = preference.notificationThreshold,
             cooldownMs = preference.notificationCooldownMs,
             now = System.currentTimeMillis()

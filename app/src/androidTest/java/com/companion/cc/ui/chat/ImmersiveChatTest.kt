@@ -106,7 +106,7 @@ class ImmersiveChatTest {
 
     @Test fun traceAndMessageActionsRemainReachableWithoutAnAssistantBubble() {
         show(withTrace = true)
-        compose.onNodeWithText("本次记忆召回").performClick()
+        compose.onNodeWithText("为什么记得？").performClick()
         compose.runOnIdle { assertEquals(1, traces) }
         compose.onNodeWithText(question.content).performTouchInput { longClick() }
         compose.runOnIdle { assertEquals(question, selected) }
@@ -115,7 +115,7 @@ class ImmersiveChatTest {
         compose.runOnIdle { assertEquals(reply, selected) }
         compose.onNodeWithContentDescription("退出沉浸模式").performClick()
         compose.runOnIdle { user = "another-reader" }
-        compose.onNodeWithText("本次记忆召回").assertDoesNotExist()
+        compose.onNodeWithText("为什么记得？").assertDoesNotExist()
         compose.onNodeWithText(reply.content).assertDoesNotExist()
     }
 

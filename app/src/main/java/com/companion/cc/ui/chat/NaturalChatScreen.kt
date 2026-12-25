@@ -108,6 +108,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun NaturalChatScreen(
+    onOpenModels: () -> Unit,
     companionId: String,
     onNavigateBack: () -> Unit,
     onNavigateToTrace: (String) -> Unit,
@@ -388,12 +389,16 @@ fun NaturalChatScreen(
                     }
                     val notice = when {
                         capture.pending > 0 && capture.saved > 0 -> "已记住 ${capture.saved} 条，另有 ${capture.pending} 条待确认"
-                        capture.pending > 0 -> "${capture.pending} 条已放入记忆收件箱"
+                        capture.pending > 0 -> "有 ${capture.pending} 条内容，想让我记住吗？"
                         capture.saved > 0 -> "已记住 ${capture.saved} 条偏好"
                         else -> "没有新的个人陈述，或这条记忆已处理过"
                     }
                     val result = snackbarHostState.showSnackbar(
-                        message = notice, actionLabel = if (capture.pending + capture.saved > 0) "查看" else null,
+                        message = notice, actionLabel = when {
+                            capture.pending > 0 -> "去选择"
+                            capture.saved > 0 -> "查看"
+                            else -> null
+                        },
                         duration = SnackbarDuration.Short
                     )
                     if (result == SnackbarResult.ActionPerformed) {
@@ -438,6 +443,8 @@ fun NaturalChatScreen(
         FunctionMenu(
             onDismiss = { showMenu = false },
             onSearchClick = { showMenu = false; searchOpen = true },
+            onOpenModels = { showMenu = false; onOpenModels() },
+            onReview = { showMenu = false; onNavigateToReview() },
             onCall = { showMenu = false; voice.openCall() },
             onVoice = { showMenu = false; voice.openVoice() },
             autoPlay = autoPlay,
@@ -776,7 +783,7 @@ internal fun ChatConversation(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 Icon(Icons.Default.History, null, Modifier.size(17.dp), tint)
-                                Text("本次记忆召回", style = MaterialTheme.typography.labelSmall, color = tint)
+                                Text("为什么记得？", style = MaterialTheme.typography.labelSmall, color = tint)
                                 Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint)
                             }
                         }
@@ -1281,6 +1288,8 @@ private fun PopupActionRow(
  */
 @Composable
 private fun FunctionMenu(
+    onOpenModels: () -> Unit,
+    onReview: () -> Unit,
     onDismiss: () -> Unit,
     onCall: () -> Unit,
     onVoice: () -> Unit,
@@ -1319,12 +1328,14 @@ private fun FunctionMenu(
                     fontWeight = FontWeight.SemiBold,
                 )
                 PopupActionRow(Icons.Default.Search, "搜索聊天记录", onSearchClick, colors.ink)
+                PopupActionRow(Icons.Default.Download, "本地模型推荐与下载", onOpenModels, colors.ink)
                 PopupActionRow(Icons.Default.Call, "语音通话", onCall, colors.ink)
                 PopupActionRow(Icons.Default.RecordVoiceOver, "角色声音", onVoice, colors.ink)
                 PopupActionRow(if (autoPlay) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                     if (autoPlay) "关闭自动朗读" else "本次聊天自动朗读", onToggleAutoPlay, colors.ink)
-                PopupActionRow(Icons.Default.AccountTree, "记忆树", onMemoryClick, colors.ink)
-                if (onTraceClick != null) PopupActionRow(Icons.Default.History, "本次记忆召回", onTraceClick, colors.ink)
+                PopupActionRow(Icons.Default.Inbox, "要记住吗？", onReview, colors.ink)
+                PopupActionRow(Icons.Default.AccountTree, "管理记忆", onMemoryClick, colors.ink)
+                if (onTraceClick != null) PopupActionRow(Icons.Default.History, "为什么记得？", onTraceClick, colors.ink)
                 PopupActionRow(Icons.Default.Favorite, "收藏夹", onFavoritesClick, colors.ink)
                 PopupActionRow(Icons.Default.BarChart, "数据统计", onStatsClick, colors.ink)
                 PopupActionRow(Icons.Default.Storage, "数据管理", onDataClick, colors.ink)

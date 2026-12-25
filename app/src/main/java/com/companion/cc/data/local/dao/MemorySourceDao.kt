@@ -32,6 +32,9 @@ interface MemorySourceDao {
     @Query("SELECT * FROM memory_sources s WHERE s.scopeKey = :scopeKey AND s.id = :id AND $CURRENT_SOURCE")
     suspend fun currentSource(scopeKey: String, id: String): MemorySourceEntity?
 
+    @Query("SELECT s.id FROM memory_sources s WHERE s.scopeKey = :scopeKey AND s.id IN (:ids) AND $CURRENT_SOURCE")
+    suspend fun currentIds(scopeKey: String, ids: List<String>): List<String>
+
     @Query("SELECT * FROM memory_sources s WHERE s.scopeKey = :scopeKey AND s.occurredAt <= :occurredAt AND $CURRENT_SOURCE ORDER BY occurredAt DESC, id DESC LIMIT :limit")
     suspend fun findRecentBefore(scopeKey: String, occurredAt: Long, limit: Int): List<MemorySourceEntity>
 

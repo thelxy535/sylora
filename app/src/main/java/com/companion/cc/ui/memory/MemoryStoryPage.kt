@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -28,6 +30,7 @@ import com.companion.cc.domain.memory.StoryMessage
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.ui.theme.CompactGlassSurface
 import com.companion.cc.ui.theme.LocalVisualTheme
+import com.companion.cc.ui.theme.tactileClickable
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -50,7 +53,9 @@ private val timeFormat = DateTimeFormatter.ofPattern("M 月 d 日 HH:mm")
 private fun Long.localTime() = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).format(timeFormat)
 
 @Composable
-internal fun MemoryStoryMenu(story: MemoryStory?, open: (StorySection) -> Unit) {
+internal fun MemoryStoryMenu(
+    story: MemoryStory?, pendingCount: Int, review: () -> Unit, favorites: () -> Unit, open: (StorySection) -> Unit
+) {
     val tokens = LocalVisualTheme.current.tokens
     val timeline = StorySection.TIMELINE
     CompactGlassSurface(Modifier.fillMaxWidth(), onClick = { open(timeline) }) {
@@ -60,12 +65,27 @@ internal fun MemoryStoryMenu(story: MemoryStory?, open: (StorySection) -> Unit) 
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(timeline.title, style = MaterialTheme.typography.titleLarge, color = tokens.contentPrimary)
                 Caption(when {
-                    story == null -> "查看时间线"
+                    story == null -> "按日期回看聊天和回忆"
                     story.days.isEmpty() -> "从第一句聊天开始"
-                    else -> "聊过 ${story.chatDays} 天  ·  ${story.memories.size} 条有效记忆"
+                    else -> "聊过 ${story.chatDays} 天  ·  记住了 ${story.memories.size} 件事"
                 })
             }
             Icon(Icons.Outlined.ChevronRight, null, tint = tokens.contentSecondary)
+        }
+    }
+    if (pendingCount > 0) {
+        Spacer(Modifier.height(12.dp))
+        val colors = MaterialTheme.colorScheme
+        CompactGlassSurface(Modifier.fillMaxWidth(), fillOverride = colors.primaryContainer, onClick = review) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Outlined.Inbox, null, tint = colors.onPrimaryContainer)
+                Column(Modifier.weight(1f)) {
+                    Text("要记住吗？", style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
+                    Text("$pendingCount 条待确认", style = MaterialTheme.typography.bodyMedium, color = colors.onPrimaryContainer)
+                }
+                Icon(Icons.Outlined.ChevronRight, null, tint = colors.onPrimaryContainer)
+            }
         }
     }
     Spacer(Modifier.height(12.dp))
@@ -91,8 +111,27 @@ internal fun MemoryStoryMenu(story: MemoryStory?, open: (StorySection) -> Unit) 
         }
     }
     Spacer(Modifier.height(16.dp))
-    val management = StorySection.MANAGEMENT
-    MemoryLink(management.title, management.icon) { open(management) }
+    if (pendingCount == 0) MemoryLink("记忆偏好与稍后确认", Icons.Outlined.Inbox, onClick = review)
+    MemoryDisclosure("更多选项") {
+        MemoryLink("收藏", Icons.Outlined.BookmarkBorder, onClick = favorites)
+        val management = StorySection.MANAGEMENT
+        MemoryLink(management.title, management.icon) { open(management) }
+    }
+}
+
+@Composable
+internal fun MemoryDisclosure(label: String, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val tokens = LocalVisualTheme.current.tokens
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+        .tactileClickable(role = Role.Button) { expanded = !expanded }
+        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = tokens.contentSecondary)
+        Icon(if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+            null, tint = tokens.contentSecondary)
+    }
+    if (expanded) content()
 }
 
 @Composable
@@ -131,8 +170,8 @@ internal fun MemoryStoryPage(
                         timeline(days, detail, original)
                     }
                     section == StorySection.TIMELINE -> {
-                        item { Caption(if (story.days.isEmpty()) "还没有故事。和${character.name}聊聊，或在记忆收件箱确认一条记录。"
-                            else "按聊天和记忆更新日期倒序排列，仅在本机整理，不会写入新记忆。") }
+                        item { Caption(if (story.days.isEmpty()) "还没有故事。和${character.name}聊聊吧。"
+                            else "最近的故事排在前面。只在本机回顾，不会新增记忆。") }
                         timeline(story.days, detail, original)
                     }
                     section == StorySection.ALBUM -> {
@@ -248,8 +287,10 @@ private fun MemoryItem(record: StoryMemory, detail: (String) -> Unit, original: 
         }
         Caption("$subject · ${node.updatedAt.localTime()} 更新")
         Text(node.content)
-        record.messageId?.let { OriginalLink(it, original) }
-        TextButton(onClick = { detail(node.id) }) { Text("记忆详情与来源") }
+        MemoryDisclosure("记忆详情与来源") {
+            record.messageId?.let { OriginalLink(it, original) }
+            TextButton(onClick = { detail(node.id) }) { Text("查看记忆详情") }
+        }
     }
 }
 

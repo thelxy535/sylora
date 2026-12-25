@@ -104,7 +104,7 @@ class MemoryReviewViewModel @Inject constructor(
             repository.observeDeferredReviews(owner.scope)
         ) { pending, deferred -> MemoryReviewState.Content(pending, deferred) }
             .catch {
-                owner.error = "无法加载审核列表"
+                owner.error = "暂时无法读取待确认的记忆"
                 publish(owner)
             }.collect { rows ->
                 owner.pending = rows.reviews
@@ -235,7 +235,7 @@ class MemoryReviewViewModel @Inject constructor(
             reason.startsWith("Memory review is already resolved") -> "这条记忆已被处理，请刷新列表"
             reason.startsWith("Accepted memory node is missing") -> "已保留的记忆节点缺失"
             reason.startsWith("Memory source not found in scope") -> "记忆来源缺失"
-            else -> "无法更新记忆收件箱，请稍后重试"
+            else -> "无法更新记忆，请稍后重试"
         }
     }
 

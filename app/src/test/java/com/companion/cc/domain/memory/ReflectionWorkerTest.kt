@@ -85,7 +85,7 @@ class ReflectionWorkerTest {
             .setWorkerFactory(object : WorkerFactory() {
                 override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker =
                     ReflectionWorker(appContext, workerParameters, identity, db, db.reflectionJobDao(), db.memorySourceDao(),
-                        reviews, ReflectionLlmClient(router), writer, AppModule.provideMemoryRepository(db), settings, mock())
+                        ReflectionLlmClient(router), writer, AppModule.provideMemoryRepository(db), settings, mock())
             }).build()
         assertEquals(ListenableWorker.Result.success(), worker.doWork())
     }
