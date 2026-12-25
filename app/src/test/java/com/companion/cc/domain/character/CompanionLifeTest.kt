@@ -50,7 +50,7 @@ class CompanionLifeTest {
         ))
         val inner = mock<InnerStateRepository>()
         whenever(inner.load("u", "c")).thenReturn(InnerState(relationshipStage = "亲近", recentAction = "捧着热茶"))
-        val assembler = CharacterReplyAssembler(mock(), EmotionalEngine(), mock(), CharacterBookEngine(), messages, mock(), inner, mock())
+        val assembler = CharacterReplyAssembler(mock(), EmotionalEngine(), mock(), CharacterBookEngine(), messages, mock(), inner, mock(), mock())
         val prompt = assembler.assemble("角色", "u", "c", includeTemperament = false)
         assertTrue(prompt.contains("3 小时"))
         assertTrue(prompt.contains("亲近"))

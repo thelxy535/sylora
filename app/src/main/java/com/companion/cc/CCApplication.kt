@@ -36,6 +36,7 @@ class CCApplication : Application(), Configuration.Provider {
     @Inject lateinit var cleanupProcessor: CharacterCleanupProcessor
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var localInference: Lazy<LocalInferenceEngine>
+    @Inject lateinit var backupScheduler: Lazy<com.companion.cc.data.backup.LocalBackupScheduler>
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -50,10 +51,13 @@ class CCApplication : Application(), Configuration.Provider {
             runCatching { settingsManager.primeCaches() }
         }
         NotificationHelper.createNotificationChannel(this)
-        enqueueCleanupWork()
-        enqueueProactiveWork()
-        enqueueReflectionWork()
-        enqueueNarrativeEvolutionWork()
+        applicationScope.launch {
+            enqueueCleanupWork()
+            enqueueProactiveWork()
+            enqueueReflectionWork()
+            enqueueNarrativeEvolutionWork()
+            backupScheduler.get().sync()
+        }
         applicationScope.launch {
             runCatching { currentUserProvider.requireUserId() }
                 .getOrNull()

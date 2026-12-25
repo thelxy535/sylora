@@ -25,6 +25,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -41,9 +44,40 @@ import com.companion.cc.ui.designsystem.bubbleLongPress
 import com.companion.cc.ui.theme.LocalVisualCustomization
 import com.companion.cc.ui.theme.LocalVisualTheme
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+internal enum class ScenePeriod(val label: String) {
+    Dawn("清晨"), Day("白昼"), Sunset("黄昏"), Night("夜晚");
+
+    companion object {
+        fun at(hour: Int) = when (hour) {
+            in 5..8 -> Dawn
+            in 9..16 -> Day
+            in 17..19 -> Sunset
+            else -> Night
+        }
+    }
+}
+
+@Composable
+private fun currentScene(): ScenePeriod {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scene by produceState(ScenePeriod.at(LocalTime.now().hour), lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                val now = LocalTime.now()
+                value = ScenePeriod.at(now.hour)
+                delay((60L - now.second) * 1000L)
+            }
+        }
+    }
+    return scene
+}
 
 /** The stage occupies only the viewport between the shared header and composer. */
 @Composable
@@ -57,7 +91,25 @@ internal fun ImmersiveChat(
     onMessageLongPress: (Message) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BoxWithConstraints(modifier.clipToBounds().semantics { paneTitle = "沉浸模式" }
+    val scene = currentScene()
+    val colors = MaterialTheme.colorScheme
+    val light = when (scene) {
+        ScenePeriod.Dawn -> colors.tertiary
+        ScenePeriod.Day -> colors.primary
+        ScenePeriod.Sunset -> lerp(colors.tertiary, Color(0xFFFF914D), 0.52f)
+        ScenePeriod.Night -> lerp(colors.primary, Color(0xFF38418B), 0.55f)
+    }
+    BoxWithConstraints(modifier.clipToBounds().semantics { paneTitle = "沉浸模式 · ${scene.label}" }
+        .drawWithCache {
+            val x = when (scene) {
+                ScenePeriod.Dawn -> 0.16f
+                ScenePeriod.Sunset -> 0.84f
+                else -> 0.5f
+            }
+            val glow = Brush.radialGradient(listOf(light.copy(alpha = 0.17f), Color.Transparent),
+                center = Offset(size.width * x, size.height * 0.18f), radius = size.maxDimension.coerceAtLeast(1f) * 0.8f)
+            onDrawBehind { drawRect(glow) }
+        }
         .staggerRise(played = true, index = 0, durationMillis = AuroraDuration.Select)) {
         val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
         val sideBySide = maxWidth > maxHeight * 1.3f
@@ -91,6 +143,7 @@ internal fun ImmersiveChat(
         ).padding(top = minOf(40.dp, dialogueHeight * .18f)) else Modifier
         StageDialogue(
             name = name,
+            period = scene,
             latest = latest,
             stream = stream,
             replying = replying,
@@ -185,6 +238,7 @@ private val stageClock = DateTimeFormatter.ofPattern("HH:mm")
 @Composable
 private fun StageDialogue(
     name: String,
+    period: ScenePeriod,
     latest: Message?,
     stream: ActiveStreamState?,
     replying: Boolean,
@@ -213,6 +267,7 @@ private fun StageDialogue(
     BoxWithConstraints(modifier.then(actions)) {
         val line = with(LocalDensity.current) { body.lineHeight.toDp() }
         val compact = maxHeight < 48.dp + line * 2
+        val showPeriod = maxWidth >= 260.dp && line <= 36.dp
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!compact) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -225,6 +280,9 @@ private fun StageDialogue(
                             stageClock.format(Instant.ofEpochMilli(stored.timestamp).atZone(ZoneId.systemDefault()))
                         }
                         Text("/    $time", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
+                    if (showPeriod) {
+                        Text(period.label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
                 }
             }

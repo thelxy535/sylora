@@ -25,14 +25,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.companion.cc.ui.components.SwitchTrack
-import com.companion.cc.ui.components.V9PMIconButton
 import com.companion.cc.ui.designsystem.pressResponse
 import com.companion.cc.ui.designsystem.selectionMotion
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,6 +38,7 @@ import coil.compose.AsyncImage
 import com.companion.cc.ui.components.ThemeModeV7
 import com.companion.cc.ui.components.V9PMDialogSurface
 import com.companion.cc.ui.designsystem.MaterialStyle
+import com.companion.cc.ui.onboarding.useSingleColumn
 import com.companion.cc.ui.theme.LocalFontScale
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.ui.theme.TactileIntensityPreference
@@ -65,9 +64,7 @@ private enum class Panel { RESET, FONT, MATERIAL, ACCENT, TACTILE }
 @Composable
 internal fun AppearanceSettings(
     viewModel: SettingsViewModel,
-    materialStyle: String,
-    characterName: String?,
-    onImages: () -> Unit
+    materialStyle: String
 ) {
     val theme by viewModel.themeMode.collectAsStateWithLifecycle()
     val font by viewModel.fontSize.collectAsStateWithLifecycle()
@@ -78,10 +75,8 @@ internal fun AppearanceSettings(
     var previousEffects by rememberSaveable { mutableStateOf(VisualEffectsPreference.AUTO) }
     val close = { panel = null }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Normal, color = tokens.contentPrimary)
-            V9PMIconButton(Icons.Outlined.Restore, "恢复默认外观", { panel = Panel.RESET }, size = 40.dp)
+        TextButton(onClick = { panel = Panel.RESET }, modifier = Modifier.align(Alignment.End)) {
+            Text("恢复默认外观")
         }
         Column(Modifier.selectableGroup()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -96,19 +91,18 @@ internal fun AppearanceSettings(
                         color = if (system) tokens.contentPrimary else tokens.contentSecondary)
                 }
             }
-            for (row in 0..1) {
-                if (row == 1) Spacer(Modifier.height(14.dp))
+            val columns = if (stackedSettings()) 1 else 2
+            for (row in palettes.indices step columns) {
+                if (row > 0) Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (column in 0..1) {
-                        val palette = palettes[row * 2 + column]
+                    for (column in 0 until columns) {
+                        val palette = palettes[row + column]
                         val mode = palette.name.lowercase()
                         PaletteCard(palette, mode, theme == mode, Modifier.weight(1f)) { viewModel.saveThemeMode(mode) }
                     }
                 }
             }
         }
-        SettingsHeading("自定义")
-        AppearanceLink(Icons.Outlined.Image, "角色图与背景", characterName, onImages)
         SettingsHeading("阅读与交互")
         AppearanceLink(Icons.Outlined.Title, "正文字号", fonts.find { it.first == font }?.second ?: "标准") { panel = Panel.FONT }
         AppearanceSwitch(Icons.Outlined.Camera, "精简材质", materialStyle == "MATTE", viewModel::setSimpleMaterial)
@@ -181,8 +175,12 @@ internal fun SettingsHeading(title: String) {
 }
 
 @Composable
+private fun stackedSettings() = useSingleColumn(LocalConfiguration.current.screenWidthDp,
+    LocalDensity.current.fontScale * LocalFontScale.current)
+
+@Composable
 internal fun AppearanceLink(icon: ImageVector, title: String, value: String?, onClick: () -> Unit) {
-    val stacked = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale * LocalFontScale.current > 1.3f
+    val stacked = stackedSettings()
     AppearanceRow(icon, title, Modifier.tactileClickable(role = Role.Button, onClick = onClick), if (stacked) value else null) {
         if (!stacked && !value.isNullOrBlank()) Text(value, Modifier.widthIn(max = 100.dp), maxLines = 1,
             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,

@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.ui.chat.NaturalChatScreen
 import com.companion.cc.ui.companion.CompanionDetailScreen
 import com.companion.cc.ui.data.ImmersiveDataManagementScreen
@@ -37,12 +38,20 @@ import com.companion.cc.ui.memory.MemoryLibraryScreen
 import com.companion.cc.ui.memory.MemoryDetailScreen
 import com.companion.cc.ui.memory.MemoryRetrievalTraceScreen
 import com.companion.cc.ui.memory.MemoryHubScreen
+import com.companion.cc.ui.onboarding.SetupAction
 import com.companion.cc.ui.settings.SettingsScreen
 import com.companion.cc.ui.splash.SplashScreen
 import com.companion.cc.ui.stats.ImmersiveStatsScreen
 import com.companion.cc.ui.theme.VisualRoute
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.theme.VisualScene
+
+private fun NavHostController.openMessage(character: ChatCharacter, messageId: String) {
+    val route = if (character.isCustom()) Screen.CustomCharacterChat.createRoute(character.id)
+        else Screen.Chat.createRoute(character.id)
+    navigate(route)
+    currentBackStackEntry?.savedStateHandle?.set("initialMessageId", messageId)
+}
 
 @Composable
 fun NavGraph(
@@ -88,25 +97,25 @@ fun NavGraph(
         }
     ) {
         composable(Screen.Splash.route) {
-            SplashScreen(
-                onNavigateToHome = {
-                    val destination = openMemoryInboxCompanionId
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let(Screen.MemoryReview::createRoute)
-                        ?: openCompanionId
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let(Screen.Chat::createRoute)
-                        ?: Screen.Home.route
-                    navController.navigate(destination) {
-                        popUpTo(Screen.Splash.route) { inclusive = true }
-                    }
+            val deepLink = openMemoryInboxCompanionId?.takeIf { it.isNotBlank() }
+                ?.let(Screen.MemoryReview::createRoute)
+                ?: openCompanionId?.takeIf { it.isNotBlank() }?.let(Screen.Chat::createRoute)
+            SplashScreen(hasDeepLink = deepLink != null) { action ->
+                if (navController.currentDestination?.route != Screen.Splash.route) return@SplashScreen
+                navController.navigate(deepLink ?: Screen.Home.route) {
+                    popUpTo(Screen.Splash.route) { inclusive = true }
                 }
-            )
+                if (action != null && deepLink == null) {
+                    navController.navigate(Screen.Settings.route)
+                    navController.currentBackStackEntry?.savedStateHandle?.set("setupAction", action)
+                }
+            }
         }
 
         composable(Screen.Home.route) {
             VisualScene(route = VisualRoute.HOME) {
                 ImmersiveHomeScreen(
+                    onMessageSelected = navController::openMessage,
                     onCompanionSelected = { companionId ->
                         navController.navigate(Screen.Chat.createRoute(companionId))
                     },
@@ -130,6 +139,9 @@ fun NavGraph(
             }
             VisualScene(route = VisualRoute.CHAT, companionId = companionId) {
                 NaturalChatScreen(
+                    initialMessageId = androidx.compose.runtime.remember(backStackEntry) {
+                        backStackEntry.savedStateHandle.remove<String>("initialMessageId")
+                    },
                     companionId = companionId,
                     onNavigateBack = { navController.navigateUp() },
                      onNavigateToMemory = { navController.navigateSafely(Screen.Memory.createRoute(companionId)) },
@@ -143,15 +155,19 @@ fun NavGraph(
             }
         }
 
-        composable(Screen.Settings.route) {
+        composable(Screen.Settings.route) { entry ->
             VisualScene(route = VisualRoute.UTILITY) {
-                SettingsScreen()
+                val setup = androidx.compose.runtime.remember(entry) {
+                    entry.savedStateHandle.remove<SetupAction>("setupAction")
+                }
+                SettingsScreen(initialSetup = setup)
             }
         }
 
         composable(Screen.MemoryHub.route) {
             VisualScene(route = VisualRoute.UTILITY) {
                 MemoryHubScreen(
+                    onOpenMessage = navController::openMessage,
                     onOpenMemory = { id -> navController.navigate(Screen.MemoryLibrary.createRoute(id)) },
                     onOpenTree = { id -> navController.navigate(Screen.Memory.createRoute(id)) },
                     onOpenReview = { id -> navController.navigate(Screen.MemoryReview.createRoute(id)) },
@@ -319,7 +335,19 @@ fun NavGraph(
             VisualScene(route = VisualRoute.UTILITY, companionId = companionId) {
                 CompanionDetailScreen(
                     companionId = companionId,
-                    onNavigateBack = { navController.navigateUp() }
+                    onNavigateBack = { navController.navigateUp() },
+                    onStartChat = { id ->
+                        val previous = navController.previousBackStackEntry
+                        val previousId = when (previous?.destination?.route) {
+                            Screen.Chat.route -> previous.arguments?.getString("companionId")
+                            Screen.CustomCharacterChat.route -> previous.arguments?.getString("characterId")
+                            else -> null
+                        }
+                        if (previousId == id) navController.navigateUp()
+                        else navController.navigateSafely(Screen.Chat.createRoute(id))
+                    },
+                    onEditCharacter = { navController.navigateSafely(Screen.CharacterEdit.createRoute(it)) },
+                    extraActions = { com.companion.cc.ui.exchange.ContentExchangeEntry(it.id) }
                 )
             }
         }
@@ -329,15 +357,14 @@ fun NavGraph(
                 com.companion.cc.ui.character.CharacterListScreen(
                     onNavigateBack = { navController.navigateUp() },
                     onCreateCharacter = { navController.navigate(Screen.CharacterCreate.route) },
+                    onOpenDetail = { navController.navigateSafely(Screen.CompanionDetail.createRoute(it)) },
                     onEditCharacter = { characterId ->
                         navController.navigate(Screen.CharacterEdit.createRoute(characterId))
                     },
                     onDeleteCharacter = { characterId ->
                         navController.navigate(Screen.CharacterFarewell.createRoute(characterId))
                     },
-                    onStartChat = { characterId ->
-                        navController.navigate(Screen.CustomCharacterChat.createRoute(characterId))
-                    }
+                    onStartChat = { navController.navigateSafely(Screen.Chat.createRoute(it)) }
                 )
             }
         }
@@ -388,6 +415,9 @@ fun NavGraph(
             }
             VisualScene(route = VisualRoute.CHAT, companionId = characterId) {
                 NaturalChatScreen(
+                    initialMessageId = androidx.compose.runtime.remember(backStackEntry) {
+                        backStackEntry.savedStateHandle.remove<String>("initialMessageId")
+                    },
                     companionId = characterId,
                     onNavigateBack = { navController.navigateUp() },
                     onNavigateToMemory = { navController.navigateSafely(Screen.Memory.createRoute(characterId)) },

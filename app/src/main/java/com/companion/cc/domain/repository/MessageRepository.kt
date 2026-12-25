@@ -57,7 +57,8 @@ interface MessageRepository {
         limit: Int = 20
     ): List<Message> = searchMessages(userId, companionId, query).first()
 
-    fun getAllMessages(userId: String): Flow<List<Message>>
+    /** Includes archived conversation branches. Never use for display, prompts or statistics. */
+    suspend fun backupMessages(userId: String): List<Message>
 
     suspend fun saveMessage(message: Message)
     suspend fun saveMessages(messages: List<Message>)

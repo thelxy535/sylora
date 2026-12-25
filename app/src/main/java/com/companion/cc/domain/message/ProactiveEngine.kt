@@ -37,7 +37,8 @@ object ProactiveEngine {
         quietHoursEnd: Int = 8,
         rhythm: CompanionRhythm = CompanionRhythm(),
         innerState: InnerState = InnerState(),
-        tone: ProactiveTone = ProactiveTone.NEUTRAL
+        tone: ProactiveTone = ProactiveTone.NEUTRAL,
+        confirmedOccasion: Boolean = false
     ): ProactiveDecision {
         // 1) 粘人度基础需求
         val base = temperament.clinginess
@@ -63,7 +64,7 @@ object ProactiveEngine {
 
         val elapsed = sinceLastChatMs.coerceAtLeast(0L)
         val newRelationship = innerState.relationshipStage == "初识"
-        val needsSpace = innerState.relationshipStage == "需要修复" || state.attitude == Attitude.COLD
+        val needsSpace = innerState.contactPaused || innerState.relationshipStage == "需要修复" || state.attitude.isUpsetOrCold()
         val tooSoon = elapsed < maxOf(tone.waitHours, if (newRelationship) 12 else 2) * HOUR_MS
         val inQuietHours = rhythm.isRestingAt(nowHour.toFloat()) || isInQuietHours(nowHour, quietHoursStart, quietHoursEnd)
         val relationship = when {
@@ -91,7 +92,8 @@ object ProactiveEngine {
         val fatigue = (0.45f - minOf(innerState.energy, state.energy)).coerceAtLeast(0f) * 0.3f +
             innerState.sleepDebt * 0.1f + (state.stress - 0.6f).coerceAtLeast(0f) * 0.2f +
             if (waking || windingDown) 0.12f else 0f
-        val intensity = (base + moodBoost + attitudeAdjust + relationship + recency + socialImpulse + interaction - fatigue)
+        val occasion = if (confirmedOccasion) 0.15f else 0f
+        val intensity = (base + moodBoost + attitudeAdjust + relationship + recency + socialImpulse + interaction + occasion - fatigue)
             .coerceIn(0f, 1f)
         val batteryPenalty = ((rhythm.socialBattery - innerState.socialBattery).coerceAtLeast(0f) * 0.35f)
         val batteryFactor = if (innerState.socialBattery < 0.25f) 0.45f else 1f
@@ -113,6 +115,7 @@ object ProactiveEngine {
             } else {
                 "有点想开口，但怕打扰你，先忍住了"
             }
+            confirmedOccasion -> "今天有对方确认过的安排，轻轻打气，不问结果"
             recent && tone == ProactiveTone.GENTLE -> "想留下一点轻松的陪伴，不问近况"
             newRelationship -> "想从自己的日常里分享一件小事，慢慢熟悉"
             unfinished -> "上次有一点没说完，想接着告诉你"

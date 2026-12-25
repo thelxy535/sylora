@@ -4,34 +4,34 @@ import com.companion.cc.data.local.entity.ScheduleEntity
 import kotlinx.coroutines.CancellationException
 
 enum class ScheduleWorkResult { SUCCESS, RETRY }
+enum class ScheduleDelivery { SENT, DEFER, MISSED, INVALIDATED }
+
+/** Apply only in the transaction that validated the due row and inserted the message. */
+internal fun ScheduleEntity.afterDelivery(delivery: ScheduleDelivery, now: Long): ScheduleEntity? {
+    if (delivery == ScheduleDelivery.DEFER || delivery == ScheduleDelivery.INVALIDATED) return null
+    val status = when {
+        recurrence == "DAILY" -> "ACTIVE"
+        delivery == ScheduleDelivery.MISSED -> "MISSED"
+        prompt.startsWith("【承诺】") -> "FULFILLED"
+        else -> "COMPLETED"
+    }
+    val next = if (recurrence == "DAILY") maxOf(nextRunAt, now) + 86_400_000L else nextRunAt
+    return copy(status = status, nextRunAt = next, updatedAt = now)
+}
 
 class ScheduleWorkRunner(
     private val loadDue: suspend (Long) -> List<ScheduleEntity>,
-    private val execute: suspend (ScheduleEntity) -> Unit,
-    private val markCompleted: suspend (ScheduleEntity) -> Unit
+    private val execute: suspend (ScheduleEntity) -> ScheduleDelivery
 ) {
-    suspend fun run(now: Long): ScheduleWorkResult {
-        return try {
-            loadDue(now).forEach { schedule ->
-                execute(schedule)
-                // 承诺类（prompt 以【承诺】开头）执行后标记 FULFILLED，其余沿用原语义
-                val status = when {
-                    schedule.prompt.startsWith("【承诺】") -> "FULFILLED"
-                    schedule.recurrence == "ONCE" -> "COMPLETED"
-                    else -> "ACTIVE"
-                }
-                val nextRunAt = if (schedule.recurrence == "DAILY") {
-                    maxOf(schedule.nextRunAt, now) + 86_400_000L
-                } else {
-                    schedule.nextRunAt
-                }
-                markCompleted(schedule.copy(status = status, nextRunAt = nextRunAt, updatedAt = now))
-            }
-            ScheduleWorkResult.SUCCESS
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            ScheduleWorkResult.RETRY
+    suspend fun run(now: Long): ScheduleWorkResult = try {
+        var retry = false
+        for (schedule in loadDue(now)) {
+            if (execute(schedule) == ScheduleDelivery.DEFER) retry = true
         }
+        if (retry) ScheduleWorkResult.RETRY else ScheduleWorkResult.SUCCESS
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        ScheduleWorkResult.RETRY
     }
 }

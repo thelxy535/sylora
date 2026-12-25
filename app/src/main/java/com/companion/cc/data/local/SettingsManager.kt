@@ -44,6 +44,8 @@ import kotlinx.coroutines.flow.first
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+internal data class ConversationPreferences(val readAt: Long, val pinned: Boolean = false, val muted: Boolean = false)
+
 @Singleton
 class SettingsManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -122,7 +124,8 @@ class SettingsManager @Inject constructor(
         val QUIET_HOURS_END = intPreferencesKey("quiet_hours_end")
         val VISUAL_CUSTOMIZATION = stringPreferencesKey("visual_customization")
         val USER_AVATAR = stringPreferencesKey("user_avatar")  // 用户头像 URL
-        val COMPANION_AVATAR_PREFIX = "companion_avatar_"  // AI 伴侣头像前缀
+        const val COMPANION_AVATAR_PREFIX = "companion_avatar_"
+        val AVATAR_MIGRATED = booleanPreferencesKey("account_avatars_migrated")
         const val CONVERSATION_READ_AT_PREFIX = "conversation_read_at_"
     }
 
@@ -143,6 +146,16 @@ class SettingsManager @Inject constructor(
             if (userId == null) {
                 userId = generateUserId()
                 preferences[Keys.USER_ID] = requireNotNull(userId)
+            }
+            if (preferences[Keys.AVATAR_MIGRATED] != true) {
+                val prefix = avatarPrefix(requireNotNull(userId))
+                preferences.asMap().entries.filter { it.key.name.startsWith(Keys.COMPANION_AVATAR_PREFIX) }
+                    .forEach { (key, value) ->
+                        val id = key.name.removePrefix(Keys.COMPANION_AVATAR_PREFIX)
+                        preferences[stringPreferencesKey(prefix + id)] = value as String
+                        preferences.remove(stringPreferencesKey(key.name))
+                    }
+                preferences[Keys.AVATAR_MIGRATED] = true
             }
         }
         return requireNotNull(userId)
@@ -478,12 +491,25 @@ class SettingsManager @Inject constructor(
         }
     }
 
-    /** Last timestamp the user opened a companion conversation. */
-    fun conversationReadAtFlow(userId: String, companionId: String): Flow<Long> {
-        val key = longPreferencesKey(
-            "${Keys.CONVERSATION_READ_AT_PREFIX}${userId}_${companionId}"
-        )
-        return context.dataStore.data.map { preferences -> preferences[key] ?: 0L }
+    internal fun conversationPreferences(userId: String, companionId: String): Flow<ConversationPreferences> {
+        val scope = MemoryScopeKey.forCharacter(userId, companionId)
+        val read = longPreferencesKey("${Keys.CONVERSATION_READ_AT_PREFIX}${userId}_${companionId}")
+        val pin = booleanPreferencesKey("pinned:$scope")
+        val mute = booleanPreferencesKey("muted:$scope")
+        return context.dataStore.data.map {
+            ConversationPreferences(it[read] ?: 0L, it[pin] == true, it[mute] == true)
+        }.distinctUntilChanged()
+    }
+
+    suspend fun isConversationMuted(userId: String, companionId: String): Boolean =
+        conversationPreferences(userId, companionId).first().muted
+
+    internal suspend fun updateConversation(userId: String, companionId: String, pinned: Boolean? = null, muted: Boolean? = null) {
+        val scope = MemoryScopeKey.forCharacter(userId, companionId)
+        context.dataStore.edit { data ->
+            if (pinned != null) data[booleanPreferencesKey("pinned:$scope")] = pinned
+            if (muted != null) data[booleanPreferencesKey("muted:$scope")] = muted
+        }
     }
 
     suspend fun saveConversationReadAt(userId: String, companionId: String, timestamp: Long) {
@@ -538,36 +564,25 @@ class SettingsManager @Inject constructor(
         }
     }
 
-    /**
-     * 获取 AI 伴侣头像 URL
-     */
-    fun getCompanionAvatarFlow(companionId: String): Flow<String?> {
-        val key = stringPreferencesKey("${Keys.COMPANION_AVATAR_PREFIX}$companionId")
-        return context.dataStore.data.map { preferences ->
-            preferences[key]
-        }
-    }
+    private fun avatarPrefix(owner: String) = "avatar:${owner.length}:$owner:"
 
-    /**
-     * 保存 AI 伴侣头像
-     */
-    /** V9PM：全部伴侣自定义头像（companionId -> url），供主页/列表统一解析 */
-    val companionAvatarOverridesFlow: Flow<Map<String, String>> = context.dataStore.data.map { preferences ->
-        preferences.asMap()
-            .entries.filter { it.key.name.startsWith(Keys.COMPANION_AVATAR_PREFIX) }
-            .associate { it.key.name.removePrefix(Keys.COMPANION_AVATAR_PREFIX) to (it.value as? String ?: "") }
-    }
+    fun getCompanionAvatarFlow(companionId: String): Flow<String?> = context.dataStore.data.map { prefs ->
+        val owner = prefs[Keys.USER_ID] ?: return@map null
+        prefs[stringPreferencesKey(avatarPrefix(owner) + companionId)]
+    }.distinctUntilChanged()
 
-    suspend fun saveCompanionAvatar(companionId: String, avatarUrl: String?) {
-        val key = stringPreferencesKey("${Keys.COMPANION_AVATAR_PREFIX}$companionId")
-        context.dataStore.edit { preferences ->
-            if (avatarUrl != null) {
-                preferences[key] = avatarUrl
-                Logger.d("SettingsManager", "伴侣 $companionId 头像已保存")
-            } else {
-                preferences.remove(key)
-                Logger.d("SettingsManager", "伴侣 $companionId 头像已清除")
-            }
+    val companionAvatarOverridesFlow: Flow<Map<String, String>> = context.dataStore.data.map { prefs ->
+        val owner = prefs[Keys.USER_ID] ?: return@map emptyMap<String, String>()
+        val prefix = avatarPrefix(owner)
+        prefs.asMap().entries.asSequence().filter { it.key.name.startsWith(prefix) }
+            .associate { it.key.name.removePrefix(prefix) to it.value as String }
+    }.distinctUntilChanged()
+
+    suspend fun saveCompanionAvatar(owner: String, companionId: String, avatarUrl: String?) {
+        val key = stringPreferencesKey(avatarPrefix(owner) + companionId)
+        context.dataStore.edit { prefs ->
+            if (prefs[Keys.USER_ID] != owner) return@edit
+            if (avatarUrl == null) prefs.remove(key) else prefs[key] = avatarUrl
         }
     }
 
@@ -587,9 +602,11 @@ class SettingsManager @Inject constructor(
         val capabilityPrefix = "capability:$scope:"
         val exactKeys = setOf(
             "memory_capture:${MemoryScopeKey.forCharacter(userId, characterId)}",
+            "pinned:${MemoryScopeKey.forCharacter(userId, characterId)}",
+            "muted:${MemoryScopeKey.forCharacter(userId, characterId)}",
             "emotion_$scope",
             "inner_state_$scope",
-            "${Keys.COMPANION_AVATAR_PREFIX}$characterId",
+            avatarPrefix(userId) + characterId,
             "${Keys.CONVERSATION_READ_AT_PREFIX}${userId}_${characterId}"
         )
         context.dataStore.edit { preferences ->

@@ -31,8 +31,22 @@ class SettingsLocalModeTest {
     @get:Rule val main = MainDispatcherRule()
 
     @Test
-    fun `missing local catalog entry does not trigger provider lookup until explicit cloud switch`() = runTest(main.dispatcher) {
-        val selection = MutableStateFlow<String?>("missing")
+    fun `opening guide with a saved key does not contact cloud or enable any model`() = runTest(main.dispatcher) {
+        val selection = MutableStateFlow<String?>(null)
+        val providers = mock<AIProviderManager>()
+        val viewModel = createViewModel(selection, providers)
+        try {
+            runCurrent()
+            assertTrue(requireNotNull(viewModel.modelLibrary.value).cloud)
+            verify(providers, never()).getCurrentConfig()
+            viewModel.loadCloudModels()
+            verify(providers).getCurrentConfig()
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    private fun createViewModel(selection: MutableStateFlow<String?>, providers: AIProviderManager): SettingsViewModel {
         val settings = mock<SettingsManager>()
         whenever(settings.localModelIdFlow).thenReturn(selection)
         whenever(settings.apiKeyFlow).thenReturn(flowOf("saved"))
@@ -53,8 +67,14 @@ class SettingsLocalModeTest {
         whenever(visuals.customizationFlow).thenReturn(emptyFlow())
         val models = mock<LocalModelRepository>()
         whenever(models.observeModels()).thenReturn(flowOf(emptyList()))
+        return SettingsViewModel(settings, models, providers, mock(), mock(), visuals, mock())
+    }
+
+    @Test
+    fun `missing local catalog entry does not trigger provider lookup until explicit cloud switch`() = runTest(main.dispatcher) {
+        val selection = MutableStateFlow<String?>("missing")
         val providers = mock<AIProviderManager>()
-        val viewModel = SettingsViewModel(settings, models, providers, mock(), mock(), visuals, mock())
+        val viewModel = createViewModel(selection, providers)
         try {
             runCurrent()
             assertFalse(requireNotNull(viewModel.modelLibrary.value).cloud)

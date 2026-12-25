@@ -303,6 +303,9 @@ class MemoryRepositoryTest {
             proposalHash = "proposal-hash-1",
             createdAt = 1L
         )
+        database.messageDao().insertMessage(com.companion.cc.data.local.entity.MessageEntity(
+            requireNotNull(source.messageId), "user-1", "character-1", "user", source.contentSnapshot, source.occurredAt
+        ))
         database.memorySourceDao().insert(source)
         database.memoryReviewDao().insert(review)
         val repository = MemoryRepository(
@@ -372,6 +375,9 @@ class MemoryRepositoryTest {
             proposalHash = "proposal-hash-idempotent",
             createdAt = 1L
         )
+        database.messageDao().insertMessage(com.companion.cc.data.local.entity.MessageEntity(
+            requireNotNull(source.messageId), "user-1", "character-1", "user", source.contentSnapshot, source.occurredAt
+        ))
         database.memorySourceDao().insert(source)
         database.memoryReviewDao().insert(review)
         val repository = MemoryRepository(

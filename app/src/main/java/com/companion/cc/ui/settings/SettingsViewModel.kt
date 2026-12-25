@@ -18,6 +18,7 @@ import com.companion.cc.domain.repository.LocalModelRepository
 import com.companion.cc.domain.model.VisionServiceMode
 import com.companion.cc.domain.model.VisualCustomization
 import com.companion.cc.domain.usecase.StreamSendMessageUseCase
+import com.companion.cc.ui.onboarding.PresetState
 import com.companion.cc.ui.theme.TactileIntensityPreference
 import com.companion.cc.ui.theme.VisualEffectsPreference
 import com.companion.cc.util.ErrorMessageHelper
@@ -185,13 +186,50 @@ class SettingsViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            modelLibrary.map { it?.cloud == true }.distinctUntilChanged().collectLatest { cloud ->
-                // getCurrentConfig performs a remote /models request, even for a saved key.
-                if (cloud) {
-                    val config = providerManager.getCurrentConfig()
-                    _currentProvider.value = config?.provider
-                    _availableModels.value = config?.availableModels.orEmpty()
+            // Opening settings or the guide must not send a saved key to /models.
+            modelLibrary.filterNotNull().map { it.cloud }.distinctUntilChanged().drop(1).collectLatest { cloud ->
+                if (cloud) loadCloudModels() else {
+                    _currentProvider.value = null
+                    _availableModels.value = emptyList()
                 }
+            }
+        }
+    }
+
+    private val _loadingModels = MutableStateFlow(false)
+    internal val loadingModels = _loadingModels.asStateFlow()
+
+    internal suspend fun loadCloudModels() {
+        if (_loadingModels.value || settingsManager.localModelIdFlow.first() != null) return
+        _loadingModels.value = true
+        try {
+            val config = providerManager.getCurrentConfig()
+            if (settingsManager.localModelIdFlow.first() != null) return
+            _currentProvider.value = config?.provider
+            _availableModels.value = config?.availableModels.orEmpty()
+        } finally {
+            _loadingModels.value = false
+        }
+    }
+
+    private val _preset = MutableStateFlow(PresetState.READY)
+    internal val preset = _preset.asStateFlow()
+
+    internal fun clearPresetFeedback() {
+        if (_preset.value != PresetState.SAVING) _preset.value = PresetState.READY
+    }
+
+    internal fun applySafePreset() {
+        if (_preset.value == PresetState.SAVING) return
+        _preset.value = PresetState.SAVING
+        viewModelScope.launch {
+            _preset.value = try {
+                settingsManager.saveNotificationsEnabled(false)
+                settingsManager.setSimpleMaterial(true)
+                visualCustomizationManager.update { it.copy(effectsPreference = VisualEffectsPreference.REDUCED) }
+                PresetState.SAVED
+            } catch (_: IOException) {
+                PresetState.FAILED
             }
         }
     }
@@ -607,7 +645,7 @@ class SettingsViewModel @Inject constructor(
 
     fun saveCompanionAvatar(companionId: String, avatarUrl: String?) {
         viewModelScope.launch {
-            settingsManager.saveCompanionAvatar(companionId, avatarUrl)
+            settingsManager.saveCompanionAvatar(settingsManager.getOrCreateUserId(), companionId, avatarUrl)
             android.util.Log.d("SettingsViewModel", "伴侣 $companionId 头像已保存")
         }
     }

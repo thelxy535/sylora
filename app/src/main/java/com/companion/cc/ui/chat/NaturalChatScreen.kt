@@ -65,6 +65,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.domain.chat.dialogueBubbles
 import com.companion.cc.ui.theme.FluxImmersiveBackdrop
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.ResolvedCharacterAvatar
@@ -74,8 +75,8 @@ import com.companion.cc.domain.model.companions
 import com.companion.cc.domain.message.MessageContentParser
 import com.companion.cc.ui.chat.components.EmotionalStatsDialog
 import com.companion.cc.ui.chat.components.EmotionalTimelineDialog
-import com.companion.cc.ui.chat.components.TTSSpeakingIndicator
-import com.companion.cc.ui.chat.components.VoiceListeningIndicator
+import com.companion.cc.ui.voice.VoicePlaybackBar
+import com.companion.cc.ui.voice.rememberChatVoice
 import com.companion.cc.ui.components.TagSelectionDialog
 import com.companion.cc.ui.components.TagManagementDialog
 import com.companion.cc.ui.components.V9PMDialogSurface
@@ -116,14 +117,20 @@ fun NaturalChatScreen(
     onNavigateToData: () -> Unit = {},
     onNavigateToFavorites: () -> Unit = {},
     onNavigateToCompanionDetail: () -> Unit = {},
-    viewModel: ChatViewModel = hiltViewModel()
+    viewModel: ChatViewModel = hiltViewModel(),
+    initialMessageId: String? = null
 ) {
     // 初始化时传递角色信息到 ViewModel（单参数调用）
     LaunchedEffect(companionId) {
         viewModel.setCharacter(companionId)
     }
 
-    val messages by viewModel.messages.collectAsState()
+    val latest by viewModel.messages.collectAsStateWithLifecycle()
+    val window by viewModel.window.collectAsStateWithLifecycle()
+    val focusId by viewModel.focusId.collectAsStateWithLifecycle()
+    val messages = window ?: latest
+    val canAppend by viewModel.canAppend.collectAsStateWithLifecycle()
+    val failed by viewModel.failedDraft.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsState()
     val error by viewModel.error.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
@@ -137,6 +144,21 @@ fun NaturalChatScreen(
     val currentCharacter by viewModel.currentCharacter.collectAsState()
     val portraitViewModel: PortraitViewModel = hiltViewModel()
     val userId by portraitViewModel.userId.collectAsStateWithLifecycle()
+    val owner by viewModel.owner.collectAsStateWithLifecycle()
+    if (owner.isBlank() || owner != userId) return
+    LaunchedEffect(owner, companionId, initialMessageId) {
+        if (!initialMessageId.isNullOrBlank()) viewModel.locate(initialMessageId)
+    }
+    val quotes by produceState<Map<String, Message>>(emptyMap(), owner, companionId, messages) {
+        value = emptyMap()
+        try {
+            value = viewModel.quotes(messages)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The original message may have been removed. Keep the conversation usable.
+        }
+    }
     val character = currentCharacter?.takeIf {
         it.id == companionId && !characterMissing && (it !is ChatCharacter.Custom || it.userId == userId)
     }
@@ -156,11 +178,13 @@ fun NaturalChatScreen(
     // 图片选择状态
     var selectedImageUri by remember(userId, companionId, isLocalModel) { mutableStateOf<Uri?>(null) }
 
+    var pickerOwner by remember(owner, companionId, isLocalModel) { mutableStateOf(false) }
     // 图片选择器（相册）
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        if (!isLocalModel) selectedImageUri = uri
+        if (pickerOwner && !isLocalModel) selectedImageUri = uri
+        pickerOwner = false
     }
 
     // 发送/回复状态是唯一的 typing 来源，避免依赖不会更新的时间戳变量
@@ -170,28 +194,25 @@ fun NaturalChatScreen(
     // V9PM 状态本地化：emotionalState 由 EmoMiniBar 内部收集（重组局部化）
     // V9PM 状态本地化：conversationStats 由 EmotionalStatsDialog 内部收集
     val isListening by viewModel.isListening.collectAsState()
-    val isSpeaking by viewModel.isSpeaking.collectAsState()
+    val autoPlay by viewModel.autoPlayTTS.collectAsStateWithLifecycle()
     val materialName by viewModel.materialStyle.collectAsStateWithLifecycle()
     val material = remember(materialName) {
         MaterialStyle.entries.firstOrNull { it.name == materialName } ?: MaterialStyle.GLASS
     }
 
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarHostState = remember(owner, companionId) { SnackbarHostState() }
     val context = LocalContext.current
 
-    var inputText by remember { mutableStateOf("") }
-
-    // 加载草稿
-    LaunchedEffect(companionId) {
-        inputText = viewModel.getDraft(companionId)
-    }
-
-    // 保存草稿（输入变化时自动保存）
-    LaunchedEffect(inputText) {
+    var inputText by remember(owner, companionId) { mutableStateOf(viewModel.getDraft(companionId)) }
+    val voice = rememberChatVoice(viewModel, owner, companionId, character?.name ?: companionId) { text ->
+        inputText += text
         viewModel.saveDraft(companionId, inputText)
     }
-
+    var reply by remember(owner, companionId) { mutableStateOf<Message?>(null) }
+    var editing by remember(owner, companionId) { mutableStateOf<Message?>(null) }
+    var branches by remember(owner, companionId) { mutableStateOf<Message?>(null) }
+    var searchOpen by remember(owner, companionId) { mutableStateOf(false) }
     var selectedMessage by remember(userId, companionId) { mutableStateOf<Message?>(null) }
     var showMenu by remember(userId, companionId) { mutableStateOf(false) }
     val latestTrace by viewModel.latestMemoryRetrievalTrace.collectAsStateWithLifecycle()
@@ -237,7 +258,7 @@ fun NaturalChatScreen(
         emotion = viewModel.emotionalState,
         life = viewModel.life,
         messages = messages,
-        activeStream = activeStream,
+        activeStream = activeStream.takeIf { window == null },
         latestStreamingMessageId = latestStreamingMessageId,
         isLoading = isLoading,
         shouldShowTyping = shouldShowTyping,
@@ -252,22 +273,15 @@ fun NaturalChatScreen(
                 showTimelineDialog = true
             }
         },
-        onMessageLongPress = { selectedMessage = it },
+        onMessageLongPress = { if (it.id != latestStreamingMessageId) selectedMessage = it },
         snackbarHostState = snackbarHostState,
-        onTraceClick = openTrace,
+        onTraceClick = if (window == null) openTrace else null,
+        focusId = focusId,
+        quotes = quotes,
+        onLocate = viewModel::locate,
+        onLatest = viewModel::showLatest,
         composer = { immersive ->
-                // 语音输入指示器
-                if (isListening) {
-                    VoiceListeningIndicator()
-                }
-
-                // TTS 播放指示器
-                if (isSpeaking) {
-                    TTSSpeakingIndicator(
-                        onStop = { viewModel.stopSpeaking() }
-                    )
-                }
-
+                VoicePlaybackBar(voice)
                 if (characterMissing) {
                     Text(
                         text = "角色不存在或无权访问",
@@ -279,47 +293,37 @@ fun NaturalChatScreen(
                     )
                 }
 
+                ComposerStatus(reply, failed, isLoading, canAppend,
+                    onCancelReply = { reply = null }, onStop = viewModel::stopSending,
+                    onRetry = viewModel::retryLastMessage, onDiscard = viewModel::discardFailure)
                 ChatInputBar(
                     message = inputText,
-                    onMessageChange = { inputText = it },
+                    onMessageChange = { inputText = it; viewModel.saveDraft(companionId, it) },
                     onSend = {
-                        // 根据是否有图片选择不同的发送方法
-                        val imageUri = selectedImageUri
-                        if (imageUri != null) {
-                            // 发送带图片的消息
-                            val accepted = viewModel.sendMessageWithImage(companionId, inputText, imageUri)
-                            if (accepted) {
-                                selectedImageUri = null
-                                inputText = ""
-                                viewModel.clearDraft(companionId)
-                            }
-                        } else if (inputText.isNotBlank()) {
-                            // 发送纯文字消息
-                            val accepted = viewModel.sendMessage(companionId, inputText)
-                            if (accepted) {
-                                inputText = ""
-                                viewModel.clearDraft(companionId)
-                            }
+                        val image = selectedImageUri
+                        val accepted = if (image == null) viewModel.sendMessage(companionId, inputText, reply?.id)
+                            else viewModel.sendMessageWithImage(companionId, inputText, image, reply?.id)
+                        if (accepted) {
+                            selectedImageUri = null
+                            inputText = ""
+                            reply = null
+                            viewModel.clearDraft(companionId)
                         }
                     },
                     onImageClick = {
                         // 打开图片选择器
+                        pickerOwner = true
                         imagePickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
-                    onVoiceClick = {
-                        if (isListening) {
-                            viewModel.stopVoiceInput()
-                        } else {
-                            viewModel.startVoiceInput()
-                        }
-                    },
+                    onVoiceClick = voice::toggleInput,
                     selectedImageUri = selectedImageUri,
-                    showImageButton = !isLocalModel,
+                    showImageButton = !isLocalModel && !isLoading,
                     onClearImage = { selectedImageUri = null },
                     isSending = isLoading,
-                    enabled = !characterMissing,
+                    allowSend = failed == null && (!isLoading || canAppend && selectedImageUri == null),
+                    enabled = !characterMissing && character != null,
                     showVoiceButton = true,
                     isListening = isListening,
                     material = material,
@@ -328,11 +332,37 @@ fun NaturalChatScreen(
         }
     )
 
+    if (searchOpen) HistorySearchDialog(viewModel) {
+        searchOpen = false
+        viewModel.clearSearch()
+    }
+    editing?.let { row ->
+        EditMessageDialog(row, onDismiss = { editing = null }) { content ->
+            if (viewModel.editMessage(row.id, content, companionId)) {
+                editing = null
+                reply = null
+            }
+        }
+    }
+    branches?.let { row ->
+        BranchDialog(row, viewModel, onDismiss = { branches = null }) { alternative ->
+            viewModel.switchBranch(row.id, alternative.id)
+            branches = null
+            reply = null
+        }
+    }
+
     // 消息操作菜单
     selectedMessage?.let { message ->
         MessageActionsMenu(
             message = message,
             onDismiss = { selectedMessage = null },
+            onReply = { reply = message; selectedMessage = null },
+            onPlay = { selectedMessage = null; voice.play(message) },
+            canRevise = !isLoading && failed == null,
+            onEdit = { editing = message; selectedMessage = null },
+            onGenerate = { reply = null; viewModel.regenerate(message.id); selectedMessage = null },
+            onBranches = { branches = message; selectedMessage = null },
             onCopy = {
                 clipboardManager.setText(AnnotatedString(message.content))
                 selectedMessage = null
@@ -343,9 +373,7 @@ fun NaturalChatScreen(
             onDelete = {
                 viewModel.deleteMessage(message.id)
                 selectedMessage = null
-                scope.launch {
-                    snackbarHostState.showSnackbar("消息已删除")
-                }
+                if (reply?.id == message.id) reply = null
             },
             onProposeMemory = {
                 selectedMessage = null
@@ -409,6 +437,11 @@ fun NaturalChatScreen(
         BackHandler { showMenu = false }
         FunctionMenu(
             onDismiss = { showMenu = false },
+            onSearchClick = { showMenu = false; searchOpen = true },
+            onCall = { showMenu = false; voice.openCall() },
+            onVoice = { showMenu = false; voice.openVoice() },
+            autoPlay = autoPlay,
+            onToggleAutoPlay = { viewModel.setAutoPlayTTS(!autoPlay); showMenu = false },
             onMemoryClick = { showMenu = false; onNavigateToMemory() },
             onTraceClick = openTrace,
             onStatsClick = { showMenu = false; onNavigateToStats() },
@@ -546,6 +579,10 @@ internal fun ChatConversation(
     onMessageLongPress: (Message) -> Unit,
     snackbarHostState: SnackbarHostState,
     onTraceClick: (() -> Unit)? = null,
+    focusId: String? = null,
+    quotes: Map<String, Message> = emptyMap(),
+    onLocate: ((String) -> Unit)? = null,
+    onLatest: (() -> Unit)? = null,
     composer: @Composable ColumnScope.(Boolean) -> Unit
 ) {
     // Key the choice to the account and character, not to an asynchronously loaded album.
@@ -565,6 +602,8 @@ internal fun ChatConversation(
             hudOpen = false
         } else if (immersive) {
             immersive = false
+        } else if (focusId != null && onLatest != null) {
+            onLatest()
         } else if (!isExiting) {
             isExiting = true
             focus.clearFocus()
@@ -590,10 +629,24 @@ internal fun ChatConversation(
     val stream = activeStream?.takeIf {
         userId != null && it.companionId == companionId && (latest == null || currentTurn != null)
     }
-    LaunchedEffect(immersive, latestId, stream?.sequence, shouldShowTyping) {
-        if (!immersive && latestId != null && (latestId != lastListId || shouldShowTyping)) {
-            listState.scrollToItem(0)
+    val nearLatest by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
+    var leftList by remember(userId, companionId) { mutableStateOf(false) }
+    var wasFocused by remember(userId, companionId) { mutableStateOf(false) }
+    val typingItem = focusId == null && shouldShowTyping && stream?.text.isNullOrBlank()
+    LaunchedEffect(focusId, immersive, latestId, typingItem) {
+        if (focusId != null) {
+            immersive = false
+            wasFocused = true
+            val index = messages.indexOfLast { it.id == focusId }
+            if (index >= 0) listState.scrollToItem(messages.lastIndex - index)
+        } else if (immersive) {
+            leftList = true
+        } else {
+            if (wasFocused || latestId != lastListId && (nearLatest || leftList || latest?.role == MessageRole.USER) ||
+                typingItem && nearLatest) listState.scrollToItem(0)
             lastListId = latestId
+            leftList = false
+            wasFocused = false
         }
     }
 
@@ -613,7 +666,7 @@ internal fun ChatConversation(
                     immersive = immersive,
                     expanded = hudOpen,
                     onToggleHud = { focus.clearFocus(); hudOpen = !hudOpen },
-                    onToggleMode = { hudOpen = false; immersive = !immersive },
+                    onToggleMode = { hudOpen = false; if (focusId != null) onLatest?.invoke(); immersive = !immersive },
                     onNavigateBack = onBack,
                     onMenuClick = { focus.clearFocus(); hudOpen = false; onMenuClick() },
                     onAvatarLongPress = onAvatarLongPress,
@@ -694,14 +747,23 @@ internal fun ChatConversation(
                 // Room can still hold the previous owner's snapshot while the new query starts.
                 // Dispose its lazy composition immediately, including cached trace and message actions.
                 if (portrait != null) PortraitStage(portrait, emotion, shouldShowTyping, currentTurn)
+                if (focusId != null || !nearLatest) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (focusId != null) "历史消息" else "正在查看较早消息", Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = {
+                            if (focusId != null) onLatest?.invoke() else exitScope.launch { listState.scrollToItem(0) }
+                        }) { Text("回到最新") }
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = conversationArea,
                     contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
                     reverseLayout = true
                 ) {
-                    if (shouldShowTyping && stream?.text.isNullOrBlank()) {
-                        item { TypingIndicator() }
+                    if (typingItem) {
+                        item(contentType = "typing") { TypingIndicator() }
                     }
                     // A trace identifies a retrieval, not a message or a count of cited memories.
                     if (onTraceClick != null && !shouldShowTyping && currentTurn?.role == MessageRole.ASSISTANT &&
@@ -719,7 +781,8 @@ internal fun ChatConversation(
                             }
                         }
                     }
-                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id }) { index, message ->
+                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id },
+                        contentType = { _, message -> message.role }) { index, message ->
                         if (message.userId != userId || message.companionId != companionId) return@itemsIndexed
                         // A Room placeholder stays blank even after the first stream chunk arrives.
                         val streamText = stream?.takeIf { it.assistantMessageId == message.id }?.text
@@ -729,7 +792,9 @@ internal fun ChatConversation(
 
                         val showTimeDivider = index == messages.size - 1 ||
                             message.timestamp - messages[messages.size - index - 2].timestamp > 2L * 3_600_000L
-                        Column {
+                        val highlight = if (message.id == focusId) Modifier.background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) else Modifier
+                        Column(highlight) {
                             if (showTimeDivider) {
                                 Box(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -749,7 +814,9 @@ internal fun ChatConversation(
                                 userAvatar = userAvatar,
                                 onLongPress = { onMessageLongPress(message) },
                                 shouldStream = message.id == latestStreamingMessageId,
-                                streamText = streamText
+                                streamText = streamText,
+                                quote = quotes[message.replyToId],
+                                onLocate = onLocate
                             )
                         }
                     }
@@ -864,7 +931,9 @@ private fun MessageBubble(
     userAvatar: String?,
     onLongPress: () -> Unit,
     shouldStream: Boolean = false,
-    streamText: String? = null
+    streamText: String? = null,
+    quote: Message? = null,
+    onLocate: ((String) -> Unit)? = null
 ) {
     val isUser = message.role == MessageRole.USER
     val visualTheme = LocalVisualTheme.current
@@ -931,7 +1000,24 @@ private fun MessageBubble(
                 }
             }
             if (isUser && !message.imageUrl.isNullOrBlank()) MessageImage(message, motion)
-            if (visibleDialogue.isNotBlank()) MarkdownText(text = visibleDialogue, color = colors.onSurface)
+            if (message.replyToId != null) {
+                Text(quote?.let { "引用 · ${it.content.ifBlank { "图片" }}" } ?: "原消息不可用",
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(colors.onSurface.copy(alpha = 0.06f))
+                        .clickable(enabled = quote != null && onLocate != null) { quote?.let { onLocate?.invoke(it.id) } }
+                        .padding(10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            if (isUser) {
+                if (visibleDialogue.isNotBlank()) MarkdownText(text = visibleDialogue, color = colors.onSurface)
+            } else {
+                val paragraphs = remember(visibleDialogue) { dialogueBubbles(visibleDialogue) }
+                paragraphs.forEach { paragraph ->
+                    Box(Modifier.clip(RoundedCornerShape(5.dp, 20.dp, 20.dp, 20.dp))
+                        .background(visualTheme.tokens.glass.compactFill).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        MarkdownText(text = paragraph, color = colors.onSurface)
+                    }
+                }
+            }
             if (!isUser && !shouldStream && actionText.isNotBlank()) {
                 Text(actionText, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
@@ -1007,6 +1093,7 @@ internal fun ChatInputBar(
     onImageClick: () -> Unit = {},
     onVoiceClick: () -> Unit = {},
     isSending: Boolean,
+    allowSend: Boolean = !isSending,
     enabled: Boolean = true,
     showVoiceButton: Boolean = false,
     showImageButton: Boolean = true,
@@ -1020,7 +1107,7 @@ internal fun ChatInputBar(
     val visual = LocalVisualTheme.current
     val night = visual.tokens.backdrop.isDark
     val editing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val canSend = enabled && !isSending && (message.isNotBlank() || selectedImageUri != null)
+    val canSend = enabled && allowSend && (message.isNotBlank() || selectedImageUri != null)
     var focused by remember { mutableStateOf(false) }
     val lineHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
     ComposerFrame(material, focused) {
@@ -1084,8 +1171,8 @@ internal fun ChatInputBar(
             Box(Modifier.size(48.dp).semantics { role = Role.Button }.clip(CircleShape).then(send)
                 .background(colors.onSurface.copy(alpha = if (canSend) 1f else 0.72f)),
                 contentAlignment = Alignment.Center) {
-                Icon(if (isSending) Icons.Default.HourglassTop else Icons.Default.ArrowUpward,
-                    contentDescription = if (isSending) "正在发送" else "发送",
+                Icon(if (isSending && !canSend) Icons.Default.HourglassTop else Icons.Default.ArrowUpward,
+                    contentDescription = if (isSending && !canSend) "正在发送" else "发送",
                     tint = colors.surface,
                     modifier = Modifier.size(21.dp))
             }
@@ -1114,6 +1201,12 @@ private fun MessageActionsMenu(
     message: Message,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
+    onReply: () -> Unit,
+    onPlay: () -> Unit,
+    canRevise: Boolean,
+    onEdit: () -> Unit,
+    onGenerate: () -> Unit,
+    onBranches: () -> Unit,
     onDelete: () -> Unit,
     onMarkImportant: () -> Unit,
     onProposeMemory: () -> Unit,
@@ -1130,6 +1223,15 @@ private fun MessageActionsMenu(
                 color = colors.ink, style = MaterialTheme.typography.titleMedium)
             Text(remember(message.timestamp) { formatTime(message.timestamp) }, Modifier.padding(horizontal = 14.dp),
                 color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
+            PopupActionRow(Icons.Default.Reply, "引用回复", onReply, colors.ink)
+            if (message.role == MessageRole.ASSISTANT && message.content.isNotBlank()) {
+                PopupActionRow(Icons.Default.VolumeUp, "朗读消息", onPlay, colors.ink)
+            }
+            if (canRevise && message.origin == "chat") {
+                if (message.role == MessageRole.USER) PopupActionRow(Icons.Default.Edit, "编辑并重新发送", onEdit, colors.ink)
+                else PopupActionRow(Icons.Default.Refresh, "重新生成", onGenerate, colors.ink)
+                PopupActionRow(Icons.Default.AccountTree, "切换分支", onBranches, colors.ink)
+            }
             PopupActionRow(Icons.Default.ContentCopy, "复制消息", onCopy, colors.ink)
             PopupActionRow(
                 if (message.isFavorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -1145,7 +1247,7 @@ private fun MessageActionsMenu(
             }
             PopupActionRow(Icons.Default.Label, "添加标签", onAddTag, colors.ink)
             PopupActionRow(Icons.Default.Share, "分享消息", onShare, colors.ink)
-            PopupActionRow(Icons.Default.Delete, "删除消息", onDelete, MaterialTheme.colorScheme.error)
+            if (canRevise) PopupActionRow(Icons.Default.Delete, "删除消息", onDelete, MaterialTheme.colorScheme.error)
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                 Text("取消", color = colors.inkMuted)
             }
@@ -1180,6 +1282,11 @@ private fun PopupActionRow(
 @Composable
 private fun FunctionMenu(
     onDismiss: () -> Unit,
+    onCall: () -> Unit,
+    onVoice: () -> Unit,
+    autoPlay: Boolean,
+    onToggleAutoPlay: () -> Unit,
+    onSearchClick: () -> Unit,
     onMemoryClick: () -> Unit,
     onTraceClick: (() -> Unit)?,
     onStatsClick: () -> Unit,
@@ -1211,6 +1318,11 @@ private fun FunctionMenu(
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+                PopupActionRow(Icons.Default.Search, "搜索聊天记录", onSearchClick, colors.ink)
+                PopupActionRow(Icons.Default.Call, "语音通话", onCall, colors.ink)
+                PopupActionRow(Icons.Default.RecordVoiceOver, "角色声音", onVoice, colors.ink)
+                PopupActionRow(if (autoPlay) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    if (autoPlay) "关闭自动朗读" else "本次聊天自动朗读", onToggleAutoPlay, colors.ink)
                 PopupActionRow(Icons.Default.AccountTree, "记忆树", onMemoryClick, colors.ink)
                 if (onTraceClick != null) PopupActionRow(Icons.Default.History, "本次记忆召回", onTraceClick, colors.ink)
                 PopupActionRow(Icons.Default.Favorite, "收藏夹", onFavoritesClick, colors.ink)

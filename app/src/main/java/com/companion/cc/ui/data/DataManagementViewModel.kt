@@ -11,9 +11,6 @@ import com.companion.cc.data.local.repository.MemoryCapsuleV2Transfer
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.memory.MemoryScopeKey
-import com.companion.cc.domain.usecase.ExportDataUseCase
-import com.companion.cc.domain.usecase.ImportDataUseCase
-import com.companion.cc.domain.usecase.ImportResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,9 +44,7 @@ class DataManagementViewModel @Inject constructor(
     private val memoryNodeDao: MemoryNodeDao,
     private val currentUserProvider: CurrentUserProvider,
     @ApplicationContext private val context: Context,
-    private val capsuleTransfer: MemoryCapsuleV2Transfer,
-    private val exportDataUseCase: ExportDataUseCase,
-    private val importDataUseCase: ImportDataUseCase
+    private val capsuleTransfer: MemoryCapsuleV2Transfer
 ) : ViewModel() {
     private var storageJob: Job? = null
 
@@ -62,8 +57,6 @@ class DataManagementViewModel @Inject constructor(
     private val _pendingCapsuleExport = MutableStateFlow<CapsuleExport?>(null)
     val pendingCapsuleExport: StateFlow<CapsuleExport?> = _pendingCapsuleExport.asStateFlow()
 
-    private val _pendingDataExport = MutableStateFlow<CapsuleExport?>(null)
-    val pendingDataExport: StateFlow<CapsuleExport?> = _pendingDataExport.asStateFlow()
 
     private val _lastCapsuleImportReport = MutableStateFlow<MemoryCapsuleV2Importer.Report?>(null)
     val lastCapsuleImportReport: StateFlow<MemoryCapsuleV2Importer.Report?> =
@@ -167,55 +160,6 @@ class DataManagementViewModel @Inject constructor(
         }
     }
 
-    fun exportData() {
-        viewModelScope.launch {
-            _isProcessing.value = true
-            try {
-                val json = exportDataUseCase()
-                _pendingDataExport.value = CapsuleExport(
-                    fileName = "cc_switch_export_${System.currentTimeMillis()}.json",
-                    json = json
-                )
-            } catch (e: Exception) {
-                android.util.Log.e("DataManagementVM", "导出失败", e)
-                _resultMessage.value = "导出失败: ${e.message}"
-            } finally {
-                _isProcessing.value = false
-            }
-        }
-    }
-
-    /** 导入由 SAF 读取的 JSON 数据。 */
-    fun importData(jsonData: String) {
-        viewModelScope.launch {
-            _isProcessing.value = true
-            try {
-                when (val result = importDataUseCase(jsonData)) {
-                    is ImportResult.Success -> {
-                        val parts = buildList {
-                            add("${result.messagesImported} 条消息")
-                            if (result.charactersImported > 0) add("${result.charactersImported} 个角色")
-                            if (result.memoriesImported > 0) add("${result.memoriesImported} 条记忆")
-                            if (result.messagesSkipped > 0) add("跳过 ${result.messagesSkipped} 条已存在消息")
-                            if (result.ownerRebound) add("已绑定到当前本地身份")
-                            result.settingsError?.let { add("连接设置未完全恢复：$it") }
-                            result.memoryError?.let { add("部分记忆未恢复：$it") }
-                        }
-                        _resultMessage.value = "成功导入 " + parts.joinToString("，")
-                    }
-                    is ImportResult.Error -> {
-                        _resultMessage.value = "导入失败: ${result.message}"
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("DataManagementVM", "导入失败", e)
-                _resultMessage.value = "导入失败: ${e.message}"
-            } finally {
-                _isProcessing.value = false
-            }
-        }
-    }
-
     /**
      * 重置设置
      */
@@ -238,31 +182,9 @@ class DataManagementViewModel @Inject constructor(
         _pendingCapsuleExport.value = null
     }
 
-    fun consumePendingDataExport() {
-        _pendingDataExport.value = null
-    }
 
     fun clearResultMessage() {
         _resultMessage.value = null
-    }
-
-    companion object {
-        fun validateImportOwner(
-            payloadUserId: String,
-            currentUserId: String
-        ): Result<Unit> = runCatching {
-            val payload = payloadUserId.trim()
-            val current = currentUserId.trim()
-            require(payload.isNotBlank()) {
-                "导入数据缺少用户标识"
-            }
-            require(current.isNotBlank()) {
-                "当前用户标识为空"
-            }
-            require(payload == current) {
-                "导入数据属于其他用户"
-            }
-        }
     }
 
     private fun formatFileSize(size: Long): String {

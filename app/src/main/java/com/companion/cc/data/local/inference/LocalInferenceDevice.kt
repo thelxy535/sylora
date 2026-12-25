@@ -1,5 +1,6 @@
 package com.companion.cc.data.local.inference
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -35,12 +36,19 @@ internal enum class InferenceHeat {
     }
 }
 
-internal data class InferenceConditions(val processors: Int, val heat: InferenceHeat, val batteryTenths: Int?) {
-    val threads = heat.threads(processors)
+internal data class InferenceConditions(
+    val processors: Int,
+    val heat: InferenceHeat,
+    val batteryTenths: Int?,
+    val powerSave: Boolean = false,
+    val lowRam: Boolean = false
+) {
+    val threads = heat.threads(processors).let { if (powerSave || lowRam) minOf(it, 2) else it }
 }
 
 class LocalInferenceDevice @Inject constructor(@ApplicationContext private val context: Context) {
     private val power = context.getSystemService(PowerManager::class.java)
+    internal val lowRam = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
     private val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
     internal val cpu = if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != Build.UNKNOWN) {
         Build.SOC_MODEL
@@ -63,6 +71,7 @@ class LocalInferenceDevice @Inject constructor(@ApplicationContext private val c
         }
         val tenths = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             ?.takeIf { it != Int.MIN_VALUE && battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) }
-        return InferenceConditions(Runtime.getRuntime().availableProcessors(), InferenceHeat.from(status, tenths), tenths)
+        return InferenceConditions(Runtime.getRuntime().availableProcessors(), InferenceHeat.from(status, tenths),
+            tenths, powerSave = power?.isPowerSaveMode == true, lowRam = lowRam)
     }
 }

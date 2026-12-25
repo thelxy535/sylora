@@ -68,6 +68,7 @@ class ProactiveMessageWorkerTest {
         val identity = mock<CurrentUserProvider>()
         whenever(identity.requireUserId()).thenReturn("u")
         whenever(settings.isNotificationEnabled()).thenReturn(true)
+        whenever(settings.isConversationMuted("u", "c")).thenReturn(false)
         whenever(settings.quietHours()).thenReturn(22 to 8)
         whenever(settings.localModelIdFlow).thenReturn(MutableStateFlow("local"))
         val saved = EmotionalState.default().copy(attitude = Attitude.COLD, timestamp = System.currentTimeMillis() - 72 * HOUR_MS)
@@ -121,6 +122,16 @@ class ProactiveMessageWorkerTest {
         verifyNoInteractions(local)
         whenever(local.stream(any(), any(), any())).thenReturn(flow { emit("书翻到了下一页。") })
         whenever(settings.quietHours()).thenReturn(22 to 8, 14 to 17)
+        worker.checkForContact { now }
+        verify(local).stream(any(), any(), any())
+        assertEquals(listOf(user, reply), messages.getAllMessagesOnce("u", "c"))
+    }
+
+    @Test fun `mute before or during generation prevents a proactive message`() = runBlocking {
+        whenever(settings.isConversationMuted("u", "c")).thenReturn(true, false, false, true)
+        worker.checkForContact { now }
+        verifyNoInteractions(local)
+        whenever(local.stream(any(), any(), any())).thenReturn(flow { emit("想到了一本新书。") })
         worker.checkForContact { now }
         verify(local).stream(any(), any(), any())
         assertEquals(listOf(user, reply), messages.getAllMessagesOnce("u", "c"))

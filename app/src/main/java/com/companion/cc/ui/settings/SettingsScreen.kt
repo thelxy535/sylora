@@ -12,12 +12,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalConfiguration
@@ -26,6 +31,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.cc.domain.model.AIProvider
+import com.companion.cc.ui.memory.MemoryCaptureControl
+import com.companion.cc.ui.onboarding.OnboardingScreen
+import com.companion.cc.ui.onboarding.SetupAction
+import com.companion.cc.ui.update.AppUpdateSection
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.ui.character.CharacterCustomizationViewModel
 import com.companion.cc.ui.chat.PortraitViewModel
@@ -34,13 +44,27 @@ import com.companion.cc.ui.designsystem.materialSurface
 import com.companion.cc.ui.designsystem.pressableV5
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.util.NotificationHelper
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
+    initialSetup: SetupAction? = null,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
+    var pendingSetup by rememberSaveable { mutableStateOf(initialSetup) }
+    var showGuide by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
+    if (showGuide) {
+        OnboardingScreen(firstRun = false, viewModel = viewModel) { action ->
+            viewModel.clearPresetFeedback()
+            pendingSetup = action
+            showGuide = false
+        }
+        return
+    }
     val library by viewModel.modelLibrary.collectAsStateWithLifecycle()
     val cloud = library?.cloud == true
     val apiKey = if (cloud) viewModel.apiKey.collectAsStateWithLifecycle().value else null
@@ -53,7 +77,10 @@ fun SettingsScreen(
     val baseUrl by viewModel.baseUrl.collectAsStateWithLifecycle()
     val model by viewModel.model.collectAsStateWithLifecycle()
     val availableModels by viewModel.availableModels.collectAsStateWithLifecycle()
-    val currentProvider by viewModel.currentProvider.collectAsStateWithLifecycle()
+    val verifiedProvider by viewModel.currentProvider.collectAsStateWithLifecycle()
+    val currentProvider = verifiedProvider ?: remember(apiKey, baseUrl) {
+        apiKey?.takeIf { it.isNotBlank() }?.let { AIProvider.detectProvider(it, baseUrl) }
+    }
     val isValidating by viewModel.isValidating.collectAsStateWithLifecycle()
     val validationMessage by viewModel.validationMessage.collectAsStateWithLifecycle()
     val visionApiKeySaved by viewModel.visionApiKeySaved.collectAsStateWithLifecycle()
@@ -79,14 +106,29 @@ fun SettingsScreen(
     val tactilePref = com.companion.cc.ui.theme.LocalTactileIntensityPreference.current
     val effectTier = LocalVisualTheme.current.effectTier
     val tactile = remember(context) { com.companion.cc.ui.theme.TactileFeedbackController(context) }
-    var notificationPermissionGranted by remember {
-        mutableStateOf(NotificationHelper.canPostNotifications(context))
+    val manager = remember(context) { androidx.core.app.NotificationManagerCompat.from(context) }
+    var notificationPermissionGranted by remember { mutableStateOf(manager.areNotificationsEnabled()) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) notificationPermissionGranted = manager.areNotificationsEnabled()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        notificationPermissionGranted = granted
+    val permissionPrefs = remember(context) { context.getSharedPreferences("notification_access", android.content.Context.MODE_PRIVATE) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationPermissionGranted = manager.areNotificationsEnabled()
+    }
+    fun manageNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !NotificationHelper.canPostNotifications(context) &&
+            !permissionPrefs.getBoolean("requested", false)) {
+            permissionPrefs.edit().putBoolean("requested", true).apply()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }
     }
 
     var apiKeyInput by remember { mutableStateOf(apiKey.orEmpty()) }
@@ -94,6 +136,9 @@ fun SettingsScreen(
     var visionApiKeyInput by remember { mutableStateOf("") }
     var selfHostedPairingCode by remember { mutableStateOf("") }
     var showImages by rememberSaveable { mutableStateOf(false) }
+    var choosingCharacter by rememberSaveable { mutableStateOf(false) }
+    var appearanceOpen by rememberSaveable { mutableStateOf(false) }
+    var privacyOpen by rememberSaveable { mutableStateOf(false) }
     var avatarDialog by rememberSaveable { mutableStateOf<AvatarTarget?>(null) }
     var showQuietHoursDialog by remember { mutableStateOf(false) }
 
@@ -111,15 +156,18 @@ fun SettingsScreen(
         }
     }
 
-    val night = LocalVisualTheme.current.tokens.backdrop.isDark
-    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
-    val listState = rememberLazyListState()
-    LaunchedEffect(expandedSection) {
-        if (expandedSection != null) {
-            val service = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "services" }
-            if (service != null) listState.scrollToItem(service.index)
-        }
+    if (choosingCharacter && character != null) {
+        ChoiceDialog("选择角色", available.map { it.id to it.name }, character.id,
+            onDismiss = { choosingCharacter = false }, onSelect = { selection.value = it })
     }
+    val night = LocalVisualTheme.current.tokens.backdrop.isDark
+    LaunchedEffect(pendingSetup) {
+        val action = pendingSetup ?: return@LaunchedEffect
+        expandedSection = if (action == SetupAction.CLOUD) "api" else "library"
+        listState.scrollToItem(1) // services immediately follows the settings title
+        if (action == SetupAction.CLOUD) pendingSetup = null
+    }
+    val scope = rememberCoroutineScope()
     val gutter = if (LocalConfiguration.current.screenWidthDp < 360) 16.dp else 24.dp
     Box(Modifier.fillMaxSize().padding(top = 48.dp).imePadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -127,22 +175,24 @@ fun SettingsScreen(
             modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp)
         ) {
-            item(key = "appearance") {
-                AppearanceSettings(viewModel, materialStyle, character?.name) { showImages = true }
+            item(key = "title") {
+                Text("设置", Modifier.padding(top = 12.dp).semantics { heading() },
+                    style = MaterialTheme.typography.headlineLarge, color = LocalVisualTheme.current.tokens.contentPrimary)
+                SettingsHeading("对话与模型")
             }
-            item { SettingsHeading("服务") }
             item(key = "services") {
                 V7SGroupCard(night, materialStyle) {
                     V7SRow(
                         title = "对话模式与模型库",
                         subtitle = when {
                             library == null -> "正在读取设置…"
+                            cloud && apiKey.isNullOrBlank() -> "尚未配置 · 下载或导入本地模型"
                             cloud -> "云端 · 本地模型下载、导入与性能测试"
                             else -> "本地 · ${library?.active?.displayName ?: "模型不可用"} · 仅文字"
                         },
                         expanded = expandedSection == "library",
                         night = night,
-                        showDivider = cloud,
+                        showDivider = cloud || expandedSection == "api",
                         onClick = { expandedSection = if (expandedSection == "library") null else "library" }
                     )
                     if (expandedSection == "library") {
@@ -165,10 +215,27 @@ fun SettingsScreen(
                                 onCancel = viewModel::cancelModelImport,
                                 onSelect = viewModel::selectLocalModel,
                                 onDelete = viewModel::deleteLocalModel,
-                                onContextSizeChange = viewModel::setLocalContextSize
+                                onContextSizeChange = viewModel::setLocalContextSize,
+                                setup = pendingSetup,
+                                onSetupHandled = { pendingSetup = null }
                             )
                             LocalPerformanceSection(library?.active,
                                 task is LibraryTask.Copying || task is LibraryTask.Saving || transfer?.busy == true)
+                        }
+                    }
+                    if (!cloud && expandedSection == "api") {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (library == null) {
+                                Text("正在读取对话模式…")
+                            } else {
+                                Text("当前使用本地模型。切换后，对话和相关历史会发送给所选云端服务。")
+                                val task by viewModel.libraryTask.collectAsStateWithLifecycle()
+                                if (task is LibraryTask.Notice) Text((task as LibraryTask.Notice).message)
+                                com.companion.cc.ui.components.V9PMActionButton("切换到云端并配置",
+                                    enabled = task !is LibraryTask.Saving && task !is LibraryTask.Copying,
+                                    onClick = { viewModel.selectLocalModel(null) })
+                                TextButton(onClick = { expandedSection = null }) { Text("保留本地模式") }
+                            }
                         }
                     }
                     if (cloud) {
@@ -200,14 +267,24 @@ fun SettingsScreen(
                         }
                         V7SRow(
                             title = "云端模型",
-                            subtitle = if (availableModels.isNotEmpty()) model else "验证 Key 后自动获取",
+                            subtitle = if (apiKey.isNullOrBlank()) "验证 Key 后获取" else model,
                             expanded = expandedSection == "model",
                             night = night,
-                            onClick = { expandedSection = if (expandedSection == "model") null else "model" }
+                            onClick = {
+                                expandedSection = if (expandedSection == "model") null else "model"
+                                if (expandedSection == "model" && availableModels.isEmpty()) {
+                                    scope.launch { viewModel.loadCloudModels() }
+                                }
+                            }
                         )
                         if (expandedSection == "model") {
                             if (availableModels.isEmpty()) {
-                                Text("请先在「API 与连接」验证密钥。", Modifier.padding(16.dp))
+                                val loading by viewModel.loadingModels.collectAsStateWithLifecycle()
+                                Text(when {
+                                    apiKey.isNullOrBlank() -> "请先在「API 与连接」验证密钥。"
+                                    loading -> "正在读取云端模型列表…"
+                                    else -> "未加载到模型，请重新展开或检查 API 配置。"
+                                }, Modifier.padding(16.dp))
                             } else {
                                 ModelSelectionSection(
                                     selectedModel = model,
@@ -246,26 +323,14 @@ fun SettingsScreen(
                 }
             }
 
-            item { SettingsHeading("通用") }
-            item {
+            item(key = "interaction") {
+                SettingsHeading("角色与互动")
+                AppearanceLink(Icons.Outlined.Image, "角色图与背景", character?.name) { showImages = true }
                 V7SGroupCard(night, materialStyle) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .pressableV5({
-                                if (!notificationPermissionGranted) {
-                                    // 未授权：行点击触发系统授权
-                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                } else {
-                                    // V9PM 修复6：已授权——行点击打开系统通知设置
-                                    context.startActivity(
-                                        android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    )
-                                }
-                            }, isNight = night)
+                            .pressableV5(::manageNotifications, isNight = night)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -273,7 +338,11 @@ fun SettingsScreen(
                             Text("通知", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                if (notificationPermissionGranted) "已开启 · 系统通知正常" else "需系统授权",
+                                when {
+                                    !notificationsOn -> "已关闭"
+                                    notificationPermissionGranted -> "已开启 · 系统通知正常"
+                                    else -> "需系统授权 · 点此开启"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -284,9 +353,7 @@ fun SettingsScreen(
                             onCheckedChange = { want ->
                                 tactile.perform(com.companion.cc.ui.theme.TactileGesture.CLICK, tactilePref, effectTier)
                                 viewModel.saveNotificationsEnabled(want)
-                                if (want && !notificationPermissionGranted) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
+                                if (want && !notificationPermissionGranted) manageNotifications()
                             },
                             enabled = true
                         )
@@ -320,6 +387,46 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+            item(key = "appearance") {
+                SettingsHeading("外观与声音")
+                com.companion.cc.ui.voice.VoiceServiceStatus()
+                V7SGroupCard(night, materialStyle) {
+                    V7SRow("主题与阅读", "配色、字号、材质、动态与触感", appearanceOpen, night,
+                        showDivider = false, onClick = { appearanceOpen = !appearanceOpen })
+                    if (appearanceOpen) {
+                        Box(Modifier.padding(horizontal = 12.dp)) { AppearanceSettings(viewModel, materialStyle) }
+                    }
+                }
+                AppearanceLink(Icons.Outlined.Notifications, "通知声音", "系统设置") {
+                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }
+            }
+            item(key = "privacy") {
+                SettingsHeading("记忆与隐私")
+                if (character != null && userId != null) {
+                    AppearanceLink(Icons.Outlined.Group, "当前角色", character.name) { choosingCharacter = true }
+                    key(userId, character.id) { MemoryCaptureControl(character.id) }
+                }
+                Text("在「记忆」中按角色查看、确认或删除记忆。使用云端对话时，相关记忆可能随上下文发送。",
+                    style = MaterialTheme.typography.bodySmall, color = LocalVisualTheme.current.tokens.contentSecondary)
+            }
+            item(key = "data") {
+                SettingsHeading("数据与备份")
+                V7SGroupCard(night, materialStyle) {
+                    V7SRow("隐私保护与备份恢复", "应用锁、通知隐私、备份和回收站", privacyOpen, night,
+                        showDivider = false, onClick = { privacyOpen = !privacyOpen })
+                    if (privacyOpen) com.companion.cc.ui.privacy.PrivacySettingsSection(Modifier.padding(14.dp))
+                    com.companion.cc.ui.exchange.ContentExchangeEntry(modifier = Modifier.padding(14.dp))
+                }
+                Text("单个角色的记忆胶囊可在聊天菜单的「数据管理」中导入或导出。",
+                    style = MaterialTheme.typography.bodySmall, color = LocalVisualTheme.current.tokens.contentSecondary)
+            }
+            item(key = "about") {
+                SettingsHeading("关于软件")
+                AppearanceLink(Icons.Outlined.Explore, "新手引导", "重新进入") { showGuide = true }
+                AppUpdateSection()
             }
             item { Spacer(Modifier.height(16.dp)) }
         }

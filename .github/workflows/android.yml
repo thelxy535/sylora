@@ -45,8 +45,14 @@ jobs:
 
       - name: Assemble and inspect universal APK
         run: |
-          ./gradlew :app:assembleDebug --stacktrace
-          apk=app/build/outputs/apk/debug/app-debug.apk
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            ./gradlew :app:assembleRelease --stacktrace
+            apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          else
+            ./gradlew :app:assembleDebug --stacktrace
+            apk=app/build/outputs/apk/debug/app-debug.apk
+          fi
+          echo "ARTIFACT_APK=$apk" >> "$GITHUB_ENV"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-files"
           for abi in arm64-v8a x86_64 armeabi-v7a x86; do
             grep -Fx "lib/$abi/libsylora_llama.so" "$RUNNER_TEMP/apk-files"
@@ -70,12 +76,13 @@ jobs:
             app/build/reports/lint-results-*.xml
           if-no-files-found: ignore
 
-      - name: Upload debug APK
+      - name: Upload inspected APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: android-apk
+          path: ${{ env.ARTIFACT_APK }}
+          if-no-files-found: error
           retention-days: 30
 
       - name: Check Room schema is committed
@@ -138,31 +145,51 @@ jobs:
       contents: write
       packages: write
     steps:
-      - name: Download debug APK
+      - name: Download inspected release APK
         uses: actions/download-artifact@v4
         with:
-          name: app-debug
-          path: release-assets
+          name: android-apk
+          path: unsigned
+
+      - name: Sign release and verify pinned identity
+        env:
+          KEYSTORE_B64: ${{ secrets.SYLORA_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SYLORA_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SYLORA_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SYLORA_KEY_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.SYLORA_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${KEYSTORE_B64:?Missing release keystore}" "${STORE_PASSWORD:?Missing store password}"
+          : "${KEY_ALIAS:?Missing signing alias}" "${KEY_PASSWORD:?Missing key password}"
+          [[ "$EXPECTED_CERT" =~ ^[[:xdigit:]]{64}$ ]]
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          input=unsigned/app-release-unsigned.apk
+          info="$("$tools/aapt" dump badging "$input" | sed -n '1p')"
+          [[ "$info" == "package: name='com.companion.cc' "* && "$info" == *"versionName='${GITHUB_REF_NAME#v}'"* ]]
+          mkdir release-assets
+          apk="release-assets/sylora-${GITHUB_REF_NAME}-android-release.apk"
+          store="$(mktemp "$RUNNER_TEMP/sylora.XXXXXXXX")"
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$store"
+          unset KEYSTORE_B64
+          "$tools/zipalign" -f 4 "$input" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
+          cert="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')"
+          [[ "${cert,,}" == "${EXPECTED_CERT,,}" ]]
+          (cd release-assets && sha256sum "${apk##*/}" > "${apk##*/}.sha256")
 
       - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: '1.5.0'
 
-      - name: Prepare APK and checksum
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk="$(find release-assets -maxdepth 1 -type f -name '*.apk' -print -quit)"
-          test -n "$apk"
-          release_apk="sylora-${GITHUB_REF_NAME}-android-debug.apk"
-          mv "$apk" "release-assets/$release_apk"
-          cd release-assets
-          sha256sum "$release_apk" > "$release_apk.sha256"
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "弦曜 SYLORA ${{ github.ref_name }} · Android 体验版"
+          name: "弦曜 SYLORA ${{ github.ref_name }} · Android"
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
@@ -170,10 +197,10 @@ jobs:
             release-assets/*.apk
             release-assets/*.sha256
           body: |
-            弦曜 SYLORA Android 体验版，由 GitHub Actions 从此版本标签构建。
+            弦曜 SYLORA Android 签名版（`com.companion.cc`）。
 
-            - 安装包：Android Debug 体验构建（`com.companion.cc.debug`）
-            - 安装前请导出应用内备份。当前尚未配置长期稳定的发布签名，升级时可能需要卸载旧体验版；卸载会清除本地数据。
+            - 首次从旧 Debug 体验版迁移：请先在旧版导出备份，再并排安装新版、导入并核对资料。保留旧应用和模型原文件，不要先卸载。
+            - 已安装相同签名的正式包：先备份，再通过系统安装器更新。
             - APK SHA-256 校验值见同名 `.sha256` 文件。
 
       - name: Publish the same APK to GitHub Packages
@@ -182,7 +209,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          apk="sylora-${GITHUB_REF_NAME}-android-debug.apk"
+          apk="sylora-${GITHUB_REF_NAME}-android-release.apk"
           sha256sum -c "$apk.sha256"
           printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           oras push "ghcr.io/${GITHUB_REPOSITORY,,}-android:${GITHUB_REF_NAME}" \

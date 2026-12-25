@@ -6,6 +6,7 @@ import com.companion.cc.domain.model.CompanionConfig
 import com.companion.cc.domain.model.CustomCharacter
 import com.companion.cc.domain.model.EmotionalModelConfig
 import com.companion.cc.domain.model.FormalityLevel
+import com.companion.cc.domain.model.ResponseStyle
 import com.companion.cc.domain.model.MemoryPreferences
 import com.companion.cc.domain.model.Mood
 import com.companion.cc.domain.model.PersonalityConfig
@@ -69,8 +70,17 @@ object CustomCharacterPromptMapper {
             background = character.backstory,
             speakingStyle = SpeakingStyle(
                 tone = rules.responseStyle.displayName,
-                vocabularyLevel = "日常",
-                sentenceLength = "中等",
+                vocabularyLevel = when (rules.formalityLevel) {
+                    FormalityLevel.FORMAL, FormalityLevel.VERY_FORMAL -> "完整准确"
+                    FormalityLevel.VERY_CASUAL, FormalityLevel.CASUAL -> "日常口语"
+                    else -> "日常"
+                },
+                sentenceLength = when {
+                    character.personality.extraversion <= 0.35f -> "简短，留有停顿"
+                    rules.responseStyle == ResponseStyle.PLAYFUL -> "活泼的短句"
+                    character.personality.extraversion >= 0.7f -> "有兴致时顺着细节展开"
+                    else -> "长短随话题变化"
+                },
                 useEmoji = rules.emojiFrequency.name != "NONE",
                 useExclamation = rules.responseStyle.name != "SERIOUS",
                 formality = rules.formalityLevel.displayName,
@@ -132,7 +142,7 @@ object CustomCharacterPromptMapper {
         }
         if (character.exampleDialogues.isNotEmpty()) {
             appendLine()
-            appendLine("## 示例对话")
+            appendLine("## 示例对话（只借鉴措辞和节奏，不是聊天记录，不能当成用户经历）")
             character.exampleDialogues.take(5).forEach { dialogue ->
                 appendLine("用户：${dialogue.user}")
                 appendLine("${character.name}：${dialogue.assistant}")

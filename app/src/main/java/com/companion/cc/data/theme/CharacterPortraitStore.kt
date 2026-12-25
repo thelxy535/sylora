@@ -53,7 +53,8 @@ internal data class PortraitAlbum(
     val visible: Boolean,
     val revision: Long,
     val avatar: File? = null,
-    val useAvatar: Boolean = false
+    val useAvatar: Boolean = false,
+    val wardrobe: Wardrobe = Wardrobe()
 )
 
 /** Private, non-backed-up copies. No picker grant, original URI or chat attachment is retained. */
@@ -84,8 +85,9 @@ class CharacterPortraitStore @Inject constructor(
                 }
                 val avatar = File(dir, AVATAR).takeIf { it.isFile }
                 val hasImage = PortraitSlot.NEUTRAL in files
-                PortraitAlbum(files, (hasImage || avatar != null) && !File(dir, HIDDEN).exists(), revision.value,
-                    avatar, avatar != null && (!hasImage || !File(dir, STATIC).exists()))
+                val wardrobe = Wardrobe.read(dir)
+                PortraitAlbum(files, (hasImage || avatar != null || wardrobe.selected != null) && !File(dir, HIDDEN).exists(),
+                    revision.value, avatar, avatar != null && (!hasImage || !File(dir, STATIC).exists()), wardrobe)
             }
         }
     }
@@ -142,7 +144,7 @@ class CharacterPortraitStore @Inject constructor(
     }
 
     internal suspend fun setVisible(owner: PortraitOwner, visible: Boolean) = change(owner) { dir ->
-        if (File(dir, PortraitSlot.NEUTRAL.name).isFile || File(dir, AVATAR).isFile) {
+        if (File(dir, PortraitSlot.NEUTRAL.name).isFile || File(dir, AVATAR).isFile || Wardrobe.read(dir).selected != null) {
             val hidden = File(dir, HIDDEN)
             if (visible) Files.deleteIfExists(hidden.toPath()) else hidden.createNewFile()
         }
@@ -174,14 +176,14 @@ class CharacterPortraitStore @Inject constructor(
         if (dir.exists() && !dir.deleteRecursively()) throw IOException("Cannot clear character portraits")
     }
 
-    private suspend fun change(owner: PortraitOwner, block: suspend (File) -> Unit) = withContext(Dispatchers.IO) {
+    internal suspend fun change(owner: PortraitOwner, block: suspend (File) -> Unit) = withContext(Dispatchers.IO) {
         lock.withLock {
             block(directory(owner))
             revision.value++
         }
     }
 
-    private fun validate(file: File) {
+    internal fun validate(file: File) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         val width = bounds.outWidth

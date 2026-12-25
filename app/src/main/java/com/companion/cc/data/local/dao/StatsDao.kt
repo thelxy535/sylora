@@ -11,26 +11,26 @@ interface StatsDao {
 
     @Query("""
         SELECT COUNT(*) FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
     """)
     suspend fun getTotalMessages(userId: String): Int
 
     @Query("""
         SELECT COUNT(*) FROM messages
-        WHERE user_id = :userId AND role = 'user'
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*' AND role = 'user'
     """)
     suspend fun getUserMessages(userId: String): Int
 
     @Query("""
         SELECT COUNT(*) FROM messages
-        WHERE user_id = :userId AND role = 'assistant'
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*' AND role = 'assistant'
     """)
     suspend fun getAssistantMessages(userId: String): Int
 
     @Query("""
         SELECT COUNT(DISTINCT DATE(timestamp/1000, 'unixepoch'))
         FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
     """)
     suspend fun getTotalDays(userId: String): Int
 
@@ -38,7 +38,7 @@ interface StatsDao {
         SELECT companion_id, COUNT(*) as count,
                MAX(timestamp) as last_time
         FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
         GROUP BY companion_id
     """)
     suspend fun getCompanionStats(userId: String): List<CompanionStatRow>
@@ -47,7 +47,7 @@ interface StatsDao {
         SELECT DATE(timestamp/1000, 'unixepoch') as date,
                COUNT(*) as count
         FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
         GROUP BY date
         ORDER BY date DESC
     """)
@@ -55,7 +55,7 @@ interface StatsDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
           AND DATE(timestamp/1000, 'unixepoch') = :date
         ORDER BY timestamp ASC
     """)
@@ -69,14 +69,14 @@ interface StatsDao {
 
     @Query("""
         SELECT COUNT(*) FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*' AND companion_id = :companionId
     """)
     suspend fun getTotalMessagesForCompanion(userId: String, companionId: String): Int
 
     @Query("""
         SELECT COUNT(DISTINCT DATE(timestamp/1000, 'unixepoch'))
         FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*' AND companion_id = :companionId
     """)
     suspend fun getTotalDaysForCompanion(userId: String, companionId: String): Int
 
@@ -84,7 +84,7 @@ interface StatsDao {
         SELECT companion_id, COUNT(*) as count,
                MAX(timestamp) as last_time
         FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*' AND companion_id = :companionId
         GROUP BY companion_id
     """)
     suspend fun getCompanionStatsForCompanion(userId: String, companionId: String): List<CompanionStatRow>
@@ -93,7 +93,7 @@ interface StatsDao {
         SELECT DATE(timestamp/1000, 'unixepoch') as date,
                COUNT(*) as count
         FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*' AND companion_id = :companionId
         GROUP BY date
         ORDER BY date DESC
     """)
@@ -101,7 +101,7 @@ interface StatsDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
           AND companion_id = :companionId
           AND DATE(timestamp/1000, 'unixepoch') = :date
         ORDER BY timestamp ASC
@@ -114,7 +114,7 @@ interface StatsDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
           AND companion_id = :companionId
         ORDER BY timestamp ASC, id ASC
     """)
@@ -122,7 +122,7 @@ interface StatsDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp ASC, id ASC
     """)
     suspend fun getAllMessagesForUser(userId: String): List<MessageEntity>

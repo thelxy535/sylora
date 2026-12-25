@@ -19,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -34,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.data.local.entity.MemoryNodeEntity
 import com.companion.cc.domain.model.CharacterAvatarResolver
 import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.domain.character.CompanionLifeSummary
 import com.companion.cc.ui.components.Avatar
 import com.companion.cc.ui.components.auraColorFor
 import com.companion.cc.ui.theme.LocalVisualTheme
@@ -49,6 +51,7 @@ fun MemoryHubScreen(
     onOpenReview: (String) -> Unit,
     onOpenFavorites: (String) -> Unit,
     onOpenDetail: (String, String) -> Unit,
+    onOpenMessage: (ChatCharacter, String) -> Unit,
     viewModel: MemoryHubViewModel = hiltViewModel()
 ) {
     val hub by viewModel.state.collectAsStateWithLifecycle(initialValue = null)
@@ -56,55 +59,68 @@ fun MemoryHubScreen(
     val state = hub
     val character = state?.selected
     val tokens = LocalVisualTheme.current.tokens
-    Column(
-        Modifier.fillMaxSize().padding(top = 48.dp).verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Row(
-            Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 24.dp).heightIn(min = 68.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text("记忆", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
-                color = tokens.contentPrimary, fontWeight = FontWeight.Normal)
-            if (state != null && character != null) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    key(state.userId) {
-                        CharacterPicker(state.characters, character, overrides) {
-                            viewModel.selectCharacter(state.userId, it)
-                        }
+    Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 12.dp), contentAlignment = Alignment.TopCenter) {
+        if (state == null || character == null) {
+            Text(if (state == null) "正在读取角色…" else "还没有可查看的角色",
+                Modifier.padding(24.dp), color = tokens.contentSecondary, style = MaterialTheme.typography.bodyMedium)
+            return@Box
+        }
+        key(state.userId, character.id) {
+            var page by rememberSaveable { mutableStateOf<StorySection?>(null) }
+            val scroll = rememberScrollState()
+            val openLibrary = { onOpenMemory(character.id) }
+            val openReview = { onOpenReview(character.id) }
+            val openFavorites = { onOpenFavorites(character.id) }
+            val activePage = page
+            if (activePage != null) {
+                var life by remember { mutableStateOf<CompanionLifeSummary?>(null) }
+                if (activePage == StorySection.CHARACTER && state.story != null) {
+                    LaunchedEffect(character, state.story.today) {
+                        life = viewModel.characterLife(state.userId, character.id)
                     }
                 }
-            }
-        }
-        if (state != null && character != null) {
-            key(state.userId, character.id) {
-                val openLibrary = { onOpenMemory(character.id) }
-                val openReview = { onOpenReview(character.id) }
-                val openFavorites = { onOpenFavorites(character.id) }
+                MemoryStoryPage(activePage, character, state.story, state.failed, life,
+                    back = { page = null }, retry = viewModel::retry,
+                    detail = { onOpenDetail(character.id, it) }, original = { onOpenMessage(character, it) }) {
+                    Column {
+                        MemoryCaptureControl(character.id)
+                        MemoryLink("记忆库", Icons.Outlined.MenuBook, state.count, openLibrary)
+                        MemoryLink("记忆收件箱", Icons.Outlined.Inbox, onClick = openReview)
+                        MemoryLink("收藏", Icons.Outlined.BookmarkBorder, onClick = openFavorites)
+                        MemoryLink("记忆树", Icons.Outlined.AccountTree) { onOpenTree(character.id) }
+                    }
+                }
+            } else Column(Modifier.widthIn(max = 600.dp).fillMaxSize().verticalScroll(scroll).padding(bottom = 24.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text("记忆", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
+                            color = tokens.contentPrimary, fontWeight = FontWeight.Normal)
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                            CharacterPicker(state.characters, character, overrides) {
+                                viewModel.selectCharacter(state.userId, it)
+                            }
+                        }
+                    }
+                    if (state.failed) StoryFailure(viewModel::retry)
+                    MemoryStoryMenu(state.story) { page = it }
+                    MemoryLink("记忆收件箱", Icons.Outlined.Inbox, onClick = openReview)
+                }
+                if (state.failed) return@Column
                 var focusedId by remember { mutableStateOf<String?>(null) }
                 val focused = state.stars.firstOrNull { it.id == focusedId } ?: state.stars.firstOrNull()
-                val empty = state.count == 0
                 val openSummary = when {
                     focused != null -> ({ onOpenDetail(character.id, focused.id) })
-                    empty -> openReview
+                    state.count == 0 -> openReview
                     else -> openLibrary
                 }
                 MemoryOrbit(state.stars, focused, state.count, openSummary, openLibrary, openReview, openFavorites) {
                     focusedId = it
                 }
-                Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 24.dp)) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
                     MemorySummary(focused, state.count, openSummary)
-                    MemoryCaptureControl(character.id)
-                    MemoryLink("记忆库", Icons.Outlined.MenuBook, state.count, openLibrary)
-                    MemoryLink("记忆收件箱", Icons.Outlined.Inbox, onClick = openReview)
-                    MemoryLink("收藏", Icons.Outlined.BookmarkBorder, onClick = openFavorites)
-                    MemoryLink("记忆树", Icons.Outlined.AccountTree) { onOpenTree(character.id) }
                 }
             }
-        } else {
-            Text(if (state == null) "正在读取角色…" else "还没有可查看的角色",
-                Modifier.padding(24.dp), color = tokens.contentSecondary, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -177,7 +193,7 @@ private fun MemorySummary(node: MemoryNodeEntity?, count: Int?, onClick: () -> U
 }
 
 @Composable
-private fun MemoryLink(title: String, icon: ImageVector, count: Int? = null, onClick: () -> Unit) {
+internal fun MemoryLink(title: String, icon: ImageVector, count: Int? = null, onClick: () -> Unit) {
     val tokens = LocalVisualTheme.current.tokens
     Divider(color = tokens.contentPrimary.copy(alpha = 0.09f), thickness = 0.5.dp)
     Row(

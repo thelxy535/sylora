@@ -34,7 +34,9 @@ data class InnerState(
     val physicalScene: SceneState? = null,
     val completedTurns: Int = 0,
     val lastInteractionAt: Long = 0L,
-    val stageBeforeConflict: String? = null
+    val stageBeforeConflict: String? = null,
+    val conflictTurns: Int = 0,
+    val contactPaused: Boolean = false
 )
 
 data class SceneState(
@@ -75,6 +77,14 @@ fun InnerState.effectiveSceneState(): SceneState {
     )
 }
 
+/** Persist only explicit ongoing requests. A temporary wish for quiet stays in the recent chat window. */
+internal fun contactPauseRequest(text: String): Boolean? = when {
+    listOf("别再联系", "不要再联系", "不要主动", "别主动", "别再发", "不要再发").any { it in text } -> true
+    listOf("不可以联系", "不可以主动", "不可以找我", "不可以发消息").any { it in text } -> true
+    listOf("可以联系我", "可以找我", "可以主动找我", "可以主动联系", "可以发消息给我", "可以给我发消息").any { it in text } -> false
+    else -> null
+}
+
 /** Small, gradual state changes shared by chat and proactive-message entry points. */
 object InnerStateTransition {
 
@@ -96,19 +106,24 @@ object InnerStateTransition {
             (temperament.interruptionCost * 0.18f) + tiredness * 0.18f).coerceIn(0f, 1f)
         val shareImpulse = (previous.shareImpulse * 0.72f +
             temperament.shareImpulse * 0.18f + warmth).coerceIn(0f, 1f)
-        val turns = previous.completedTurns + 1
-        val established = previous.stageBeforeConflict ?: previous.relationshipStage
         val conflict = emotionalState.attitude.isUpsetOrCold()
+        // An argument is not progress toward familiarity. Returning from it restores the old distance.
+        val established = previous.stageBeforeConflict ?: previous.relationshipStage
+        val conflicts = previous.conflictTurns + if (conflict) 1 else 0
+        val turns = previous.completedTurns + 1 - conflicts
         val stage = when {
             conflict -> "需要修复"
+            previous.stageBeforeConflict != null -> established
             established == "亲近" -> established
             established == "初识" && turns < 4 -> "初识"
-            turns >= 12 && emotionalState.affection >= 0.62f -> "亲近"
+            turns >= (if (temperament.interruptionCost >= 0.7f) 18 else 12) && emotionalState.affection >= 0.62f -> "亲近"
             else -> "熟悉"
         }
         val meaning = userMessage.trim().take(80)
         return previous.copy(
-            completedTurns = turns,
+            completedTurns = previous.completedTurns + 1,
+            conflictTurns = conflicts,
+            contactPaused = contactPauseRequest(userMessage) ?: previous.contactPaused,
             lastInteractionAt = now,
             relationshipStage = stage,
             stageBeforeConflict = if (conflict) established else null,

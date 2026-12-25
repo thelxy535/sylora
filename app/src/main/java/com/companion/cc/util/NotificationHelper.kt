@@ -14,6 +14,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.companion.cc.MainActivity
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.privacy.NotificationContentPolicy
+import com.companion.cc.data.privacy.PrivacyPreferences
 import com.companion.cc.domain.memory.MemoryInboxNotificationPolicy
 
 /**
@@ -89,17 +91,31 @@ object NotificationHelper {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val notification = NotificationCompat.Builder(context, PROACTIVE_CHANNEL_ID)
+        val text = NotificationContentPolicy.proactive(
+            companionName = companionName,
+            content = content,
+            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
+        )
+        val builder = NotificationCompat.Builder(context, PROACTIVE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(companionName)
-            .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+            .setContentTitle(text.title)
+            .setContentText(text.text)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .build()
+            .setVisibility(
+                if (text.hideSensitive) {
+                    NotificationCompat.VISIBILITY_SECRET
+                } else {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                }
+            )
+        if (!text.hideSensitive) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.text))
+        }
+        val notification = builder.build()
         if (!canPostNotifications(context)) return
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(notificationId, notification)
@@ -127,16 +143,30 @@ object NotificationHelper {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val text = NotificationContentPolicy.incomingReply(
+            companionName = companionName,
+            content = content,
+            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(companionName)
-            .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+            .setContentTitle(text.title)
+            .setContentText(text.text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .build()
+            .setVisibility(
+                if (text.hideSensitive) {
+                    NotificationCompat.VISIBILITY_SECRET
+                } else {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                }
+            )
+        if (!text.hideSensitive) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.text))
+        }
+        val notification = builder.build()
 
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
             ?.notify(notificationId, notification)
@@ -159,13 +189,25 @@ object NotificationHelper {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val text = NotificationContentPolicy.memoryReview(
+            memoryCount = memoryCount,
+            daysAgo = daysAgo,
+            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("记忆回顾 📖")
-            .setContentText("${daysAgo}天前你和小璨聊了 $memoryCount 条消息")
+            .setContentTitle(text.title)
+            .setContentText(text.text)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
+            .setVisibility(
+                if (text.hideSensitive) {
+                    NotificationCompat.VISIBILITY_SECRET
+                } else {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                }
+            )
             .build()
 
         if (!canPostNotifications(context)) return
@@ -200,13 +242,24 @@ object NotificationHelper {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val text = NotificationContentPolicy.memoryInbox(
+            pendingCount = pendingCount,
+            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("记忆收件箱")
-            .setContentText("有 $pendingCount 条记忆待确认，方便时再看")
+            .setContentTitle(text.title)
+            .setContentText(text.text)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
+            .setVisibility(
+                if (text.hideSensitive) {
+                    NotificationCompat.VISIBILITY_SECRET
+                } else {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                }
+            )
             .build()
 
         if (!canPostNotifications(context)) return

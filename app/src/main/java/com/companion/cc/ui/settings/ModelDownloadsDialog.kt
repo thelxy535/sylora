@@ -99,10 +99,8 @@ internal fun ModelDownloadsDialog(
                             }
                         }
                     } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(model.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = colors.primary)
-                            if (pending == null) TextButton(onClick = { choosing = true }) { Text("更换模型") }
-                        }
+                        Text(model.name, style = MaterialTheme.typography.titleMedium, color = colors.primary)
+                        if (pending == null) TextButton(onClick = { choosing = true }) { Text("更换模型") }
                         Text("${model.use} · ${size(model.bytes)} · Q4_K_M", style = MaterialTheme.typography.titleSmall)
                         Text(model.reason, style = MaterialTheme.typography.bodyMedium)
                         val length = memory.initialContext(model.bytes)
@@ -122,32 +120,35 @@ internal fun ModelDownloadsDialog(
                             Text("已在模型库中，返回后点选即可启用。", color = colors.primary)
                             V9PMActionButton("返回模型库", onClick = onDismiss)
                         } else if (pending?.busy != true) {
-                            Text("选择下载源 · 右侧可用浏览器打开或复制地址", style = small)
+                            Text("选择下载源 · 文件 ${size(model.bytes)}。浏览器下载会跳转到所选站点。", style = small)
                             Column(Modifier.selectableGroup()) {
                                 model.sources.forEach { (name, url) ->
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Row(Modifier.weight(1f).selectable(source == name, role = Role.RadioButton, onClick = { source = name })
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Row(Modifier.fillMaxWidth().selectable(source == name, role = Role.RadioButton, onClick = { source = name })
                                             .padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                                             RadioButton(source == name, onClick = null)
                                             Text(name, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyMedium)
                                         }
-                                        IconButton(onClick = { open(url) }) {
-                                            Icon(Icons.Default.OpenInNew, contentDescription = "浏览器打开${name}下载")
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(modifier = Modifier.weight(1f), onClick = { open(url) }) {
+                                                Icon(Icons.Default.OpenInNew, contentDescription = "浏览器打开${name}下载")
+                                                Text("同意浏览器下载 · ${size(model.bytes)}")
+                                            }
+                                            IconButton(onClick = {
+                                                clipboard.setText(AnnotatedString(url))
+                                                Toast.makeText(context, "已复制 $name 下载地址", Toast.LENGTH_SHORT).show()
+                                            }) { Icon(Icons.Default.ContentCopy, contentDescription = "复制 $name 下载地址") }
                                         }
-                                        IconButton(onClick = {
-                                            clipboard.setText(AnnotatedString(url))
-                                            Toast.makeText(context, "已复制 $name 下载地址", Toast.LENGTH_SHORT).show()
-                                        }) { Icon(Icons.Default.ContentCopy, contentDescription = "复制 $name 下载地址") }
                                     }
                                 }
                             }
                             Text("建议使用 Wi-Fi。完成后自动校验并导入，不自动切换模型。", style = small)
                             val action = when (pending?.phase) {
                                 TransferPhase.PAUSED -> "继续下载"
-                                TransferPhase.FAILED -> "重试"
-                                else -> "应用内下载 · ${size(model.bytes)}"
+                                TransferPhase.FAILED -> "重试下载"
+                                else -> "应用内下载"
                             }
-                            V9PMActionButton(action, onClick = { onDownload(model, source) }, selected = true)
+                            V9PMActionButton("同意$action · ${size(model.bytes)}", onClick = { onDownload(model, source) })
                             TextButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("导入下载的 GGUF") }
                         }
                     }
@@ -181,7 +182,7 @@ internal fun TransferStatus(transfer: ModelTransfer, onStop: (Boolean) -> Unit, 
                 Text("${transfer.source} · ${(fraction * 100).toInt()}% · ${Formatter.formatShortFileSize(context, transfer.bytes)} / ${Formatter.formatShortFileSize(context, transfer.model.bytes)}",
                     style = MaterialTheme.typography.bodySmall)
                 if (phase != TransferPhase.STOPPING) {
-                    Row {
+                    Column {
                         if (phase == TransferPhase.DOWNLOADING) TextButton(onClick = { onStop(false) }) { Text("暂停") }
                         else if (onResume != null) TextButton(onClick = onResume) { Text("继续或换源") }
                         TextButton(onClick = { onStop(true) }) { Text("取消并清除", color = MaterialTheme.colorScheme.error) }

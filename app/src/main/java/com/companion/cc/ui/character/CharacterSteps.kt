@@ -182,6 +182,7 @@ fun BehaviorStep(viewModel: CharacterCustomizationViewModel) {
                     modifier = Modifier.width(44.dp)
                 )
             }
+            com.companion.cc.ui.voice.CharacterVoicePicker(voiceConfig, viewModel::updateVoiceConfig)
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

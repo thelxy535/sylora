@@ -1,239 +1,159 @@
 package com.companion.cc.domain.audio
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 语音识别器
- *
- * 使用 Android 原生 SpeechRecognizer API
- * 支持实时语音转文字
- */
+/** Each turn owns its recognizer. Late callbacks from a destroyed service must never send a new turn. */
 @Singleton
-class VoiceSpeechRecognizer @Inject constructor(
-    @ApplicationContext private val context: Context
-) {
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var recognitionListener: RecognitionListener? = null
+class VoiceSpeechRecognizer @Inject constructor(@ApplicationContext private val context: Context) {
+    private val main = Handler(Looper.getMainLooper())
+    private var recognizer: SpeechRecognizer? = null
+    private var completion: ((String?, String?) -> Unit)? = null
+    private val timeout = Runnable { finish(null, "语音识别超时，请重试或改用文字") }
+    private val listening = MutableStateFlow(false)
+    private val result = MutableStateFlow<String?>(null)
+    private val partial = MutableStateFlow<String?>(null)
+    private val failure = MutableStateFlow<String?>(null)
+    private val volume = MutableStateFlow(0f)
+    private val ready = MutableStateFlow(false)
+    val isListening = listening.asStateFlow()
+    val recognitionResult = result.asStateFlow()
+    val partialResult = partial.asStateFlow()
+    val error = failure.asStateFlow()
+    val volumeLevel = volume.asStateFlow()
+    val isReady = ready.asStateFlow()
 
-    // 识别状态
-    private val _isListening = MutableStateFlow(false)
-    val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
-
-    // 识别结果
-    private val _recognitionResult = MutableStateFlow<String?>(null)
-    val recognitionResult: StateFlow<String?> = _recognitionResult.asStateFlow()
-
-    // 错误信息
-    private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.asStateFlow()
-
-    // 音量级别（0-10）
-    private val _volumeLevel = MutableStateFlow(0f)
-    val volumeLevel: StateFlow<Float> = _volumeLevel.asStateFlow()
-
-    /**
-     * 开始监听
-     *
-     * @param language 语言代码，默认中文
-     */
-    fun startListening(language: String = "zh-CN") {
-        if (_isListening.value) {
-            android.util.Log.w("VoiceSpeechRecognizer", "Already listening")
+    fun startListening(language: String = "zh-CN", onDevice: Boolean = true, done: ((String?, String?) -> Unit)? = null) {
+        cancelListening()
+        failure.value = null
+        completion = done
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            finish(null, "未授予麦克风权限，可改用文字")
             return
         }
-
         try {
-            // 检查是否可用
-            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                _error.value = "语音识别不可用"
-                return
-            }
-
-            // 清理旧的识别器（如果存在）
-            if (speechRecognizer != null) {
-                try {
-                    speechRecognizer?.destroy()
-                } catch (e: Exception) {
-                    android.util.Log.w("VoiceSpeechRecognizer", "Error destroying old recognizer", e)
+            // EXTRA_PREFER_OFFLINE is only a hint. Never create the default recognizer for offline sessions.
+            val service = if (onDevice) {
+                if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    finish(null, "此设备没有可用的本机语音识别服务，请改用文字")
+                    return
                 }
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                    finish(null, "未找到系统语音识别服务，请改用文字")
+                    return
+                }
+                SpeechRecognizer.createSpeechRecognizer(context)
             }
-
-            // 创建新的识别器
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
-
-            // 设置监听器
-            recognitionListener = createRecognitionListener()
-            speechRecognizer?.setRecognitionListener(recognitionListener)
-
-            // 创建 Intent
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            recognizer = service
+            listening.value = true
+            service.setRecognitionListener(Listener(service))
+            main.postDelayed(timeout, 45_000)
+            service.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            }
-
-            // 开始识别（不立即设置 isListening，等待 onReadyForSpeech 回调）
-            speechRecognizer?.startListening(intent)
-            _error.value = null
-
-            android.util.Log.d("VoiceSpeechRecognizer", "Starting listening...")
-        } catch (e: Exception) {
-            android.util.Log.e("VoiceSpeechRecognizer", "Error starting recognition", e)
-            _error.value = "启动识别失败: ${e.message}"
-            _isListening.value = false
+                if (onDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            })
+        } catch (_: SecurityException) {
+            finish(null, "无法使用麦克风，请检查录音权限")
+        } catch (_: RuntimeException) {
+            finish(null, "语音识别服务未能启动，请改用文字")
         }
     }
 
-    /**
-     * 停止监听
-     */
     fun stopListening() {
+        val service = recognizer ?: return
         try {
-            speechRecognizer?.stopListening()
-            _isListening.value = false
-            android.util.Log.d("VoiceSpeechRecognizer", "Stopped listening")
-        } catch (e: Exception) {
-            android.util.Log.e("VoiceSpeechRecognizer", "Error stopping recognition", e)
+            service.stopListening()
+            endSpeech()
+        } catch (_: RuntimeException) { finish(null, "语音识别中断，请重试") }
+    }
+
+    private fun endSpeech() {
+        ready.value = false
+        volume.value = 0f
+        main.removeCallbacks(timeout)
+        main.postDelayed(timeout, 10_000)
+    }
+
+    private inner class Listener(private val service: SpeechRecognizer) : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) { if (recognizer === service) ready.value = true }
+        override fun onBeginningOfSpeech() { if (recognizer === service) ready.value = true }
+        override fun onRmsChanged(rmsdB: Float) {
+            if (recognizer === service && rmsdB.isFinite()) volume.value = rmsdB.coerceIn(0f, 10f)
+        }
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        override fun onEndOfSpeech() { if (recognizer === service) endSpeech() }
+        override fun onError(error: Int) {
+            if (recognizer !== service) return
+            finish(null, when (error) {
+                SpeechRecognizer.ERROR_AUDIO -> "麦克风不可用，请检查是否被占用"
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "未授予麦克风权限，可改用文字"
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没有听清，请再说一次"
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别服务连接失败"
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别服务正忙，请稍后重试"
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "语音服务不支持中文或缺少中文语音包"
+                else -> "语音识别失败，请重试或改用文字"
+            })
+        }
+
+        private fun best(bundle: Bundle?) = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            ?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+        override fun onResults(results: Bundle?) {
+            if (recognizer !== service) return
+            val text = best(results)
+            finish(text, if (text == null) "没有听清，请再说一次" else null)
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (recognizer === service) partial.value = best(partialResults)
         }
     }
 
-    /**
-     * 取消监听
-     */
+    private fun finish(text: String?, problem: String?) {
+        val callback = completion
+        cancelListening()
+        result.value = text
+        failure.value = problem
+        callback?.invoke(text, problem)
+    }
+
     fun cancelListening() {
-        try {
-            speechRecognizer?.cancel()
-            _isListening.value = false
-            _recognitionResult.value = null
-            android.util.Log.d("VoiceSpeechRecognizer", "Cancelled listening")
-        } catch (e: Exception) {
-            android.util.Log.e("VoiceSpeechRecognizer", "Error cancelling recognition", e)
+        main.removeCallbacks(timeout)
+        val service = recognizer
+        recognizer = null
+        completion = null
+        listening.value = false
+        ready.value = false
+        result.value = null
+        partial.value = null
+        volume.value = 0f
+        if (service != null) {
+            try { service.cancel() } catch (_: RuntimeException) { /* Service disconnected. */ }
+            try { service.destroy() } catch (_: RuntimeException) { /* Service disconnected. */ }
         }
     }
 
-    /**
-     * 创建识别监听器
-     */
-    private fun createRecognitionListener(): RecognitionListener {
-        return object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                android.util.Log.d("VoiceSpeechRecognizer", "Ready for speech")
-                _isListening.value = true
-            }
-
-            override fun onBeginningOfSpeech() {
-                android.util.Log.d("VoiceSpeechRecognizer", "Speech started")
-            }
-
-            override fun onRmsChanged(rmsdB: Float) {
-                // 更新音量级别（归一化到 0-10）
-                _volumeLevel.value = (rmsdB / 2f).coerceIn(0f, 10f)
-            }
-
-            override fun onBufferReceived(buffer: ByteArray?) {
-                // 不处理
-            }
-
-            override fun onEndOfSpeech() {
-                android.util.Log.d("VoiceSpeechRecognizer", "Speech ended")
-                _isListening.value = false
-            }
-
-            override fun onError(error: Int) {
-                val errorMessage = getErrorMessage(error)
-                android.util.Log.e("VoiceSpeechRecognizer", "Recognition error: $errorMessage (code: $error)")
-
-                // 对于某些错误，不显示给用户（静默失败，可以重试）
-                val isSilentError = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                                   error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-
-                if (!isSilentError) {
-                    _error.value = errorMessage
-                }
-                _isListening.value = false
-            }
-
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) {
-                    val result = matches[0]
-                    _recognitionResult.value = result
-                    android.util.Log.d("VoiceSpeechRecognizer", "Recognition result: $result")
-                }
-                _isListening.value = false
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) {
-                    val result = matches[0]
-                    _recognitionResult.value = result
-                    android.util.Log.d("VoiceSpeechRecognizer", "Partial result: $result")
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {
-                // 不处理
-            }
-        }
-    }
-
-    /**
-     * 获取错误信息
-     */
-    private fun getErrorMessage(error: Int): String {
-        return when (error) {
-            SpeechRecognizer.ERROR_AUDIO -> "音频错误"
-            SpeechRecognizer.ERROR_CLIENT -> "客户端错误"
-            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "权限不足"
-            SpeechRecognizer.ERROR_NETWORK -> "网络错误"
-            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "网络超时"
-            SpeechRecognizer.ERROR_NO_MATCH -> "没有匹配"
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "识别器忙碌"
-            SpeechRecognizer.ERROR_SERVER -> "服务器错误"
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "语音超时"
-            else -> "未知错误: $error"
-        }
-    }
-
-    /**
-     * 清理资源
-     */
-    fun destroy() {
-        try {
-            speechRecognizer?.destroy()
-            speechRecognizer = null
-            recognitionListener = null
-            _isListening.value = false
-            android.util.Log.d("VoiceSpeechRecognizer", "Destroyed")
-        } catch (e: Exception) {
-            android.util.Log.e("VoiceSpeechRecognizer", "Error destroying", e)
-        }
-    }
-
-    /**
-     * 清除错误
-     */
-    fun clearError() {
-        _error.value = null
-    }
-
-    /**
-     * 清除结果
-     */
-    fun clearResult() {
-        _recognitionResult.value = null
-    }
+    fun destroy() = cancelListening()
+    fun clearError() { failure.value = null }
+    fun clearResult() { result.value = null }
 }

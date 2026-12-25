@@ -1,12 +1,15 @@
 package com.companion.cc.ui.memory
 
 import com.companion.cc.data.local.SettingsManager
-import com.companion.cc.data.local.dao.MemoryNodeDao
 import com.companion.cc.data.local.entity.MemoryNodeEntity
-import com.companion.cc.data.local.repository.MemoryRepository
+import com.companion.cc.data.local.repository.MemoryStoryQuery
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.memory.MemoryScopeKey
+import com.companion.cc.domain.memory.MemoryStory
+import com.companion.cc.domain.memory.buildMemoryStory
+import com.companion.cc.domain.memory.StoryMessage
+import java.time.ZoneOffset
 import com.companion.cc.domain.model.ChatCharacter
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,8 +23,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.mockito.kotlin.any
-import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 
@@ -42,8 +43,8 @@ class MemoryHubViewModelTest {
             node.copy(title = "电话"), node.copy(content = "密码"), node.copy(kind = "commitment")
         )
         val visible = (1..4).map { node.copy(id = "id-$it", validFrom = 10, validUntil = 11) }
-        assertEquals(visible.take(3), memoryStars(hidden + visible, scope, now = 10))
-        assertTrue(memoryStars(hidden, scope, now = 10).isEmpty())
+        assertEquals(visible.take(3), memoryStars((hidden + visible).asSequence(), scope, now = 10))
+        assertTrue(memoryStars(hidden.asSequence(), scope, now = 10).isEmpty())
     }
 
     @Test
@@ -58,33 +59,33 @@ class MemoryHubViewModelTest {
         whenever(catalog.observeCharacters()).thenReturn(roster)
         val settings = mock<SettingsManager>()
         whenever(settings.companionAvatarOverridesFlow).thenReturn(flowOf(emptyMap()))
-        val dao = mock<MemoryNodeDao>()
-        val repo = mock<MemoryRepository>()
+        val stories = mock<MemoryStoryQuery>()
         val custom = MemoryScopeKey.forCharacter("a", "two")
-        val next = MemoryScopeKey.forCharacter("b", "one")
-        val customRows = MutableSharedFlow<List<MemoryNodeEntity>>()
-        val nextRows = MutableSharedFlow<List<MemoryNodeEntity>>()
-        whenever(dao.observeActiveCountInScope(scope)).thenReturn(flowOf(36))
-        whenever(dao.observeActiveCountInScope(custom)).thenReturn(flowOf(1))
-        whenever(dao.observeActiveCountInScope(next)).thenReturn(flowOf(0))
-        whenever(repo.observeNodes(eq(scope), eq(""), eq(""), eq("active"), any())).thenReturn(flowOf(listOf(node)))
-        whenever(repo.observeNodes(eq(custom), eq(""), eq(""), eq("active"), any())).thenReturn(customRows)
-        whenever(repo.observeNodes(eq(next), eq(""), eq(""), eq("active"), any())).thenReturn(nextRows)
-        val vm = MemoryHubViewModel(catalog, settings, dao, repo, users)
+        val customRows = MutableSharedFlow<MemoryStory>()
+        val nextRows = MutableSharedFlow<MemoryStory>()
+        val original = buildMemoryStory("a", "one", 10, ZoneOffset.UTC, listOf(node), emptyList(), emptySet(),
+            emptyList(), sequenceOf(StoryMessage("photo", "a", "one", "user", 1, "", false, "content://photo")))
+        val second = buildMemoryStory("a", "two", 10, ZoneOffset.UTC, listOf(node.copy(scopeKey = custom)),
+            emptyList(), emptySet(), emptyList(), emptySequence())
+        whenever(stories.observe("a", "one")).thenReturn(flowOf(original))
+        whenever(stories.observe("a", "two")).thenReturn(customRows)
+        whenever(stories.observe("b", "one")).thenReturn(nextRows)
+        val vm = MemoryHubViewModel(catalog, settings, stories, mock(), users)
         var latest: MemoryHubState? = null
         vm.state.onEach { latest = it }.launchIn(backgroundScope)
         runCurrent()
         assertNull(requireNotNull(latest).selected)
         roster.value = listOf(one, two)
         runCurrent()
-        assertEquals(36, latest?.count)
+        assertEquals("photo", latest?.story?.days?.single()?.album?.single()?.id)
         assertEquals(listOf(node), latest?.stars)
         vm.selectCharacter("a", two.id)
         runCurrent()
         assertEquals(two, latest?.selected)
         assertTrue(requireNotNull(latest).stars.isEmpty())
         assertNull(latest?.count)
-        customRows.emit(listOf(node.copy(scopeKey = custom)))
+        assertNull(latest?.story)
+        customRows.emit(second)
         runCurrent()
         assertEquals(custom, latest?.stars?.single()?.scopeKey)
         user.value = "b"
@@ -92,10 +93,13 @@ class MemoryHubViewModelTest {
         assertEquals(listOf(one), latest?.characters)
         assertNull(latest?.count)
         assertTrue(requireNotNull(latest).stars.isEmpty())
-        nextRows.emit(emptyList())
-        customRows.emit(listOf(node.copy(scopeKey = custom)))
+        assertNull(latest?.story)
+        nextRows.emit(buildMemoryStory("b", "one", 10, ZoneOffset.UTC, emptyList(), emptyList(), emptySet(),
+            emptyList(), emptySequence()))
+        customRows.emit(second)
         runCurrent()
         assertEquals(0, latest?.count)
+        assertTrue(requireNotNull(latest?.story).days.isEmpty())
         assertTrue(requireNotNull(latest).stars.isEmpty())
         roster.value = emptyList()
         runCurrent()

@@ -6,6 +6,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.companion.cc.ui.onboarding.OnboardingScreen
+import com.companion.cc.ui.onboarding.SetupAction
+import com.companion.cc.ui.onboarding.finishFirstRunGuide
+import com.companion.cc.ui.onboarding.needsFirstRunGuide
+import kotlinx.coroutines.async
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
@@ -16,31 +23,34 @@ import com.companion.cc.R
 import kotlinx.coroutines.delay
 
 @Composable
-fun SplashScreen(
-    onNavigateToHome: () -> Unit
+internal fun SplashScreen(
+    hasDeepLink: Boolean,
+    onFinish: (SetupAction?) -> Unit
 ) {
+    val context = LocalContext.current
+    var guide by rememberSaveable { mutableStateOf(false) }
+    if (guide) {
+        OnboardingScreen(firstRun = true) { action ->
+            finishFirstRunGuide(context)
+            onFinish(action)
+        }
+        return
+    }
     var animationPhase by remember { mutableIntStateOf(0) }
     val duration = splashDurationMillis(LocalVisualTheme.current.effectTier)
     val motion = auroraMotionEnabled()
-    LaunchedEffect(motion, duration) {
-        if (!motion || duration == 0L) {
-            onNavigateToHome()
-            return@LaunchedEffect
+    val finish by rememberUpdatedState(onFinish)
+    LaunchedEffect(motion, duration, hasDeepLink) {
+        val firstRun = async { needsFirstRunGuide(context, hasDeepLink) }
+        if (motion && duration > 0L) {
+            animationPhase = 1
+            delay((duration * 0.34f).toLong())
+            animationPhase = 2
+            delay((duration * 0.28f).toLong())
+            animationPhase = 3
+            delay((duration * 0.38f).toLong())
         }
-        // 阶段1: 核心出现
-        animationPhase = 1
-        delay((duration * 0.34f).toLong())
-
-        // 阶段2: 光环稳定
-        animationPhase = 2
-        delay((duration * 0.28f).toLong())
-
-        // 阶段3: 轻微转场
-        animationPhase = 3
-        delay((duration * 0.38f).toLong())
-
-        // 进入首页
-        onNavigateToHome()
+        if (firstRun.await()) guide = true else finish(null)
     }
 
     if (motion) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

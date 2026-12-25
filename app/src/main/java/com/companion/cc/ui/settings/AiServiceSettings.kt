@@ -48,7 +48,7 @@ internal fun ProviderStatusSection(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (connected) "已连接" else "未配置",
+                    text = if (connected) "已配置" else "未配置",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -70,17 +70,14 @@ internal fun ProviderStatusSection(
         if (connected) {
             UtilityDivider()
             selectedModel?.let { InfoRow("当前模型", it) }
-            InfoRow("可用模型", "$modelCount 个")
+            InfoRow("可用模型", if (modelCount == 0) "展开「云端模型」后加载" else "$modelCount 个")
         }
     }
 }
 
 @Composable
 private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, fontWeight = FontWeight.Medium)
     }
@@ -111,7 +108,7 @@ internal fun ApiConfigSection(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "粘贴密钥后会自动识别供应商",
+            "点「验证并保存」后才发送密钥。请先在高级设置中核对服务地址。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

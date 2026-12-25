@@ -24,6 +24,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,6 +47,7 @@ import com.companion.cc.domain.model.CatalogModel
 import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.model.localContextSizes
 import com.companion.cc.domain.model.localReplyLimit
+import com.companion.cc.ui.onboarding.SetupAction
 import com.companion.cc.ui.components.UtilitySection
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMChoiceRow
@@ -62,7 +64,9 @@ internal fun ModelLibrarySection(
     onCancel: () -> Unit,
     onSelect: (String?) -> Unit,
     onDelete: (String) -> Unit,
-    onContextSizeChange: (String, Int) -> Unit
+    onContextSizeChange: (String, Int) -> Unit,
+    setup: SetupAction? = null,
+    onSetupHandled: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val busy = task is LibraryTask.Copying || task is LibraryTask.Saving
@@ -72,6 +76,16 @@ internal fun ModelLibrarySection(
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val memory = remember(context, busy, editingId, refresh, showDownloads) { LocalModelMemory.read(context) }
+    LaunchedEffect(setup, library) {
+        if (setup == null || library == null) return@LaunchedEffect
+        onSetupHandled?.invoke()
+        if (!memory.is64Bit || busy) return@LaunchedEffect
+        when (setup) {
+            SetupAction.DOWNLOAD -> showDownloads = true
+            SetupAction.IMPORT -> if (transfer?.busy != true) onImport()
+            SetupAction.CLOUD -> Unit // handled by the API section
+        }
+    }
     UtilitySection(title = "对话模型", icon = Icons.Default.Memory) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (library == null) {

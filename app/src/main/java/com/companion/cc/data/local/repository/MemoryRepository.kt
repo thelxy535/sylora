@@ -6,6 +6,7 @@ import com.companion.cc.domain.memory.MemoryCapturePreference
 import com.companion.cc.domain.memory.NarrativeKinds
 import com.companion.cc.domain.memory.ReflectionCandidate
 import com.companion.cc.domain.memory.ReflectionEvidence
+import com.companion.cc.data.local.dao.CURRENT_EVIDENCE
 import com.companion.cc.data.local.dao.MemoryEvidenceDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
 import com.companion.cc.data.local.dao.MemoryReviewDao
@@ -55,7 +56,8 @@ class MemoryRepository(
     internal suspend fun proposeFromMessage(
         scope: String, sourceId: String, preference: MemoryCapturePreference
     ): MemoryCaptureResult = database.withTransaction {
-        val source = requireNotNull(sourceDao.findByIdForScope(scope, sourceId))
+        val source = sourceDao.currentSource(scope, sourceId)
+            ?: return@withTransaction MemoryCaptureResult(0, 0)
         val sources = listOf(source)
         val statements = ReflectionEvidence.statements(scope, sources)
         // A tap confirms the source, not every claim in a long or mixed message.
@@ -125,7 +127,7 @@ class MemoryRepository(
                 title = "关系理解候选",
                 content = content,
                 confidence = confidence,
-                sourceIdsJson = Gson().toJson(sourceIds.take(5)),
+                sourceIdsJson = Gson().toJson(sourceIds.distinct()),
                 proposalHash = digest,
                 createdAt = now
             )
@@ -177,6 +179,7 @@ class MemoryRepository(
             SELECT n.* FROM memory_nodes n JOIN topics t
               ON instr(lower(n.title), t.term) > 0 OR instr(lower(n.content), t.term) > 0
             WHERE n.scopeKey = ? AND n.status = 'active' AND n.kind != ?
+              AND $CURRENT_EVIDENCE
               AND n.validFrom <= ? AND (n.validUntil IS NULL OR n.validUntil > ?)
             GROUP BY n.id ORDER BY count(*) DESC, n.updatedAt DESC, n.id LIMIT ?
         """.trimIndent()
@@ -283,8 +286,8 @@ class MemoryRepository(
             }
             val sourceIds = parseSourceIds(review.sourceIdsJson)
             sourceIds.forEach { sourceId ->
-                requireNotNull(sourceDao.findByIdForScope(scopeKey, sourceId)) {
-                    "Memory source not found in scope: $sourceId"
+                requireNotNull(sourceDao.currentSource(scopeKey, sourceId)) {
+                    "原文已删除或不在当前分支中，不能确认这条记忆。"
                 }
             }
             // 自我叙事：同一主题的新叙事接受时取代旧叙事（旧节点关闭有效期，保留版本历史）

@@ -4,19 +4,18 @@ import com.companion.cc.domain.character.InnerState
 
 /** Prefer one concrete, recent thread. A past question is not an invitation to ask again. */
 object ProactiveContentPolicy {
+    private val pressureOrAssumption = Regex("你|咱们|我们|回我|理我|不回|回消息|回复|在吗|等了|用户|对方")
+
     internal fun continuity(state: InnerState, recent: Boolean): String {
         val cue = when {
-            recent && state.unfinishedThought.isNotBlank() && !state.unfinishedThought.trimEnd().endsInQuestion() ->
-                "上次没说完的想法：${state.unfinishedThought}"
-            recent && state.lookingForwardTo.isNotBlank() -> "上次期待的事：${state.lookingForwardTo}"
-            state.lifeThread.isNotBlank() -> "自己之前的生活片段：${state.lifeThread}"
-            recent && state.caringAbout.isNotBlank() -> "之前在意的事：${state.caringAbout}"
-            recent && state.emotionalAftertaste.isNotBlank() -> "上次互动的余味：${state.emotionalAftertaste}"
-            recent && state.currentNeed.isNotBlank() -> "上次自己的感受：${state.currentNeed}"
-            recent && state.lastInteractionMeaning.isNotBlank() -> "上次交流的背景：${state.lastInteractionMeaning}"
+            !recent -> ""
+            state.unfinishedThought.isNotBlank() && !state.unfinishedThought.trimEnd().endsInQuestion() ->
+                "像接着一个没说完的念头，只谈自己的小事，不引用旧对话"
+            state.lifeThread.isNotBlank() -> "从自己的兴趣切入，不补写上次的经历"
+            state.emotionalAftertaste.isNotBlank() -> "延续上次的情绪，不复述旧事"
             else -> ""
         }
-        return cue.take(120).replace('\n', ' ').replace('\r', ' ')
+        return cue
     }
 
     internal fun parseGenerated(text: String, used: List<String>): ParsedMessageContent? {
@@ -24,7 +23,7 @@ object ProactiveContentPolicy {
         val parsed = MessageContentParser.parse(text)
         val line = parsed.dialogue
         if (line.none { it.isLetterOrDigit() } || line in used || '？' in line || '?' in line) return null
-        if (listOf("怎么不回", "为什么不回", "回我", "理我", "等你回复", "在吗").any { it in line }) return null
+        if (line.endsInQuestion() || pressureOrAssumption.containsMatchIn(text) || parsed.scene != null) return null
         return parsed
     }
 }

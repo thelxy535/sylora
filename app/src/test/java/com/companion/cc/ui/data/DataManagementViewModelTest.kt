@@ -9,16 +9,11 @@ import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Transfer
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.repository.MessageRepository
-import com.companion.cc.domain.usecase.ExportDataUseCase
-import com.companion.cc.domain.usecase.ImportDataUseCase
-import com.companion.cc.domain.usecase.ImportResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,74 +28,6 @@ import org.robolectric.RuntimeEnvironment
 class DataManagementViewModelTest {
     @get:Rule
     val main = MainDispatcherRule()
-
-    @Test
-    fun exportSuccessCreatesPendingDocumentAndReturnsToIdle() = runTest(main.dispatcher) {
-        val export = mock<ExportDataUseCase>()
-        whenever(export()).thenReturn("{\"version\":\"1.0\"}")
-        val viewModel = createViewModel(exportDataUseCase = export)
-
-        viewModel.exportData()
-        advanceUntilIdle()
-
-        assertEquals("{\"version\":\"1.0\"}", viewModel.pendingDataExport.value?.json)
-        assertFalse(viewModel.isProcessing.value)
-        verify(export)()
-    }
-
-    @Test
-    fun consumingPendingDataExportClearsOneShotRequest() = runTest(main.dispatcher) {
-        val export = mock<ExportDataUseCase>()
-        whenever(export()).thenReturn("{}")
-        val viewModel = createViewModel(exportDataUseCase = export)
-        viewModel.exportData()
-        advanceUntilIdle()
-
-        viewModel.consumePendingDataExport()
-
-        assertNull(viewModel.pendingDataExport.value)
-    }
-
-    @Test
-    fun exportFailureShowsMessageAndReturnsToIdle() = runTest(main.dispatcher) {
-        val export = mock<ExportDataUseCase>()
-        whenever(export()).thenThrow(IllegalStateException("仓库不可用"))
-        val viewModel = createViewModel(exportDataUseCase = export)
-
-        viewModel.exportData()
-        advanceUntilIdle()
-
-        assertEquals("导出失败: 仓库不可用", viewModel.resultMessage.value)
-        assertNull(viewModel.pendingDataExport.value)
-        assertFalse(viewModel.isProcessing.value)
-    }
-
-    @Test
-    fun importDelegatesToUseCaseAndShowsSuccess() = runTest(main.dispatcher) {
-        val import = mock<ImportDataUseCase>()
-        whenever(import("payload")).thenReturn(ImportResult.Success(3, true))
-        val viewModel = createViewModel(importDataUseCase = import)
-
-        viewModel.importData("payload")
-        advanceUntilIdle()
-
-        verify(import)("payload")
-        assertEquals("成功导入 3 条消息", viewModel.resultMessage.value)
-        assertFalse(viewModel.isProcessing.value)
-    }
-
-    @Test
-    fun importErrorIsVisibleAndReturnsToIdle() = runTest(main.dispatcher) {
-        val import = mock<ImportDataUseCase>()
-        whenever(import("payload")).thenReturn(ImportResult.Error("版本不受支持"))
-        val viewModel = createViewModel(importDataUseCase = import)
-
-        viewModel.importData("payload")
-        advanceUntilIdle()
-
-        assertEquals("导入失败: 版本不受支持", viewModel.resultMessage.value)
-        assertFalse(viewModel.isProcessing.value)
-    }
 
     @Test
     fun exportMemoryCapsuleUsesTheCurrentUserAndCharacterScope() = runTest(main.dispatcher) {
@@ -148,9 +75,7 @@ class DataManagementViewModelTest {
 
     private suspend fun createViewModel(
         messageRepository: MessageRepository = mock(),
-        capsuleTransfer: MemoryCapsuleV2Transfer = mock(),
-        exportDataUseCase: ExportDataUseCase = mock(),
-        importDataUseCase: ImportDataUseCase = mock()
+        capsuleTransfer: MemoryCapsuleV2Transfer = mock()
     ): DataManagementViewModel {
         val settingsManager = mock<SettingsManager>()
         val memoryDao = mock<MemoryDao>()
@@ -170,9 +95,7 @@ class DataManagementViewModelTest {
             memoryNodeDao = memoryNodeDao,
             currentUserProvider = users,
             context = context,
-            capsuleTransfer = capsuleTransfer,
-            exportDataUseCase = exportDataUseCase,
-            importDataUseCase = importDataUseCase
+            capsuleTransfer = capsuleTransfer
         )
     }
 }

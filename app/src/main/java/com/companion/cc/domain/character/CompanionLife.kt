@@ -25,7 +25,7 @@ internal data class CompanionLife(
     val rhythm: CompanionRhythm,
     val interests: List<String>
 ) {
-    fun activity(now: LocalDateTime): String {
+    fun activity(now: LocalDateTime, focus: String? = null): String {
         val hour = now.hour + now.minute / 60f
         if (rhythm.isRestingAt(hour)) return "休息时段，想安静一会儿"
         val awake = (hour - rhythm.wakeHour + 24f) % 24f
@@ -33,10 +33,10 @@ internal data class CompanionLife(
         if (awake < 1.5f) return "刚到起床时间，慢慢进入状态"
         if (untilRest <= 1.5f) return "临近休息，准备收尾"
         if (hour in 12f..13.5f) return "午间，想歇一歇"
-        if (interests.isEmpty()) return if (awake < 7f) "整理今天的计划" else "留点时间做自己的事"
+        if (focus == null && interests.isEmpty()) return if (awake < 7f) "整理今天的计划" else "留点时间做自己的事"
         // A night owl keeps the same interest across midnight until the next wake window.
         val day = now.toLocalDate().toEpochDay() - if (hour < rhythm.wakeHour) 1 else 0
-        val topic = interests[Math.floorMod(day, interests.size.toLong()).toInt()].take(32)
+        val topic = focus ?: interests[Math.floorMod(day, interests.size.toLong()).toInt()].take(32)
         return if (awake < 7f) "今天感兴趣的是「$topic」" else "想给「$topic」留点时间"
     }
 

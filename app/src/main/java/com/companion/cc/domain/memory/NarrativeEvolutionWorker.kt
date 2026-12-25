@@ -9,8 +9,7 @@ import com.companion.cc.data.local.repository.MemoryRepository
 import com.companion.cc.domain.identity.CurrentUserProvider
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import java.text.SimpleDateFormat
-import java.util.Locale
+import kotlinx.coroutines.CancellationException
 
 /**
  * 叙事定期自演化（V9PM 深度②）。
@@ -33,12 +32,12 @@ class NarrativeEvolutionWorker @AssistedInject constructor(
         val userId = runCatching { currentUserProvider.requireUserId() }.getOrNull()
             ?: return Result.success()
         val now = System.currentTimeMillis()
-        val scopes = sourceDao.findAllInScopePrefix("user:$userId:companion:%")
-            .map { it.scopeKey }
-            .distinct()
+        val scopes = sourceDao.findScopes("user:$userId:companion:%")
         var retryableFailure = false
 
         scopes.forEach { scopeKey ->
+            if (!MemoryScopeKey.belongsToUser(scopeKey, userId)) return@forEach
+            if (currentUserProvider.requireUserId() != userId) return Result.success()
             val current = runCatching {
                 repository.getActiveNodesByKind(scopeKey, NarrativeKinds.RELATIONSHIP, 1, now).firstOrNull()
             }.getOrNull()
@@ -49,10 +48,12 @@ class NarrativeEvolutionWorker @AssistedInject constructor(
             if (repository.hasPendingNarrativeCandidate(scopeKey)) return@forEach
 
             val window = sourceDao.findRecentBefore(scopeKey, now, WINDOW_SIZE)
-            if (window.isEmpty()) return@forEach
-            val transcript = window.asReversed().joinToString("\n\n") { src ->
-                "[${windowTimeFormat.format(src.occurredAt)}] ${src.contentSnapshot}"
-            }
+            val statements = ReflectionEvidence.statements(scopeKey, window.asReversed())
+            if (statements.isEmpty()) return@forEach
+            val transcript = statements.joinToString("\n") { it.text }
+            val sources = statements.mapTo(linkedSetOf()) { it.sourceId }
+            // A new narrative also depends on the evidence behind the previous one.
+            current?.let { node -> repository.getEvidence(scopeKey, node.id).mapTo(sources) { it.sourceId } }
             val currentText = current?.content ?: "（还没有叙事，这是第一段关系理解）"
 
             runCatching {
@@ -63,15 +64,18 @@ class NarrativeEvolutionWorker @AssistedInject constructor(
                 )
                 val parsed = NarrativeEvolutionParser.parse(raw).getOrThrow()
                 if (parsed.changed && parsed.narrative.isNotBlank()) {
+                    if (currentUserProvider.requireUserId() != userId) return Result.success()
+                    if (sources.any { sourceDao.currentSource(scopeKey, it) == null }) return@forEach
                     repository.evolveNarrative(
                         scopeKey = scopeKey,
                         content = parsed.narrative,
                         confidence = 0.7,
-                        sourceIds = window.map { it.id },
+                        sourceIds = sources.toList(),
                         now = System.currentTimeMillis()
                     ).getOrThrow()
                 }
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 val transient = error is java.io.IOException || error is retrofit2.HttpException
                 if (transient) retryableFailure = true
                 // 解析失败/无内容：跳过该 scope，不写脏数据
@@ -80,7 +84,6 @@ class NarrativeEvolutionWorker @AssistedInject constructor(
         return if (retryableFailure) Result.retry() else Result.success()
     }
 
-    private val windowTimeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.US)
 
     private companion object {
         const val WINDOW_SIZE = 30

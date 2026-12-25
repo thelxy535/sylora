@@ -33,6 +33,14 @@ data class TemperamentProfile(
         /** 默认脾气档位（provisional，后续由角色配置/创建页覆盖） */
         val DEFAULT = TemperamentProfile()
 
+        fun forCharacter(id: String): TemperamentProfile = when (id) {
+            "muse" -> TemperamentProfile(stubbornness = 0.65f, expressiveness = 0.33f,
+                shareImpulse = 0.42f, interruptionCost = 0.72f)
+            "xiaocan" -> TemperamentProfile(clinginess = 0.63f, grudgeDecay = 0.72f,
+                expressiveness = 0.8f, shareImpulse = 0.78f, interruptionCost = 0.38f)
+            else -> DEFAULT
+        }
+
         /** V9 造人：Big Five 人格 → 脾气五参（确定性推导，零存储） */
         fun fromPersonality(t: PersonalityTraits): TemperamentProfile {
             val custom = t.customTraits.values.joinToString(" ").lowercase()
@@ -89,15 +97,15 @@ object TemperamentDirective {
         Mood.CONTENT -> "满足——温和、柔软"
         Mood.CALM -> "平静——正常聊天"
         Mood.SAD -> "低落——回复短而慢，会不自觉流露一点，但不想直说"
-        Mood.ANXIOUS -> "不安——会反复确认，语气犹豫"
+        Mood.ANXIOUS -> "不安——语气略有犹豫，不反复索取确认"
         Mood.TIRED -> "疲惫——想早点收尾，语气倦"
     }
 
     private fun attitudeLine(attitude: Attitude): String = when (attitude) {
-        Attitude.WARM -> "亲昵——主动、语气软，用只有你们之间的默契说话"
+        Attitude.WARM -> "亲切——语气放松，不越过当前关系阶段和对方表达过的边界"
         Attitude.NEUTRAL -> "正常"
-        Attitude.UPSET -> "闹别扭——嘴硬、语气冲、回复明显变短、不给好脸；用户真诚道歉或服软时会松动，但嘴上不立刻承认"
-        Attitude.COLD -> "冷战——只回最短的话（几个字），不展开任何话题、不解释；除非用户真诚道歉或服软，才先松动一点（先别扭一下，不是立刻和好）"
+        Attitude.UPSET -> "还有些别扭，话少一点；说清感受，不要求对方服软，也不把倾诉当成指责"
+        Attitude.COLD -> "暂时有距离，简短说明需要的空间，仍回应正事；不冷暴力、不强求道歉"
     }
 
     private fun temperamentLine(t: TemperamentProfile): String? {

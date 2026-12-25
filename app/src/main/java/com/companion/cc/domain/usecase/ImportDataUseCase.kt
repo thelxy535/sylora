@@ -1,144 +1,155 @@
 package com.companion.cc.domain.usecase
 
+import com.companion.cc.data.backup.BackupPolicy
+import com.companion.cc.data.backup.DatabaseTransaction
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
+import com.companion.cc.domain.memory.MemoryCapsuleV2Validator
 import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.*
 import com.companion.cc.domain.repository.CustomCharacterRepository
 import com.companion.cc.domain.repository.MessageRepository
 import kotlinx.coroutines.flow.first
-import kotlinx.serialization.json.Json
 import javax.inject.Inject
 
+/** Only reached through backup verification and an encrypted pre-restore snapshot. */
 class ImportDataUseCase @Inject constructor(
     private val messageRepository: MessageRepository,
     private val settingsManager: SettingsManager,
     private val characterRepository: CustomCharacterRepository,
-    private val memoryCapsuleImporter: MemoryCapsuleV2Importer
+    private val memoryCapsuleImporter: MemoryCapsuleV2Importer,
+    private val transaction: DatabaseTransaction
 ) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-    }
-
-    suspend operator fun invoke(jsonString: String): ImportResult {
-        return try {
-            val exportData = json.decodeFromString<ExportData>(jsonString)
-            require(exportData.version in SUPPORTED_VERSIONS) {
-                "不支持的导入版本: ${exportData.version}"
-            }
-
-            val currentUserId = settingsManager.userIdFlow.first()
-            // A new install has a new local identity; the backup owner is provenance, not a lock.
-            val ownerRebound = exportData.userId.trim() != currentUserId.trim()
-
-            var charactersImported = 0
-            exportData.characters.forEach { source ->
-                if (characterRepository.getCharacterByIdForUser(source.id, currentUserId) == null) {
-                    characterRepository.saveCharacter(source.copy(userId = currentUserId))
-                    charactersImported += 1
-                }
-            }
-
-            // Import messages before settings: a failed message restore must not alter connection config.
-            val messages = exportData.messages.map { exportMsg ->
-                Message(
-                    id = exportMsg.id,
-                    userId = currentUserId,
-                    companionId = exportMsg.companionId,
-                    role = if (exportMsg.role == "user") MessageRole.USER else MessageRole.ASSISTANT,
-                    content = exportMsg.content,
-                    timestamp = exportMsg.timestamp,
-                    emotion = exportMsg.emotion,
-                    mentionedOther = exportMsg.mentionedOther,
-                    isDualConversation = exportMsg.isDualConversation,
-                    replyToId = exportMsg.replyToId,
-                    createdAt = exportMsg.createdAt.takeIf { it > 0L } ?: exportMsg.timestamp,
-                    importance = exportMsg.importance.coerceIn(0, 100),
-                    action = exportMsg.action,
-                    isFavorited = exportMsg.isFavorited,
-                    imageUrl = exportMsg.imageUrl,
-                    imageAnalysis = exportMsg.imageAnalysis,
-                    origin = exportMsg.origin
-                )
-            }
-            val messagesImported = messageRepository.saveMessagesIgnoringExisting(messages)
-
-            var memoryCapsulesImported = 0
-            var memoriesImported = 0
-            var memoryError: String? = null
-            exportData.memoryCapsules.forEach { capsule ->
-                val companionId = MemoryScopeKey.companionId(capsule.scopeKey)
-                if (companionId == null) {
-                    if (memoryError == null) memoryError = "记忆胶囊缺少角色标识"
-                    return@forEach
-                }
-                try {
-                    val report = memoryCapsuleImporter.importCapsule(
-                        capsule = capsule,
-                        targetScopeKey = MemoryScopeKey.forCharacter(currentUserId, companionId),
-                        allowScopeRebind = true
-                    ).getOrThrow()
-                    memoryCapsulesImported += 1
-                    memoriesImported += report.insertedNodes
-                } catch (e: Exception) {
-                    if (memoryError == null) memoryError = e.message
-                }
-            }
-
-            var settingsImported = false
-            var settingsError: String? = null
-            suspend fun applySetting(block: suspend () -> Unit) {
-                try {
-                    block()
-                    settingsImported = true
-                } catch (e: Exception) {
-                    if (settingsError == null) settingsError = e.message
-                }
-            }
-            if (exportData.settings.apiKey.isNotBlank()) {
-                applySetting { settingsManager.saveApiKey(exportData.settings.apiKey) }
-            }
-            if (exportData.settings.baseURL.startsWith("https://", ignoreCase = true)) {
-                applySetting { settingsManager.saveBaseUrl(exportData.settings.baseURL) }
-            }
-            if (exportData.settings.model.isNotBlank()) {
-                applySetting { settingsManager.saveModel(exportData.settings.model) }
-            }
-
-            ImportResult.Success(
-                messagesImported = messagesImported,
-                settingsImported = settingsImported,
-                charactersImported = charactersImported,
-                messagesSkipped = (messages.size - messagesImported).coerceAtLeast(0),
-                memoryCapsulesImported = memoryCapsulesImported,
-                memoriesImported = memoriesImported,
-                ownerRebound = ownerRebound,
-                settingsError = settingsError,
-                memoryError = memoryError
-            )
-
-        } catch (e: Exception) {
-            ImportResult.Error(e.message ?: "导入失败")
+    suspend fun restoreStrict(exportData: ExportData, currentUserId: String): ImportResult {
+        validateForRestore(exportData)
+        return transaction.run {
+            check(settingsManager.userIdFlow.first() == currentUserId) { "当前账户已更改" }
+            val result = applyWrites(exportData, currentUserId)
+            check(settingsManager.userIdFlow.first() == currentUserId) { "恢复期间账户已更改" }
+            result
         }
     }
 
-    private companion object {
-        val SUPPORTED_VERSIONS = setOf("1.0", "2.0", "2.1")
+    private fun validateForRestore(exportData: ExportData) {
+        require(exportData.userId.isNotBlank()) { "备份缺少账户标识" }
+        require(BackupPolicy.isSupportedVersion(exportData.version)) {
+            "不支持的导入版本: ${exportData.version}"
+        }
+        exportData.messages.forEachIndexed { index, message ->
+            require(message.userId == exportData.userId) { "备份中含有其他账户的消息" }
+            require(message.id.isNotBlank()) { "第 ${index + 1} 条消息缺少 ID" }
+            require(BackupPolicy.isSupportedMessageRole(message.role)) {
+                "第 ${index + 1} 条消息的角色无效"
+            }
+            require(message.companionId.isNotBlank()) { "第 ${index + 1} 条消息缺少角色标识" }
+        }
+        require(exportData.characters.all { it.userId == exportData.userId }) { "角色账户不一致" }
+        val characterIds = exportData.characters.map { it.id }
+        require(characterIds.all { it.isNotBlank() }) { "备份中存在缺少 ID 的角色" }
+        require(characterIds.size == characterIds.toSet().size) { "备份中存在重复的角色 ID" }
+        val capsuleScopes = exportData.memoryCapsules.map { it.scopeKey }
+        require(!BackupPolicy.hasDuplicateCapsuleScopes(capsuleScopes)) {
+            "备份中存在重复或无效的记忆范围"
+        }
+        exportData.memoryCapsules.forEach { capsule ->
+            require(MemoryScopeKey.belongsToUser(capsule.scopeKey, exportData.userId)) { "记忆账户不一致" }
+            require(MemoryScopeKey.companionId(capsule.scopeKey) != null) {
+                "记忆胶囊缺少角色标识"
+            }
+            val validation = MemoryCapsuleV2Validator.validate(capsule)
+            if (validation.isFailure) {
+                throw IllegalArgumentException(
+                    validation.exceptionOrNull()?.message ?: "记忆胶囊校验失败"
+                )
+            }
+        }
     }
+
+    private suspend fun applyWrites(
+        exportData: ExportData,
+        currentUserId: String
+    ): ImportResult {
+
+        var charactersImported = 0
+        var charactersSkipped = 0
+        exportData.characters.forEach { source ->
+            val existing = characterRepository.getCharacterByIdForUser(source.id, currentUserId)
+            if (existing != null) {
+                charactersSkipped += 1
+                return@forEach
+            }
+            @Suppress("DEPRECATION")
+            val anyOwner = characterRepository.getCharacterById(source.id)
+            when (BackupPolicy.characterAction(anyOwner?.userId, currentUserId)) {
+                BackupPolicy.CharacterRestoreAction.INSERT -> {
+                    characterRepository.saveCharacter(source.copy(userId = currentUserId))
+                    charactersImported += 1
+                }
+                BackupPolicy.CharacterRestoreAction.KEEP_EXISTING -> {
+                    charactersSkipped += 1
+                }
+                BackupPolicy.CharacterRestoreAction.CONFLICT_OTHER_ACCOUNT -> {
+                    error("角色属于其他账户，已拒绝覆盖")
+                }
+            }
+        }
+
+        val messages = exportData.messages.map { exportMsg ->
+            Message(
+                id = exportMsg.id,
+                userId = currentUserId,
+                companionId = exportMsg.companionId,
+                role = if (exportMsg.role.trim() == "user") MessageRole.USER else MessageRole.ASSISTANT,
+                content = exportMsg.content,
+                timestamp = exportMsg.timestamp,
+                emotion = exportMsg.emotion,
+                mentionedOther = exportMsg.mentionedOther,
+                isDualConversation = exportMsg.isDualConversation,
+                replyToId = exportMsg.replyToId,
+                createdAt = exportMsg.createdAt.takeIf { it > 0L } ?: exportMsg.timestamp,
+                importance = exportMsg.importance.coerceIn(0, 100),
+                action = exportMsg.action,
+                isFavorited = exportMsg.isFavorited,
+                imageUrl = exportMsg.imageUrl,
+                imageAnalysis = exportMsg.imageAnalysis,
+                origin = exportMsg.origin
+            )
+        }
+        val messagesImported = messageRepository.saveMessagesIgnoringExisting(messages)
+
+        var memoryCapsulesImported = 0
+        var memoriesImported = 0
+        exportData.memoryCapsules.forEach { capsule ->
+            val companionId = requireNotNull(MemoryScopeKey.companionId(capsule.scopeKey))
+            val report = memoryCapsuleImporter.importCapsule(
+                capsule = capsule,
+                targetScopeKey = MemoryScopeKey.forCharacter(currentUserId, companionId),
+                allowScopeRebind = true
+            ).getOrThrow()
+            memoryCapsulesImported++
+            memoriesImported += report.insertedNodes
+        }
+
+        return ImportResult(
+            messagesImported = messagesImported,
+            charactersImported = charactersImported,
+            messagesSkipped = (messages.size - messagesImported).coerceAtLeast(0),
+            memoryCapsulesImported = memoryCapsulesImported,
+            memoriesImported = memoriesImported,
+            ownerRebound = exportData.userId != currentUserId,
+            charactersSkipped = charactersSkipped
+        )
+    }
+
 }
 
-sealed class ImportResult {
-    data class Success(
-        val messagesImported: Int,
-        val settingsImported: Boolean,
-        val charactersImported: Int = 0,
-        val messagesSkipped: Int = 0,
-        val memoryCapsulesImported: Int = 0,
-        val memoriesImported: Int = 0,
-        val ownerRebound: Boolean = false,
-        val settingsError: String? = null,
-        val memoryError: String? = null
-    ) : ImportResult()
-
-    data class Error(val message: String) : ImportResult()
-}
+// Connection settings are device-local. Never redirect the existing API key to an imported endpoint.
+data class ImportResult(
+    val messagesImported: Int,
+    val charactersImported: Int,
+    val messagesSkipped: Int,
+    val memoryCapsulesImported: Int,
+    val memoriesImported: Int,
+    val ownerRebound: Boolean,
+    val charactersSkipped: Int
+)

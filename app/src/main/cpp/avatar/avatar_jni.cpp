@@ -55,15 +55,15 @@ struct Pixels {
     ~Pixels() { if (address) AndroidBitmap_unlockPixels(env, bitmap); }
 };
 
-// Order mirrors PortraitSlot; the last motion is reserved for touch interaction.
+// The first six entries mirror PortraitSlot, followed by body and head taps.
 constexpr const char *names[][4] = {
     {"Neutral", "Normal", "日常"}, {"Replying", "Talk", "回复中"},
     {"Happy", "Smile", "开心"}, {"Sad", "Cry", "难过"},
     {"Anxious", "Worried", "不安"}, {"Tired", "Sleepy", "疲惫"},
-    {"TapBody", "Tap", "触摸"}
+    {"TapBody", "Tap", "触摸"}, {"TapHead", "Head", "摸头"}
 };
 int action(const char *name) {
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < std::size(names); ++i) {
         for (auto label : names[i]) if (label && !strcasecmp(name, label)) return i;
     }
     return -1;
@@ -77,7 +77,8 @@ struct Avatar {
     m2d_renderer *renderer = nullptr;
     std::array<m2d_texture *, 16> textures{};
     const m2d_expression *expressions[6]{};
-    const m2d_motion *motions[7]{};
+    const m2d_motion *motions[std::size(names)]{};
+    double mouth = 0;
     int current = -1;
     size_t used = 0;
 
@@ -158,14 +159,19 @@ struct Avatar {
             m2d_animator_create(model, settings, m2d_package_physics(package), m2d_package_pose(package),
                                 nullptr, &animator, nullptr) != M2D_OK) return false;
         loadActions(settings);
+        // Optional: models without LipSync or ParamMouthOpenY still support all other animation.
+        m2d_animator_set_live_lip_sync(animator, [](double, void *user) {
+            return static_cast<Avatar *>(user)->mouth;
+        }, M2D_LIP_SYNC_MAX, nullptr, this);
         archive = {};
         m2d_renderer_options options{512, 256, 1};
         return !env->ExceptionCheck() && m2d_renderer_create(model, textures.data(), count, &options,
                                                             &renderer, nullptr) == M2D_OK;
     }
 
-    bool render(Pixels &out, double dt, int slot, float x, float y, bool tap) {
+    bool render(Pixels &out, double dt, int slot, float x, float y, bool tap, float level) {
         if (!out.address || slot < 0 || slot >= 6) return false;
+        mouth = level;
         m2d_animator_set_look_target(animator, x, y);
         const bool changed = current != slot;
         if (changed) {
@@ -173,7 +179,8 @@ struct Avatar {
             else m2d_animator_clear_expression(animator, 0.25);
             current = slot;
         }
-        const auto *motion = tap ? motions[6] : changed ? motions[slot] : nullptr;
+        const auto *touch = y > 0.28f && motions[7] ? motions[7] : motions[6];
+        const auto *motion = tap && touch ? touch : changed ? motions[slot] : nullptr;
         if (motion) {
             m2d_motion_start start;
             m2d_motion_start_default(&start);
@@ -200,10 +207,10 @@ extern "C" JNIEXPORT jlong JNICALL AVATAR(open)(JNIEnv *env, jobject, jobject zi
     return 0;
 }
 extern "C" JNIEXPORT jboolean JNICALL AVATAR(frame)(JNIEnv *env, jobject, jlong handle, jobject image,
-        jdouble dt, jint slot, jfloat x, jfloat y, jboolean tap) {
+        jdouble dt, jint slot, jfloat x, jfloat y, jboolean tap, jfloat mouth) {
     try {
         Pixels buffer(env, image);
-        return reinterpret_cast<Avatar *>(handle)->render(buffer, dt, slot, x, y, tap);
+        return reinterpret_cast<Avatar *>(handle)->render(buffer, dt, slot, x, y, tap, mouth);
     } catch (const std::exception &) { return false; }
 }
 extern "C" JNIEXPORT void JNICALL AVATAR(close)(JNIEnv *, jobject, jlong handle) {

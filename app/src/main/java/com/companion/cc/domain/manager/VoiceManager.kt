@@ -1,98 +1,69 @@
 package com.companion.cc.domain.manager
 
+import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.domain.audio.VoiceSpeechRecognizer
 import com.companion.cc.domain.audio.VoiceTTSEngine
-import kotlinx.coroutines.flow.StateFlow
+import com.companion.cc.domain.model.Message
+import com.companion.cc.domain.model.VoiceConfig
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 
-/**
- * 语音管理器
- *
- * 统一管理语音输入和输出
- * 提供简单的接口给 ViewModel 使用
- */
+/** One foreground chat may use the microphone and speaker. A background commit must stay silent. */
 @Singleton
 class VoiceManager @Inject constructor(
-    private val speechRecognizer: VoiceSpeechRecognizer,
-    private val ttsEngine: VoiceTTSEngine
+    internal val speechRecognizer: VoiceSpeechRecognizer,
+    internal val ttsEngine: VoiceTTSEngine,
+    settings: SettingsManager
 ) {
-    // TTS 状态
-    val isSpeaking: StateFlow<Boolean> = ttsEngine.isSpeaking
-    val ttsReady: StateFlow<Boolean> = ttsEngine.isReady
-    val ttsError: StateFlow<String?> = ttsEngine.error
-
-    // STT 状态
-    val isListening: StateFlow<Boolean> = speechRecognizer.isListening
-    val recognitionResult: StateFlow<String?> = speechRecognizer.recognitionResult
-    val sttError: StateFlow<String?> = speechRecognizer.error
-    val volumeLevel: StateFlow<Float> = speechRecognizer.volumeLevel
-
-    /**
-     * 初始化
-     */
-    fun initialize() {
-        ttsEngine.initialize()
+    val isSpeaking = ttsEngine.isSpeaking
+    val ttsReady = ttsEngine.isReady
+    val ttsError = ttsEngine.error
+    val isListening = speechRecognizer.isListening
+    val recognitionResult = speechRecognizer.recognitionResult
+    val sttError = speechRecognizer.error
+    val volumeLevel = speechRecognizer.volumeLevel
+    internal val localOnly = settings.localModelIdFlow.map { it != null }.catch { cause ->
+        if (cause is IOException) emit(true) else throw cause
     }
 
-    /**
-     * 开始语音输入
-     */
+    internal interface Foreground {
+        fun committed(message: Message, config: VoiceConfig?, autoPlay: Boolean)
+        fun leave()
+    }
+
+    internal var foreground: Foreground? = null
+        set(value) {
+            if (field === value) return
+            field?.leave()
+            field = value
+        }
+
+    fun onReply(message: Message, config: VoiceConfig?, autoPlay: Boolean) {
+        foreground?.committed(message, config, autoPlay)
+    }
+
+    fun initialize() = ttsEngine.initialize()
     fun startVoiceInput() {
+        stopSpeaking()
         speechRecognizer.startListening()
     }
-
-    /**
-     * 停止语音输入
-     */
-    fun stopVoiceInput() {
-        speechRecognizer.stopListening()
-    }
-
-    /**
-     * 取消语音输入
-     */
-    fun cancelVoiceInput() {
-        speechRecognizer.cancelListening()
-    }
-
-    /**
-     * 朗读文字
-     *
-     * @param text 要朗读的文字
-     * @param pitch 音调（0.5-2.0）
-     * @param speed 语速（0.5-2.0）
-     */
-    fun speak(text: String, pitch: Float = 1.0f, speed: Float = 1.0f) {
+    fun stopVoiceInput() = speechRecognizer.stopListening()
+    fun cancelVoiceInput() = speechRecognizer.cancelListening()
+    fun speak(text: String, pitch: Float = 1f, speed: Float = 1f) {
+        cancelVoiceInput()
         ttsEngine.speak(text, pitch, speed)
     }
-
-    /**
-     * 停止朗读
-     */
-    fun stopSpeaking() {
-        ttsEngine.stop()
-    }
-
-    /**
-     * 清除识别结果
-     */
-    fun clearRecognitionResult() {
-        speechRecognizer.clearResult()
-    }
-
-    /**
-     * 清除错误
-     */
+    fun stopSpeaking() = ttsEngine.stop()
+    fun clearRecognitionResult() = speechRecognizer.clearResult()
     fun clearErrors() {
         ttsEngine.clearError()
         speechRecognizer.clearError()
     }
-
-    /**
-     * 清理资源
-     */
     fun destroy() {
+        foreground = null
         speechRecognizer.destroy()
         ttsEngine.shutdown()
     }

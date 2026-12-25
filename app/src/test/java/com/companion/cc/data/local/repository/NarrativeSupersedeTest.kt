@@ -45,6 +45,9 @@ class NarrativeSupersedeTest {
     }
 
     private suspend fun seedSource(id: String) {
+        database.messageDao().insertMessage(com.companion.cc.data.local.entity.MessageEntity(
+            "m-$id", "u1", "c1", "user", "snapshot-$id", 1L
+        ))
         database.memorySourceDao().insert(
             MemorySourceEntity(
                 id = "message:s$id",

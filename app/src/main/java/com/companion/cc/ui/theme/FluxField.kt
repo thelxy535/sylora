@@ -36,6 +36,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.companion.cc.R
+import com.companion.cc.domain.inference.localInferenceWorkload
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.max
@@ -123,6 +125,10 @@ internal fun FluxField(scene: FluxScene, backdrop: BackdropSpec, route: VisualRo
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 var last = 0L
                 while (isActive) {
+                    if (localInferenceWorkload.sessions.value > 0) {
+                        localInferenceWorkload.sessions.first { it == 0 }
+                        last = 0L
+                    }
                     val now = withFrameNanos { it }
                     if (last != 0L) {
                         val elapsed = (now - last).coerceIn(0L, 120_000_000L)

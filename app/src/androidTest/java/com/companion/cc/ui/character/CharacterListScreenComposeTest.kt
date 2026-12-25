@@ -127,6 +127,28 @@ class CharacterListScreenComposeTest {
     }
 
     @Test
+    fun detailActionIsIndependentFromChatForBothKindsOfCharacter() {
+        val opened = mutableListOf<String>()
+        val characters = listOf(
+            ChatCharacter.BuiltIn("muse", "Muse", null, ""),
+            ChatCharacter.Custom("custom-1", "Moss", null, "", "calm", "owner")
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                androidx.compose.foundation.layout.Column {
+                    characters.forEach { character ->
+                        CharacterRow(character, onStartChat = { error("详情不应发起聊天") },
+                            onEdit = { error("详情不应编辑") }, onDelete = { error("详情不应删除") },
+                            onOpenDetail = { opened += character.id })
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithContentDescription("角色详情：Muse").performClick()
+        composeRule.onNodeWithContentDescription("角色详情：Moss").performClick()
+        assertEquals(listOf("muse", "custom-1"), opened)
+    }
+    @Test
     fun emptyState_createButton_isVisibleAndActivatesCallback() {
         var creates = 0
         composeRule.setContent {
