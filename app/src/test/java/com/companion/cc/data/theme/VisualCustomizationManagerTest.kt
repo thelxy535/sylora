@@ -6,6 +6,11 @@ import com.companion.cc.domain.model.BackdropKind
 import com.companion.cc.domain.model.BackdropTarget
 import com.companion.cc.domain.model.VisualBackdrop
 import com.companion.cc.domain.model.VisualCustomization
+import com.companion.cc.ui.theme.VisualEffectsPreference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -16,6 +21,7 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.whenever
 
 class VisualCustomizationManagerTest {
@@ -76,6 +82,39 @@ class VisualCustomizationManagerTest {
         verify(settingsManager).saveVisualCustomization(serialized.capture())
         assertEquals(newReference, codec.decode(serialized.firstValue)
             .backdropFor(BackdropTarget.CHAT).managedImageReference)
+    }
+
+    @Test
+    fun `finishing a picker import cannot undo a concurrent motion change`() = runTest {
+        val settings = mock<SettingsManager>()
+        val store = mock<VisualBackdropStore>()
+        val codec = VisualCustomizationCodec(com.google.gson.Gson())
+        val saved = MutableStateFlow<String?>(codec.encode(VisualCustomization(accentHex = "#112233")))
+        whenever(settings.visualCustomizationFlow).thenReturn(saved)
+        whenever(settings.saveVisualCustomization(any())).thenAnswer {
+            saved.value = it.getArgument(0)
+            Unit
+        }
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        whenever(store.stage(any())).doSuspendableAnswer {
+            started.complete(Unit)
+            finish.await()
+            "file:/managed/picked.webp"
+        }
+        val manager = VisualCustomizationManager(settings, codec, store)
+        val importing = async { manager.replaceBackdrop(BackdropTarget.UTILITY, mock()) }
+        started.await()
+        val toggle = async(start = CoroutineStart.UNDISPATCHED) {
+            manager.update { it.copy(effectsPreference = VisualEffectsPreference.REDUCED) }
+        }
+        finish.complete(Unit)
+        importing.await()
+        toggle.await()
+        val result = manager.customizationFlow.first()
+        assertEquals("#112233", result.accentHex)
+        assertEquals(VisualEffectsPreference.REDUCED, result.effectsPreference)
+        assertEquals("file:/managed/picked.webp", result.backdropFor(BackdropTarget.UTILITY).managedImageReference)
     }
 
     @Test

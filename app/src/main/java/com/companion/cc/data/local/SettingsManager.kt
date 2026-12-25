@@ -110,7 +110,8 @@ class SettingsManager @Inject constructor(
         val VISION_SERVICE_MODE = stringPreferencesKey("vision_service_mode")
         val SELF_HOSTED_DEVICE_TOKEN = stringPreferencesKey("self_hosted_device_token")
         val INSTALLATION_ID = stringPreferencesKey("installation_id")
-        val THEME_MODE = stringPreferencesKey("theme_mode")  // 主题模式: "system", "light", "dark"
+        val THEME_MODE = stringPreferencesKey("theme_mode")  // dark, light, glacier, dawn, system
+        val SIMPLE_MATERIAL = booleanPreferencesKey("simple_material")
         val FONT_SIZE = stringPreferencesKey("font_size")  // 字体大小: "small", "medium", "large", "xlarge"
         val TACTILE_INTENSITY = stringPreferencesKey("tactile_intensity")
         val MATERIAL_STYLE = stringPreferencesKey("material_style")
@@ -249,11 +250,11 @@ class SettingsManager @Inject constructor(
     }
 
     val themeModeFlow: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[Keys.THEME_MODE] ?: "system"  // 默认跟随系统
+        preferences[Keys.THEME_MODE] ?: "dark"
     }
 
     val materialStyleFlow: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[Keys.MATERIAL_STYLE] ?: "GLASS"  // V7 默认玻璃
+        if (preferences[Keys.SIMPLE_MATERIAL] == true) "MATTE" else preferences[Keys.MATERIAL_STYLE] ?: "GLASS"
     }
 
     val fontSizeFlow: Flow<String> = context.dataStore.data.map { preferences ->
@@ -428,8 +429,19 @@ class SettingsManager @Inject constructor(
         }
     }
 
+    /** The quick toggle overlays the chosen texture instead of overwriting it. */
+    suspend fun setSimpleMaterial(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[Keys.SIMPLE_MATERIAL] = enabled
+            if (!enabled && preferences[Keys.MATERIAL_STYLE] == "MATTE") {
+                preferences[Keys.MATERIAL_STYLE] = "GLASS"
+            }
+        }
+    }
+
     suspend fun saveMaterialStyle(style: String) {
         context.dataStore.edit { preferences ->
+            preferences.remove(Keys.SIMPLE_MATERIAL)
             preferences[Keys.MATERIAL_STYLE] = style
             Logger.d("SettingsManager", "材质风格已保存: $style")
         }

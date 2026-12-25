@@ -1,5 +1,6 @@
 package com.companion.cc.ui.settings
 
+import com.companion.cc.data.local.LocalModelMemory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,7 +14,9 @@ class LocalModelMemoryTest {
         val roomy = LocalModelMemory(8192 * mib, 7000 * mib, 512 * mib, false, true)
         val constrained = LocalModelMemory(8192 * mib, 2560 * mib, 1536 * mib, false, true)
         assertEquals(4096 * mib, roomy.budgetBytes)
-        assertTrue(roomy.recommendation().contains("3B"))
+        assertEquals(4096, roomy.initialContext(2_497_281_120L))
+        assertEquals(2048, constrained.initialContext(491_400_032L))
+        assertEquals(1024, constrained.initialContext(1_117_320_736L))
         assertEquals(1024 * mib, constrained.budgetBytes)
         assertTrue(constrained.recommendation().contains("2048"))
         assertTrue(constrained.recommendation().contains("Q4"))

@@ -1,58 +1,40 @@
 package com.companion.cc.ui.settings
 
-import com.companion.cc.ui.designsystem.auroraScreenBackground
-import com.companion.cc.ui.theme.LocalVisualTheme
-import com.companion.cc.ui.theme.LocalFontScale
 import android.Manifest
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
-import androidx.hilt.navigation.compose.hiltViewModel
-import com.companion.cc.domain.model.BackdropTarget
-import com.companion.cc.ui.components.UtilityDivider
-import com.companion.cc.ui.components.UtilitySection
-import com.companion.cc.ui.components.V9PMActionButton
-import com.companion.cc.ui.components.V9PMSwitch
-import com.companion.cc.util.NotificationHelper
-import com.companion.cc.util.NotificationPermissionPolicy
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.ui.character.CharacterCustomizationViewModel
+import com.companion.cc.ui.chat.PortraitViewModel
+import com.companion.cc.ui.components.UtilityDivider
+import com.companion.cc.ui.components.V9PMSwitch
+import com.companion.cc.ui.designsystem.materialSurface
 import com.companion.cc.ui.designsystem.pressableV5
 import com.companion.cc.ui.designsystem.smoothCorner
-import com.companion.cc.ui.designsystem.materialSurface
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.companion.cc.ui.theme.LocalVisualTheme
+import com.companion.cc.util.NotificationHelper
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,12 +61,16 @@ fun SettingsScreen(
     val isSelfHostedVisionPaired = cloud && viewModel.isSelfHostedVisionPaired.collectAsStateWithLifecycle().value
     val isPairingSelfHostedVision by viewModel.isPairingSelfHostedVision.collectAsStateWithLifecycle()
     val selfHostedVisionMessage by viewModel.selfHostedVisionMessage.collectAsStateWithLifecycle()
-    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val materialStyle by viewModel.materialStyle.collectAsStateWithLifecycle()
-    val fontSize by viewModel.fontSize.collectAsStateWithLifecycle()
-    val tactileIntensity by viewModel.tactileIntensity.collectAsStateWithLifecycle()
-    val visualCustomization by viewModel.visualCustomization.collectAsStateWithLifecycle()
-    val visualCustomizationMessage by viewModel.visualCustomizationMessage.collectAsStateWithLifecycle()
+    val catalog: CharacterCustomizationViewModel = hiltViewModel()
+    val portraits: PortraitViewModel = hiltViewModel()
+    val userId by portraits.userId.collectAsStateWithLifecycle()
+    val characters by catalog.characters.collectAsStateWithLifecycle()
+    val available = remember(userId, characters) {
+        characters.filter { it !is ChatCharacter.Custom || it.userId == userId }
+    }
+    val selection = key(userId) { rememberSaveable { mutableStateOf<String?>(null) } }
+    val character = available.firstOrNull { it.id == selection.value } ?: available.firstOrNull()
     val userAvatar by viewModel.userAvatar.collectAsStateWithLifecycle()
     val xiaoChanAvatar by viewModel.xiaoChanAvatar.collectAsStateWithLifecycle()
     val museAvatar by viewModel.museAvatar.collectAsStateWithLifecycle()
@@ -107,66 +93,50 @@ fun SettingsScreen(
     var baseUrlInput by remember { mutableStateOf(baseUrl) }
     var visionApiKeyInput by remember { mutableStateOf("") }
     var selfHostedPairingCode by remember { mutableStateOf("") }
-    var backdropPickerTarget by remember { mutableStateOf<BackdropTarget?>(null) }
-    var avatarDialog by remember { mutableStateOf<AvatarTarget?>(null) }
+    var showImages by rememberSaveable { mutableStateOf(false) }
+    var avatarDialog by rememberSaveable { mutableStateOf<AvatarTarget?>(null) }
     var showQuietHoursDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(apiKey) { apiKeyInput = apiKey.orEmpty() }
     LaunchedEffect(baseUrl) { baseUrlInput = baseUrl }
 
-    val backdropPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        val target = backdropPickerTarget
-        if (uri != null && target != null) viewModel.selectVisualBackdrop(target, uri)
-        backdropPickerTarget = null
+    if (showImages) {
+        ImageSettingsDialog(
+            viewModel, portraits, available, character, onSelect = { selection.value = it },
+            onDismiss = { showImages = false }
+        ) {
+            AvatarSettingItem("我的头像", userAvatar) { avatarDialog = AvatarTarget.USER }
+            AvatarSettingItem("小璨的头像", xiaoChanAvatar) { avatarDialog = AvatarTarget.XIAO_CHAN }
+            AvatarSettingItem("缪斯的头像", museAvatar) { avatarDialog = AvatarTarget.MUSE }
+        }
     }
 
-    Scaffold(
-        modifier = Modifier.auroraScreenBackground(LocalVisualTheme.current.tokens.backdrop.isDark),
-        containerColor = Color.Transparent,
-        // V9PM 根因修复：Transparent 容器使 contentColorFor 返回 Unspecified——未显式给色的 Text 全部渲染成黑。
-        // 显式提供 onSurface 后，全屏继承文字随明暗主题。
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) { padding ->
-        // 单开手风琴：点行展开对应功能区
-        var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
-        val listState = rememberLazyListState()
-        // V9PM 修复3：展开分组后自动滚动定位
-        LaunchedEffect(expandedSection) {
-            when (expandedSection) {
-                "library", "api", "model", "vision" -> listState.animateScrollToItem(2)
-                "material", "accent", "font", "tactile" -> listState.animateScrollToItem(4)
-                "avatar" -> listState.animateScrollToItem(6)
-                else -> {}
-            }
+    val night = LocalVisualTheme.current.tokens.backdrop.isDark
+    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(expandedSection) {
+        if (expandedSection != null) {
+            val service = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "services" }
+            if (service != null) listState.scrollToItem(service.index)
         }
-        val night = LocalVisualTheme.current.tokens.backdrop.isDark
+    }
+    Box(Modifier.fillMaxSize().padding(top = 48.dp).imePadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 50.dp, bottom = 16.dp)
+            modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 16.dp)
         ) {
-            // V7 view-head（根 Tab 无返回键）
-            item {
-                Text("设置", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                Spacer(Modifier.height(4.dp))
-                Text("全局配置 · 所有自定义都会自动过可读性门禁", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item(key = "appearance") {
+                AppearanceSettings(viewModel, materialStyle, character?.name) { showImages = true }
             }
-            item { Spacer(Modifier.height(12.dp)) }
-
-            // ── 服务 ──（展开内容嵌在对应行正下方）
-            item { V7GroupLabel("服务") }
-            item {
+            item { SettingsHeading("服务") }
+            item(key = "services") {
                 V7SGroupCard(night, materialStyle) {
                     V7SRow(
                         title = "对话模式与模型库",
                         subtitle = when {
                             library == null -> "正在读取设置…"
-                            cloud -> "云端 · 可导入本地 GGUF 模型"
+                            cloud -> "云端 · 本地模型下载、导入与性能测试"
                             else -> "本地 · ${library?.active?.displayName ?: "模型不可用"} · 仅文字"
                         },
                         expanded = expandedSection == "library",
@@ -174,23 +144,31 @@ fun SettingsScreen(
                         showDivider = cloud,
                         onClick = { expandedSection = if (expandedSection == "library") null else "library" }
                     )
-                    androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "library") {
+                    if (expandedSection == "library") {
                         val task by viewModel.libraryTask.collectAsStateWithLifecycle()
-                        ModelLibrarySection(
-                            library = library,
-                            task = task,
-                            onImport = {
-                                try {
-                                    modelPicker.launch(arrayOf("*/*"))
-                                } catch (_: ActivityNotFoundException) {
-                                    viewModel.reportModelPickerUnavailable()
-                                }
-                            },
-                            onCancel = viewModel::cancelModelImport,
-                            onSelect = viewModel::selectLocalModel,
-                            onDelete = viewModel::deleteLocalModel,
-                            onContextSizeChange = viewModel::setLocalContextSize
-                        )
+                        val transfer by viewModel.downloads.state.collectAsStateWithLifecycle()
+                        Column {
+                            ModelLibrarySection(
+                                library = library,
+                                task = task,
+                                transfer = transfer,
+                                onDownload = viewModel.downloads::start,
+                                onStopDownload = viewModel.downloads::stop,
+                                onImport = {
+                                    try {
+                                        modelPicker.launch(arrayOf("*/*"))
+                                    } catch (_: ActivityNotFoundException) {
+                                        viewModel.reportModelPickerUnavailable()
+                                    }
+                                },
+                                onCancel = viewModel::cancelModelImport,
+                                onSelect = viewModel::selectLocalModel,
+                                onDelete = viewModel::deleteLocalModel,
+                                onContextSizeChange = viewModel::setLocalContextSize
+                            )
+                            LocalPerformanceSection(library?.active,
+                                task is LibraryTask.Copying || task is LibraryTask.Saving || transfer?.busy == true)
+                        }
                     }
                     if (cloud) {
                         V7SRow(
@@ -200,7 +178,7 @@ fun SettingsScreen(
                             night = night,
                             onClick = { expandedSection = if (expandedSection == "api") null else "api" }
                         )
-                        androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "api") {
+                        if (expandedSection == "api") {
                             Column {
                                 ProviderStatusSection(
                                     provider = currentProvider,
@@ -226,7 +204,7 @@ fun SettingsScreen(
                             night = night,
                             onClick = { expandedSection = if (expandedSection == "model") null else "model" }
                         )
-                        androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "model") {
+                        if (expandedSection == "model") {
                             if (availableModels.isEmpty()) {
                                 Text("请先在「API 与连接」验证密钥。", Modifier.padding(16.dp))
                             } else {
@@ -246,7 +224,7 @@ fun SettingsScreen(
                             onClick = { expandedSection = if (expandedSection == "vision") null else "vision" },
                             showDivider = false
                         )
-                        androidx.compose.animation.AnimatedVisibility(visible = expandedSection == "vision") {
+                        if (expandedSection == "vision") {
                             VisionApiConfigSection(
                                 mode = visionServiceMode,
                                 isSelfHostedPaired = isSelfHostedVisionPaired,
@@ -267,250 +245,9 @@ fun SettingsScreen(
                 }
             }
 
-            // ── 外观 ──
-            item { V7GroupLabel("外观") }
+            item { SettingsHeading("通用") }
             item {
                 V7SGroupCard(night, materialStyle) {
-                    V7SRow(
-                        title = "材质风格",
-                        subtitle = when (materialStyle) {
-                            "MATTE" -> "雾面 · 无模糊"
-                            "LIQUID" -> "液态 · 流动感"
-                            "FABRIC" -> "织物 · 纹理"
-                            "SANDBLASTED" -> "磨砂 · 颗粒"
-                            else -> "玻璃 · 实时模糊"
-                        },
-                        expanded = expandedSection == "material",
-                        night = night,
-                        onClick = { expandedSection = if (expandedSection == "material") null else "material" }
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "material",
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                    Column {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                        ) {
-                            listOf("GLASS", "MATTE", "LIQUID", "FABRIC", "SANDBLASTED").forEach { style ->
-                                val label = when (style) {
-                                    "GLASS" -> "玻璃"
-                                    "MATTE" -> "雾面"
-                                    "LIQUID" -> "液态"
-                                    "FABRIC" -> "织物"
-                                    else -> "磨砂"
-                                }
-                                val selected = materialStyle == style
-                                V9PMActionButton(
-                                    label = label,
-                                    onClick = { viewModel.saveMaterialStyle(style) },
-                                    selected = selected,
-                                    modifier = Modifier.widthIn(min = 92.dp),
-                                    height = 40.dp
-                                )
-                            }
-                        }
-                        Text(
-                            "切换后全局生效：Dock、记忆磁贴、玻璃卡片都会跟随变换",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-                    V7SRow(
-                        title = "强调色",
-                        subtitle = "主题强调色（按钮/选中态/链接）",
-                        expanded = expandedSection == "accent",
-                        night = night,
-                        onClick = { expandedSection = if (expandedSection == "accent") null else "accent" }
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "accent",
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                            val accentChoices = listOf(
-                                "默认蓝" to null,
-                                "绿" to "#2EA985",
-                                "粉" to "#C97BA8",
-                                "琥珀" to "#D69A4F",
-                                "紫" to "#8B7FD6"
-                            )
-                            accentChoices.forEach { (label, hex) ->
-                                val c = when (hex) {
-                                    "#2EA985" -> Color(0xFF2EA985)
-                                    "#C97BA8" -> Color(0xFFC97BA8)
-                                    "#D69A4F" -> Color(0xFFD69A4F)
-                                    "#8B7FD6" -> Color(0xFF8B7FD6)
-                                    else -> Color(0xFF4A7CE8)
-                                }
-                                val selected = visualCustomization.accentHex == hex
-                                // V9PM 修复4：色点按压反馈（scale 0.88）+ 触感
-                                val dotInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                                val dotPressed by dotInteraction.collectIsPressedAsState()
-                                val dotScale by animateFloatAsState(if (dotPressed) 0.88f else 1f, spring(dampingRatio = 0.6f), label = "accentDot")
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .scale(dotScale)
-                                        .clip(androidx.compose.foundation.shape.CircleShape)
-                                        .background(c)
-                                        .border(
-                                            2.dp,
-                                            if (selected) MaterialTheme.colorScheme.onSurface else androidx.compose.ui.graphics.Color.Transparent,
-                                            androidx.compose.foundation.shape.CircleShape
-                                        )
-                                        .clickable(
-                                            interactionSource = dotInteraction,
-                                            indication = null
-                                        ) {
-                                            tactile.perform(com.companion.cc.ui.theme.TactileGesture.CLICK, tactilePref, effectTier)
-                                            viewModel.saveVisualAccent(hex)
-                                        }
-                                )
-                            }
-                        }
-                    }
-                    V7SRow(
-                        title = "字体大小",
-                        subtitle = when (fontSize) {
-                            "small" -> "小 · 紧凑显示"
-                            "large" -> "大 · 更易阅读"
-                            "xlarge" -> "超大 · 视力辅助"
-                            else -> "中（推荐）"
-                        },
-                        expanded = expandedSection == "font",
-                        night = night,
-                        onClick = { expandedSection = if (expandedSection == "font") null else "font" }
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "font",
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                            listOf(
-                                "小" to "small",
-                                "中（推荐）" to "medium",
-                                "大" to "large",
-                                "超大" to "xlarge"
-                            ).forEach { (label, value) ->
-                                val selected = fontSize == value
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { viewModel.saveFontSize(value) }
-                                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(label, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f))
-                                    if (selected) {
-                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    V7SRow(
-                        title = "触感强度",
-                        subtitle = when (tactileIntensity) {
-                            com.companion.cc.ui.theme.TactileIntensityPreference.LIGHT -> "轻 · 若隐若现"
-                            com.companion.cc.ui.theme.TactileIntensityPreference.MEDIUM -> "中 · 平衡"
-                            com.companion.cc.ui.theme.TactileIntensityPreference.STRONG -> "强 · 明确反馈"
-                            com.companion.cc.ui.theme.TactileIntensityPreference.OFF -> "已关闭"
-                            else -> "跟随系统"
-                        },
-                        expanded = expandedSection == "tactile",
-                        night = night,
-                        onClick = { expandedSection = if (expandedSection == "tactile") null else "tactile" },
-                    showDivider = false,
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "tactile",
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                            listOf(
-                                "跟随系统" to com.companion.cc.ui.theme.TactileIntensityPreference.SYSTEM,
-                                "轻" to com.companion.cc.ui.theme.TactileIntensityPreference.LIGHT,
-                                "中" to com.companion.cc.ui.theme.TactileIntensityPreference.MEDIUM,
-                                "强" to com.companion.cc.ui.theme.TactileIntensityPreference.STRONG,
-                                "关闭" to com.companion.cc.ui.theme.TactileIntensityPreference.OFF
-                            ).forEach { (label, value) ->
-                                val selected = tactileIntensity == value
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { viewModel.saveTactileIntensity(value) }
-                                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(label, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f))
-                                    if (selected) {
-                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // 材质选择行内嵌在"材质风格"行下方（放进同组卡片）
-
-            // ── 通用 ──
-            item { V7GroupLabel("通用") }
-            item {
-                V7SGroupCard(night, materialStyle) {
-                    V7SRow(
-                        title = "头像",
-                        subtitle = "我的头像 · 伴侣形象",
-                        expanded = expandedSection == "avatar",
-                        night = night,
-                        onClick = { expandedSection = if (expandedSection == "avatar") null else "avatar" }
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                    visible = expandedSection == "avatar",
-                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))) +
-                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)))
-                ) {
-                    // 修复：顶层 AnimatedVisibility 内部是 Box——多个子项会全部叠放，必须包 Column
-                    Column {
-                        AvatarSettingItem("我的头像", userAvatar, onClick = { avatarDialog = AvatarTarget.USER })
-                        UtilityDivider()
-                        AvatarSettingItem("小璨的头像", xiaoChanAvatar, "💗") { avatarDialog = AvatarTarget.XIAO_CHAN }
-                        UtilityDivider()
-                        AvatarSettingItem("缪斯的头像", museAvatar, "🦌") { avatarDialog = AvatarTarget.MUSE }
-                    }
-                }
-                    // 通知行（设计稿带 Switch；授权失败/未授权时点 Switch 触发系统授权）
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -594,7 +331,7 @@ fun SettingsScreen(
                 onDismissRequest = { showQuietHoursDialog = false },
                 title = { Text("免打扰时段") },
                 text = {
-                    Column {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text("开始：${hourLabel(startHour.roundToInt())}")
                         Slider(
                             value = startHour,
@@ -663,55 +400,7 @@ fun SettingsScreen(
     }
 }
 
-@Composable
-private fun NotificationPermissionSection(
-    onRequestPermission: () -> Unit
-) {
-    UtilitySection(
-        title = "通知权限",
-        icon = Icons.Default.Notifications
-    ) {
-        Text(
-            text = "开启通知后，应用才能发送聊天提醒和记忆回顾。"
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "你可以稍后在系统设置中修改此权限。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(12.dp))
-        V9PMActionButton(
-            label = "允许通知",
-            icon = Icons.Default.Notifications,
-            onClick = onRequestPermission,
-            modifier = Modifier.fillMaxWidth(),
-            height = 40.dp
-        )
-    }
-}
-
 private enum class AvatarTarget { USER, XIAO_CHAN, MUSE }
-
-
-/**
- * V7 设置页：分组标签（10sp/600/字距加宽）
- */
-@Composable
-private fun V7GroupLabel(text: String) {
-    Text(
-        text = text,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.8.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
-    )
-}
-
-/**
- * V7 sgroup 卡片：20dp 圆角玻璃容器，行间 6dp
- */
 @Composable
 private fun V7SGroupCard(
     night: Boolean,

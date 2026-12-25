@@ -5,8 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,9 +14,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
@@ -32,13 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.companion.cc.ui.theme.LocalVisualTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -46,14 +42,12 @@ import java.util.Locale
 
 enum class ThemeModeV7(val label: String, val icon: ImageVector) {
     SYSTEM("跟随系统", Icons.Default.SettingsBrightness),
-    LIGHT("明亮", Icons.Default.LightMode),
-    DARK("黑暗", Icons.Default.DarkMode);
+    DARK("星夜", Icons.Default.DarkMode),
+    LIGHT("月白", Icons.Default.LightMode),
+    GLACIER("冰川", Icons.Default.DarkMode),
+    DAWN("曙光", Icons.Default.LightMode);
 
-    fun next(): ThemeModeV7 = when (this) {
-        SYSTEM -> LIGHT
-        LIGHT -> DARK
-        DARK -> SYSTEM
-    }
+    fun next(): ThemeModeV7 = entries[(ordinal + 1) % entries.size]
 }
 
 @Composable
@@ -62,7 +56,7 @@ fun V7TopStatusBar(
     onThemeModeChange: (ThemeModeV7) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val night = LocalVisualTheme.current.tokens.backdrop.isDark
+    val tokens = LocalVisualTheme.current.tokens
     val context = LocalContext.current
 
     var batteryPct by remember { mutableIntStateOf(-1) }
@@ -82,51 +76,41 @@ fun V7TopStatusBar(
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    var timeText by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())) }
+    var timeText by remember { mutableStateOf("") }
     DisposableEffect(Unit) {
+        val format = SimpleDateFormat("HH:mm", Locale.getDefault())
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val ticker = object : Runnable {
             override fun run() {
-                timeText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                handler.postDelayed(this, 10_000L)
+                val now = System.currentTimeMillis()
+                timeText = format.format(Date(now))
+                handler.postDelayed(this, 60_000L - now % 60_000L)
             }
         }
         ticker.run()
         onDispose { handler.removeCallbacks(ticker) }
     }
 
-    // 融入背景：常态近透明，仅保留极淡的层次
-    val pillBg by animateColorAsState(
-        if (night) Color(0x14202844) else Color(0x0FFFFFFF),
-        tween(800, easing = androidx.compose.animation.core.LinearEasing), label = "statusPillBg"
-    )
-    val inkColor = if (night) Color(0xFFEBF0FA) else Color(0xFF1A2030)
+    val inkColor = tokens.contentPrimary
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            // 触摸优化：整体下移离屏幕顶边更远
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = 24.dp, end = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(pillBg)
-                // 触摸优化：热区加高
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Text(timeText, style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold, color = inkColor)
+        Row(verticalAlignment = Alignment.CenterVertically) {
             if (batteryPct >= 0) {
                 Box(
                     modifier = Modifier
                         .size(8.dp)
                         .background(
                             when {
-                                charging -> Color(0xFF4FC49B)
-                                batteryPct <= 20 -> Color(0xFFE56B62)
+                                charging -> tokens.status.success
+                                batteryPct <= 20 -> MaterialTheme.colorScheme.error
                                 else -> inkColor.copy(alpha = 0.55f)
                             },
                             CircleShape
@@ -135,28 +119,14 @@ fun V7TopStatusBar(
                 Spacer(Modifier.size(6.dp))
                 Text(
                     "$batteryPct%",
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = inkColor
                 )
-                Spacer(Modifier.size(10.dp))
             }
-            Text(
-                timeText,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = inkColor
-            )
+            IconButton(onClick = { onThemeModeChange(themeMode.next()) }) {
+                Icon(themeMode.icon, themeMode.label, Modifier.size(18.dp), tint = inkColor)
+            }
         }
-
-        V9PMIconButton(
-            icon = themeMode.icon,
-            contentDescription = themeMode.label,
-            onClick = { onThemeModeChange(themeMode.next()) },
-            size = 48.dp,
-            iconSize = 20.dp,
-            shape = CircleShape,
-            tint = inkColor
-        )
     }
 }

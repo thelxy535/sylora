@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.local.repository.MemoryRepository
 import com.companion.cc.data.local.repository.MemorySourceWriter
 import com.companion.cc.data.local.repository.ReflectionJobScheduler
 import com.companion.cc.di.ApplicationScope
@@ -14,9 +15,12 @@ import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.CharacterVoiceResolver
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.CharacterSessionCaches
-import com.companion.cc.domain.character.TemperamentDirective
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.UnknownCharacterException
+import com.companion.cc.domain.character.CompanionLife
+import com.companion.cc.domain.character.localBase
+import com.companion.cc.domain.character.CompanionMindEngine
+import com.companion.cc.domain.character.CompanionRhythmDefaults
 import com.companion.cc.domain.character.InnerState
 import com.companion.cc.domain.character.InnerStateRepository
 import com.companion.cc.domain.character.InnerStateTransition
@@ -36,8 +40,6 @@ import com.companion.cc.domain.model.toChatError
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.repository.MessageRepository
 import com.companion.cc.domain.usecase.*
-import com.companion.cc.domain.memory.MemoryRetrievalService
-import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.util.Logger
 import com.companion.cc.util.NetworkMonitor
 import com.companion.cc.util.NetworkState
@@ -46,9 +48,13 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalDateTime
 import javax.inject.Inject
 
 data class MemoryRetrievalTraceReference(
+    val userId: String,
     val companionId: String,
     val traceId: String
 )
@@ -68,7 +74,8 @@ private sealed interface FailedChatRequest {
     data class Text(
         override val userId: String,
         override val companionId: String,
-        val content: String
+        val content: String,
+        val persisted: Boolean
     ) : FailedChatRequest
 
     data class Image(
@@ -96,10 +103,10 @@ class ChatViewModel @Inject constructor(
     // 旧的依赖（保持兼容）
     private val getMessagesUseCase: GetMessagesUseCase,
     private val streamSendMessageUseCase: StreamSendMessageUseCase,
-    private val memoryRetrievalService: MemoryRetrievalService,
     private val detectEmotionUseCase: DetectEmotionUseCase,
     private val messageRepository: MessageRepository,
     private val memoryManagementUseCase: MemoryManagementUseCase,
+    private val memoryRepository: MemoryRepository,
     private val memorySourceWriter: MemorySourceWriter,
     private val reflectionJobScheduler: ReflectionJobScheduler,
 
@@ -156,48 +163,6 @@ class ChatViewModel @Inject constructor(
         return resolved
     }
 
-    private suspend fun appendMemory2Context(
-        basePrompt: String,
-        userId: String,
-        companionId: String,
-        query: String
-    ): String {
-        _latestMemoryRetrievalTrace.value = null
-        return runCatching {
-            val scope = MemoryScopeKey.forCharacter(userId, companionId)
-            val result = memoryRetrievalService.retrieve(query, scope)
-            _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(companionId, result.traceId)
-            val prompt = StringBuilder(basePrompt)
-            if (result.memories.isNotEmpty()) {
-                prompt.append("\n\n【已确认的长期记忆】\n")
-                prompt.append(result.memories.joinToString("\n") { "- ${it.node.content}" })
-            }
-            // V9PM 自我叙事：TA 对这段关系的当前理解（独立于相关记忆召回）
-            val narratives = runCatching { memoryRetrievalService.relationshipNarratives(scope) }
-                .getOrDefault(emptyList())
-            if (narratives.isNotEmpty()) {
-                prompt.append("\n\n【我对这段关系的理解】\n")
-                prompt.append(narratives.joinToString("\n") { "- ${it.content}" })
-            }
-            prompt.toString()
-        }.getOrElse { error ->
-            Logger.w("ChatViewModel", "Memory 2.0 retrieval fallback: ${error.message}")
-            _error.value = ChatError.UnknownError(
-                message = "Memory retrieval unavailable: ${error.message ?: "unknown"}",
-                userMessage = "长期记忆暂不可用，本次回复未使用长期记忆",
-                canRetry = false
-            )
-            basePrompt
-        }
-    }
-
-    // V9 造人·第二层：把 TA 的内在状态翻译成行为指令（心情真正影响说话方式）
-    private fun appendTemperamentDirective(basePrompt: String, userId: String, companionId: String): String {
-        val state = emotionalEngine.getEmotionalState(userId, companionId)
-        val directive = TemperamentDirective.build(state, emotionalEngine.temperamentFor(companionId))
-        return basePrompt + "\n\n" + directive
-    }
-
     private fun upsertMessageInState(message: Message) {
         val currentMessages = _messages.value.toMutableList()
         val index = currentMessages.indexOfFirst { it.id == message.id }
@@ -252,13 +217,52 @@ class ChatViewModel @Inject constructor(
         activeSendJob = null
     }
 
-    private fun persistEmotionSnapshot(userId: String, companionId: String) {
-        viewModelScope.launch {
-            settingsManager.saveEmotionSnapshot(
-                "$userId:$companionId",
-                EmotionalStateCodec.encode(emotionalEngine.getEmotionalState(userId, companionId))
-            )
+    private val emotionLock = Mutex()
+
+    // Opening a chat and retrying a request must not move the last interaction clock.
+    private suspend fun updateEmotion(userId: String, companionId: String, incoming: Message? = null) = emotionLock.withLock {
+        val key = "$userId:$companionId"
+        val character = customCharacterRepository.getCharacterByIdForUser(companionId, userId)
+        val temperament = character?.let { TemperamentProfile.fromPersonality(it.personality) } ?: TemperamentProfile.DEFAULT
+        emotionalEngine.setTemperament(companionId, temperament)
+        val saved = EmotionalStateCodec.decode(settingsManager.loadEmotionSnapshot(key))
+        if (saved != null) emotionalEngine.setEmotionalState(userId, companionId, saved)
+        val restored = emotionalEngine.applyTimeDecay(userId, companionId)
+        val state = if (incoming == null) restored else {
+            val next = emotionalEngine.nextState(restored, incoming.content, temperament)
+            val savedMessage = incoming.copy(emotion = next.mood.name.lowercase())
+            messageRepository.saveMessage(savedMessage)
+            lastFailedRequest = when (val request = lastFailedRequest) {
+                is FailedChatRequest.Text -> request.copy(persisted = true)
+                is FailedChatRequest.Image -> request.copy(userMessage = savedMessage)
+                null -> null
+            }
+            emotionalEngine.setEmotionalState(userId, companionId, next)
+            settingsManager.saveEmotionSnapshot(key, EmotionalStateCodec.encode(next))
+            upsertMessageInState(savedMessage)
+            retainMemorySource(savedMessage)
+            next
         }
+        if (_currentCompanionId.value == companionId) {
+            _emotionalState.value = state
+            if (incoming == null) {
+                val inner = innerStateRepository.load(userId, companionId)
+                val interests = character?.behaviorRules?.topicPreferences
+                    ?: personalityManager.getCompanionConfig(companionId)?.personality?.interests.orEmpty()
+                if (_currentCompanionId.value == companionId) {
+                    _life.value = CompanionLife(inner.relationshipStage,
+                        character?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId), interests)
+                }
+            }
+        }
+        state
+    }
+
+    internal suspend fun proposeMemory(message: Message): Int {
+        require(message.role == MessageRole.USER && message.origin == "chat" && message.userId == getUserId() &&
+            message.companionId == _currentCompanionId.value && _messages.value.any { it.id == message.id && it.content == message.content })
+        val source = memorySourceWriter.retain(message)
+        return memoryRepository.proposeFromMessage(source.scopeKey, source.id)
     }
 
     private fun retainMemorySource(message: Message) {
@@ -290,7 +294,8 @@ class ChatViewModel @Inject constructor(
     private val _characterVoice = MutableStateFlow<VoiceConfig?>(null)
 
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
-    private var loadingCompanionId: String? = null // V9PM：同一会话去重（双调用=双倍查询+双 collect）
+    private var loadingCompanionId: String? = null
+    private var messageObserver: Job? = null
     val messages: StateFlow<List<Message>> = _messages.asStateFlow()
 
     private val _isLoading = MutableStateFlow(false)
@@ -344,7 +349,10 @@ class ChatViewModel @Inject constructor(
     // ==================== 新功能状态 ====================
 
     // 情感状态
-    val emotionalState: StateFlow<EmotionalState> = emotionalEngine.currentState
+    private val _emotionalState = MutableStateFlow(EmotionalState.default())
+    val emotionalState = _emotionalState.asStateFlow()
+    private val _life = MutableStateFlow<CompanionLife?>(null)
+    internal val life = _life.asStateFlow()
 
     // 对话统计
     private val _conversationStats = MutableStateFlow(ConversationStats())
@@ -539,7 +547,7 @@ class ChatViewModel @Inject constructor(
             is FailedChatRequest.Text -> sendMessage(
                 request.companionId,
                 request.content,
-                persistUserMessage = false,
+                persistUserMessage = !request.persisted,
                 expectedUserId = request.userId
             )
             is FailedChatRequest.Image -> sendMessageWithImageInternal(
@@ -614,9 +622,13 @@ class ChatViewModel @Inject constructor(
     // ==================== 加载消息 ====================
 
     fun loadMessages(companionId: String) {
-        if (loadingCompanionId == companionId) return // V9PM 去重
+        if (loadingCompanionId == companionId && messageObserver?.isActive == true) return
+        messageObserver?.cancel()
         loadingCompanionId = companionId
-        viewModelScope.launch {
+        _messages.value = emptyList()
+        _life.value = null
+        _emotionalState.value = EmotionalState.default()
+        messageObserver = viewModelScope.launch {
             try {
                 // 设置当前 companionId，用于加载对应的头像
                 _currentCompanionId.value = companionId
@@ -625,7 +637,6 @@ class ChatViewModel @Inject constructor(
                     val uid0 = getUserId()
                     // 设置当前会话
                     contextManager.setCurrentSession(uid0, companionId)
-                    emotionalEngine.setCurrentSession(uid0, companionId)
                     uid0
                 }
                 val cacheKey = "$userId:$companionId"
@@ -634,30 +645,17 @@ class ChatViewModel @Inject constructor(
                     if (_messages.value.isEmpty()) _messages.value = cached
                 }
 
-                // V9 造人：恢复 TA 的内在状态并按时间衰减（重启不失忆）
-                viewModelScope.launch {
-                    val restored = EmotionalStateCodec.decode(settingsManager.loadEmotionSnapshot("$userId:$companionId"))
-                    if (restored != null) {
-                        emotionalEngine.setEmotionalState(userId, companionId, restored)
-                        emotionalEngine.applyTimeDecay(userId, companionId)
-                        persistEmotionSnapshot(userId, companionId)
-                    }
-                }
-                // V9 造人：自定义角色脾气参数接线（Big Five → 脾气五参，入库角色即刻生效）
-                viewModelScope.launch {
-                    runCatching {
-                        customCharacterRepository.getCharacterByIdForUser(companionId, userId)?.personality
-                    }.getOrNull()?.let { traits ->
-                        emotionalEngine.setTemperament(
-                            companionId,
-                            com.companion.cc.domain.character.TemperamentProfile.fromPersonality(traits)
-                        )
-                    }
+                try {
+                    updateEmotion(userId, companionId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w("ChatViewModel", "恢复角色状态失败", e)
                 }
 
                 // Room Flow 自动监听数据库变化，无需轮询
-                    var lastMarkedReadAt = 0L
-                    getMessagesUseCase(userId, companionId).collect { messageList ->
+                var lastMarkedReadAt = 0L
+                getMessagesUseCase(userId, companionId).collect { messageList ->
                     _messages.value = messageList
                     CharacterSessionCaches.messages[cacheKey] = messageList
 
@@ -796,18 +794,7 @@ class ChatViewModel @Inject constructor(
                         userMessage.role == MessageRole.USER &&
                         userMessage.imageUrl == imageUri.toString()
                 ) { "重试图片消息与原始会话不匹配" }
-                lastFailedRequest = FailedChatRequest.Image(
-                    userId = userId,
-                    companionId = companionId,
-                    content = text,
-                    imageUri = imageUri,
-                    userMessage = userMessage
-                )
-
-                // The stable message ID plus INSERT IGNORE makes retries idempotent.
-                messageRepository.saveMessage(userMessage)
-                retainMemorySource(userMessage)
-                upsertMessageInState(userMessage)
+                updateEmotion(userId, companionId, userMessage.takeIf { existingUserMessage == null })
 
                 // === 3. 构建增强的对话内容（注入视觉信息）===
                 val enhancedUserMessage = if (visionAnalysis != null) {
@@ -822,10 +809,6 @@ class ChatViewModel @Inject constructor(
                 }
 
                 // === 4. 调用主对话系统（复用现有逻辑）===
-                // 情感分析
-                emotionalEngine.detectEmotion(enhancedUserMessage)
-                val currentEmotion = emotionalEngine.currentState.value
-                persistEmotionSnapshot(userId, companionId)
 
                 // 上下文管理
                 contextManager.setCurrentSession(userId, companionId)
@@ -843,13 +826,14 @@ class ChatViewModel @Inject constructor(
                     userId = userId,
                     memoryContext = memoryContext
                 )
+                _latestMemoryRetrievalTrace.value = null
                 val systemPrompt = characterReplyAssembler.assemble(
                     baseSystem = baseSystem,
                     userId = userId,
                     companionId = companionId,
-                    query = enhancedUserMessage,
+                    query = text,
                     onTrace = { traceId ->
-                        _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(companionId, traceId)
+                        _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(userId, companionId, traceId)
                     },
                     onRetrievalError = { error ->
                         Logger.w("ChatViewModel", "Memory 2.0 retrieval fallback: " + (error.message ?: "unknown"))
@@ -955,11 +939,7 @@ class ChatViewModel @Inject constructor(
                     }.getOrNull() ?: InnerState()
                     val action = ActionContinuityPolicy.accept(parsedAction, previousState.recentAction)
 
-                    val finalMessage = if (adjustedContent != msg.content || action != null) {
-                        msg.copy(content = dialogue, action = action)
-                    } else {
-                        msg
-                    }
+                    val finalMessage = msg.copy(content = dialogue, action = action, timestamp = System.currentTimeMillis())
 
                     messageRepository.saveMessage(finalMessage)
                     rememberConversationThread(userId, companionId, userMessage.content, finalMessage.content, finalMessage.action, parsed.scene)
@@ -1085,7 +1065,7 @@ class ChatViewModel @Inject constructor(
                 require(expectedUserId == null || expectedUserId == userId) {
                     "当前账户已变化，不能重试其他账户的消息"
                 }
-                lastFailedRequest = FailedChatRequest.Text(userId, companionId, content)
+                lastFailedRequest = FailedChatRequest.Text(userId, companionId, content, persisted = !persistUserMessage)
                 val resolvedPrompt = resolvePromptForRequest(userId, companionId)
                 val timestamp = System.currentTimeMillis()
                 val sessionId = "${userId}_${companionId}_${timestamp}"
@@ -1097,11 +1077,6 @@ class ChatViewModel @Inject constructor(
                     eventType = com.companion.cc.domain.model.EventType.MESSAGE_SENT,
                     metadata = mapOf("contentLength" to content.length.toString())
                 )
-
-                // === 2. 情感分析 ===
-                emotionalEngine.detectEmotion(content)
-                val currentEmotion = emotionalEngine.currentState.value
-                persistEmotionSnapshot(userId, companionId)
 
                 // === 3. 上下文管理 ===
                 contextManager.setCurrentSession(userId, companionId)
@@ -1122,16 +1097,11 @@ class ChatViewModel @Inject constructor(
                     role = MessageRole.USER,
                     content = content,
                     timestamp = timestamp,
-                    emotion = currentEmotion.mood.name.lowercase(),
                     replyToId = replyTargetId
                 )
 
                 // 保存用户消息（重试沿用已入库的那条）
-                if (persistUserMessage) {
-                    messageRepository.saveMessage(userMessage)
-                    retainMemorySource(userMessage)
-                    _messages.value = _messages.value + userMessage
-                }
+                updateEmotion(userId, companionId, userMessage.takeIf { persistUserMessage })
 
                 // === 4. 多层记忆系统 ===
                 val memoryContext = memoryLayerManager.getMemoryContext(
@@ -1140,18 +1110,21 @@ class ChatViewModel @Inject constructor(
                 )
 
                 // === 5. 人格配置 + 统一组装（长期记忆 + 自我叙事 + 情绪指令）===
-                val baseSystem = personalityManager.generateSystemPrompt(
+                val local = settingsManager.localModelIdFlow.first() != null
+                val baseSystem = if (local) resolvedPrompt.localBase(memoryContext) else personalityManager.generateSystemPrompt(
                     companionId = companionId,
                     userId = userId,
                     memoryContext = memoryContext
                 )
+                _latestMemoryRetrievalTrace.value = null
                 val systemPrompt = characterReplyAssembler.assemble(
                     baseSystem = baseSystem,
                     userId = userId,
                     companionId = companionId,
                     query = content,
+                    local = local,
                     onTrace = { traceId ->
-                        _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(companionId, traceId)
+                        _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(userId, companionId, traceId)
                     },
                     onRetrievalError = { error ->
                         Logger.w("ChatViewModel", "Memory 2.0 retrieval fallback: " + (error.message ?: "unknown"))
@@ -1267,11 +1240,7 @@ class ChatViewModel @Inject constructor(
                     }.getOrNull() ?: InnerState()
                     val action = ActionContinuityPolicy.accept(parsedAction, previousState.recentAction)
 
-                    val finalMessage = if (adjustedContent != msg.content || action != null) {
-                        msg.copy(content = dialogue, action = action)
-                    } else {
-                        msg
-                    }
+                    val finalMessage = msg.copy(content = dialogue, action = action, timestamp = System.currentTimeMillis())
 
                     // 保存调整后的消息并一次性提交到历史快照
                     messageRepository.saveMessage(finalMessage)
@@ -1640,64 +1609,15 @@ class ChatViewModel @Inject constructor(
         return withContext(Dispatchers.IO) {
             try {
                 val userId = getUserId()
-                val messages = messageRepository.getMessages(userId, companionId, limit = 1000)
-                    .first() // 收集 Flow 的第一个值
-
-                // 从消息中采样，构建时间线
-                // 每隔 10 条消息采样一次，或者至少间隔 30 分钟
-                val timeline = mutableListOf<com.companion.cc.ui.chat.components.EmotionalTimelinePoint>()
-                var lastTimestamp = 0L
-                val minInterval = 30 * 60 * 1000L // 30 分钟
-
-                messages.forEachIndexed { index, message ->
-                    val shouldSample = index % 10 == 0 ||
-                                      (message.timestamp - lastTimestamp > minInterval)
-
-                    if (shouldSample && message.emotion != null) {
-                        // 从 emotion 字符串解析情感状态
-                        val emotionParts = message.emotion.split(",")
-                        val mood = emotionParts.getOrNull(0)?.let { moodStr ->
-                            try {
-                                com.companion.cc.domain.model.Mood.valueOf(moodStr.uppercase())
-                            } catch (e: Exception) {
-                                com.companion.cc.domain.model.Mood.CALM
-                            }
-                        } ?: com.companion.cc.domain.model.Mood.CALM
-
-                        // 计算当前情感值（基于消息重要度和时间权重）
-                        val baseAffection = 50 + (message.importance - 50) / 2
-                        val baseTrust = 50 + (message.importance - 50) / 3
-                        val baseInterest = message.importance
-
-                        timeline.add(
-                            com.companion.cc.ui.chat.components.EmotionalTimelinePoint(
-                                timestamp = message.timestamp,
-                                affection = baseAffection,
-                                trust = baseTrust,
-                                interest = baseInterest,
-                                mood = mood
-                            )
-                        )
-
-                        lastTimestamp = message.timestamp
-                    }
-                }
-
-                // 如果没有足够的数据，使用当前情感状态作为唯一点
-                if (timeline.isEmpty()) {
-                    val currentState = emotionalState.value
-                    timeline.add(
-                        com.companion.cc.ui.chat.components.EmotionalTimelinePoint(
-                            timestamp = System.currentTimeMillis(),
-                            affection = (currentState.affection * 100).toInt(),
-                            trust = 50, // 默认中等信任度
-                            interest = 50, // 默认中等兴趣度
-                            mood = currentState.mood
-                        )
-                    )
-                }
-
-                timeline.sortedBy { it.timestamp }
+                val messages = messageRepository.getLatestMessagesOnce(userId, companionId, limit = 100)
+                messages.asReversed().asSequence().mapNotNull { message ->
+                    val name = message.emotion?.substringBefore(',') ?: return@mapNotNull null
+                    val mood = com.companion.cc.domain.model.Mood.entries.firstOrNull { it.name.equals(name, true) }
+                        ?: return@mapNotNull null
+                    com.companion.cc.ui.chat.components.EmotionalTimelinePoint(message.timestamp, mood)
+                }.take(10).toList().asReversed()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.e("ChatViewModel", "获取情感历史失败", e)
                 emptyList()
@@ -1870,50 +1790,37 @@ class ChatViewModel @Inject constructor(
             val previous = innerStateRepository.load(userId, companionId)
             val cleanUser = userText.trim().replace(Regex("\\s+"), " ")
             val cleanAssistant = assistantText.trim().replace(Regex("\\s+"), " ")
-            if (cleanUser.isBlank() || cleanAssistant.isBlank()) return@runCatching
+            if (cleanAssistant.isBlank()) return@runCatching
 
             val caringAbout = when {
+                cleanUser.contains('？') || cleanUser.contains('?') -> previous.caringAbout
+                com.companion.cc.domain.memory.ReflectionEvidence.isCorrection(cleanUser) -> ""
                 cleanUser.contains("想", true) || cleanUser.contains("希望", true) || cleanUser.contains("担心", true) ->
                     cleanUser.take(90)
                 else -> previous.caringAbout
             }
             val unfinished = when {
-                cleanAssistant.endsWith("？") || cleanAssistant.endsWith("?") -> cleanAssistant.take(100)
+                cleanAssistant.endsWith("？") || cleanAssistant.endsWith("?") -> ""
                 cleanAssistant.contains("下次") || cleanAssistant.contains("还想") -> cleanAssistant.take(100)
-                else -> previous.unfinishedThought
+                else -> ""
             }
             val lifeThread = when {
+                cleanAssistant.endsWith("？") || cleanAssistant.endsWith("?") -> ""
                 cleanAssistant.contains("读", true) || cleanAssistant.contains("看到") -> cleanAssistant.take(100)
                 cleanAssistant.contains("画", true) || cleanAssistant.contains("作品") -> cleanAssistant.take(100)
                 cleanAssistant.contains("正在") || cleanAssistant.contains("还没") -> cleanAssistant.take(100)
                 else -> previous.lifeThread
             }
-            val aftertaste = when {
-                cleanUser.contains("谢谢") || cleanUser.contains("喜欢") || cleanUser.contains("想你") -> "被认真回应后有一点开心"
-                cleanUser.contains("不想") || cleanUser.contains("别") -> "被拒绝后有一点收住了话"
-                cleanUser.endsWith("？") || cleanUser.endsWith("?") -> previous.emotionalAftertaste
-                else -> previous.emotionalAftertaste
-            }
-            val relationshipStage = when {
-                previous.relationshipStage == "初识" && cleanUser.length > 12 -> "熟悉"
-                (cleanUser.contains("想你") || cleanUser.contains("依赖") || cleanUser.contains("一直在")) -> "亲近"
-                cleanUser.contains("别烦") || cleanUser.contains("不想聊") -> "需要修复"
-                else -> previous.relationshipStage
-            }
-            val temperament = customCharacterRepository.getCharacterByIdForUser(userId, companionId)
-                ?.let { TemperamentProfile.fromPersonality(it.personality) }
-                ?: emotionalEngine.temperamentFor(companionId)
+            val now = LocalDateTime.now()
+            val character = customCharacterRepository.getCharacterByIdForUser(companionId, userId)
+            val rhythm = character?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId)
+            val emotion = emotionalEngine.getEmotionalState(userId, companionId)
+            val elapsed = if (previous.lastInteractionAt > 0L) System.currentTimeMillis() - previous.lastInteractionAt else 0L
+            val advanced = CompanionMindEngine.advance(previous, emotion, rhythm, now.hour + now.minute / 60.0, elapsed)
             val transitioned = InnerStateTransition.afterInteraction(
-                previous = previous.copy(
-                    caringAbout = caringAbout,
-                    unfinishedThought = unfinished,
-                    scene = previous.scene,
-                    lifeThread = lifeThread,
-                    emotionalAftertaste = aftertaste,
-                    relationshipStage = relationshipStage
-                ),
-                temperament = temperament,
-                emotionalState = emotionalEngine.getEmotionalState(userId, companionId),
+                previous = advanced.state.copy(caringAbout = caringAbout, unfinishedThought = unfinished, lifeThread = lifeThread),
+                temperament = emotionalEngine.temperamentFor(companionId),
+                emotionalState = emotion,
                 userMessage = cleanUser
             )
             innerStateRepository.save(
@@ -1927,6 +1834,9 @@ class ChatViewModel @Inject constructor(
                     declaredScene
                 )
             )
+            if (_currentCompanionId.value == companionId) {
+                _life.value = _life.value?.copy(stage = transitioned.relationshipStage, rhythm = rhythm)
+            }
         }.onFailure { Logger.w("ChatViewModel", "更新角色内在状态失败", it) }
     }
 

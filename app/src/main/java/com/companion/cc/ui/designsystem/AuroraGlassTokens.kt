@@ -56,8 +56,8 @@ val AuroraDay = AuroraColors(
     bgGradientB = Color(0xFFEFE6F2),
     bgGradientC = Color(0xFFE4F0EF),
     ink = Color(0xFF1C2230),
-    inkMuted = Color(0xFF5A6577),
-    inkFaint = Color(0xFF98A1B3),
+    inkMuted = Color(0xFF414D65),
+    inkFaint = Color(0xFF505C74),
     accent = Color(0xFF4F80E8),
     accentDeep = Color(0xFF3A63C4),
     auroraCore = Color(0xFF8FB8FF),
@@ -75,8 +75,8 @@ val AuroraDay = AuroraColors(
     hairline = Color(0xA6FFFFFF),        // α.65
     dispersion = Color(0x618FB8FF),      // α.38
     innerDepth = Color(0x1F7A94CC),      // α.12
-    bubbleMeStart = Color(0xFF5B8DEF),
-    bubbleMeEnd = Color(0xFF4F80E8),
+    bubbleMeStart = Color(0xFF395FB7),
+    bubbleMeEnd = Color(0xFF5549A5),
 )
 
 // ---------- 夜航 · Night ----------
@@ -86,8 +86,8 @@ val AuroraNight = AuroraColors(
     bgGradientB = Color(0xFF1F1D33),
     bgGradientC = Color(0xFF12202B),
     ink = Color(0xFFE9EEF8),
-    inkMuted = Color(0xFF97A2BA),
-    inkFaint = Color(0xFF5B6579),
+    inkMuted = Color(0xFFCCD6EB),
+    inkFaint = Color(0xFFBCC8DF),
     accent = Color(0xFF6D9BF1),
     accentDeep = Color(0xFF4F80E8),
     auroraCore = Color(0xFF9CC4FF),
@@ -105,8 +105,8 @@ val AuroraNight = AuroraColors(
     hairline = Color(0x1AFFFFFF),        // α.10
     dispersion = Color(0x389CC4FF),      // α.22
     innerDepth = Color(0x47000000),      // α.28
-    bubbleMeStart = Color(0xFF5F8DE9),
-    bubbleMeEnd = Color(0xFF4A79DC),
+    bubbleMeStart = Color(0xFF394F95),
+    bubbleMeEnd = Color(0xFF534488),
 )
 
 // ---------- 字阶(§2.2) ----------

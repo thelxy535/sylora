@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.local.repository.ModelDownloads
 import com.companion.cc.data.remote.vision.SelfHostedVisionProvider
 import com.companion.cc.data.theme.VisualCustomizationManager
 import com.companion.cc.domain.manager.AIProviderManager
@@ -46,7 +47,8 @@ class SettingsViewModel @Inject constructor(
     private val providerManager: AIProviderManager,
     private val streamSendMessageUseCase: StreamSendMessageUseCase,
     private val selfHostedVisionProvider: SelfHostedVisionProvider,
-    private val visualCustomizationManager: VisualCustomizationManager
+    private val visualCustomizationManager: VisualCustomizationManager,
+    internal val downloads: ModelDownloads
 ) : ViewModel() {
 
     val apiKey = settingsManager.apiKeyFlow.stateIn(
@@ -70,7 +72,7 @@ class SettingsViewModel @Inject constructor(
     val themeMode = settingsManager.themeModeFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        "system"
+        "dark"
     )
 
     val materialStyle = settingsManager.materialStyleFlow.stateIn(
@@ -474,6 +476,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setSimpleMaterial(enabled: Boolean) {
+        viewModelScope.launch { settingsManager.setSimpleMaterial(enabled) }
+    }
+
     fun saveMaterialStyle(style: String) {
         viewModelScope.launch {
             settingsManager.saveMaterialStyle(style)
@@ -505,55 +511,72 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun selectVisualBackdrop(target: BackdropTarget, source: Uri) {
+    private val _backdropBusy = MutableStateFlow(false)
+    internal val backdropBusy = _backdropBusy.asStateFlow()
+
+    fun selectVisualBackdrop(target: BackdropTarget, source: Uri) = changeBackdrop("背景已更新") {
+        visualCustomizationManager.replaceBackdrop(target, source)
+    }
+
+    fun clearVisualBackdrop(target: BackdropTarget) = changeBackdrop("已恢复主题背景") {
+        visualCustomizationManager.clearBackdrop(target)
+    }
+
+    private fun changeBackdrop(success: String, action: suspend () -> Unit) {
+        if (_backdropBusy.value) return
+        _backdropBusy.value = true
+        _visualCustomizationMessage.value = null
         viewModelScope.launch {
-            _visualCustomizationMessage.value = null
-            runCatching {
-                visualCustomizationManager.replaceBackdrop(target, source)
-            }.onSuccess {
-                _visualCustomizationMessage.value = "背景已更新"
-            }.onFailure {
-                _visualCustomizationMessage.value = "无法使用这张背景图片"
+            try {
+                action()
+                _visualCustomizationMessage.value = success
+            } catch (error: IllegalArgumentException) {
+                _visualCustomizationMessage.value = error.message ?: "无法使用这张背景图片"
+            } catch (_: SecurityException) {
+                _visualCustomizationMessage.value = "无权读取这张图片，请重新选择"
+            } catch (_: IOException) {
+                _visualCustomizationMessage.value = "无法读写背景，请检查文件和可用空间"
+            } catch (error: IllegalStateException) {
+                if (error is CancellationException) throw error
+                _visualCustomizationMessage.value = "背景保存失败，请重试"
+            } finally {
+                _backdropBusy.value = false
             }
         }
     }
 
-    fun clearVisualBackdrop(target: BackdropTarget) {
-        viewModelScope.launch {
-            visualCustomizationManager.clearBackdrop(target)
-            _visualCustomizationMessage.value = "背景已移除"
-        }
+    internal fun reportBackdropPickerUnavailable() {
+        _visualCustomizationMessage.value = "无法打开图片选择器，请检查系统相册或文件应用"
     }
 
     fun saveVisualAccent(accentHex: String?) {
         viewModelScope.launch {
-            val current = visualCustomization.value
-            visualCustomizationManager.save(
-                current.copy(accentHex = accentHex?.trim()?.takeIf { it.isNotEmpty() })
-            )
+            visualCustomizationManager.update { it.copy(accentHex = accentHex?.trim()?.ifEmpty { null }) }
         }
     }
 
     fun saveVisualEffectsPreference(preference: VisualEffectsPreference) {
         viewModelScope.launch {
-            visualCustomizationManager.save(
-                visualCustomization.value.copy(effectsPreference = preference)
-            )
+            visualCustomizationManager.update { it.copy(effectsPreference = preference) }
         }
     }
 
     fun saveGlassOpacity(opacity: Float) {
         viewModelScope.launch {
-            visualCustomizationManager.save(
-                visualCustomization.value.copy(glassOpacity = opacity.coerceIn(0.28f, 0.88f))
-            )
+            visualCustomizationManager.update { it.copy(glassOpacity = opacity.coerceIn(0.28f, 0.88f)) }
         }
     }
 
-    fun resetVisualCustomization() {
+    fun resetVisualCustomization() = changeBackdrop("外观已恢复默认") {
+        visualCustomizationManager.reset()
+    }
+
+    internal fun restoreAppearance() {
         viewModelScope.launch {
-            visualCustomizationManager.reset()
-            _visualCustomizationMessage.value = "外观已恢复默认"
+            visualCustomizationManager.update { VisualCustomization(backdrops = it.backdrops) }
+            settingsManager.saveThemeMode("dark")
+            settingsManager.saveMaterialStyle("GLASS")
+            settingsManager.saveFontSize("medium")
         }
     }
 
@@ -563,17 +586,13 @@ class SettingsViewModel @Inject constructor(
         scrimOpacity: Float
     ) {
         viewModelScope.launch {
-            val current = visualCustomization.value
-            visualCustomizationManager.save(
-                current.copy(
-                    backdrops = current.backdrops + (
-                        target to current.backdropFor(target).copy(
-                            imageOpacity = imageOpacity,
-                            scrimOpacity = scrimOpacity
-                        )
-                    )
+            visualCustomizationManager.update { current ->
+                val changed = current.backdropFor(target).copy(
+                    imageOpacity = imageOpacity.coerceIn(0f, 1f),
+                    scrimOpacity = scrimOpacity.coerceIn(0f, 1f)
                 )
-            )
+                current.copy(backdrops = current.backdrops + (target to changed))
+            }
         }
     }
 

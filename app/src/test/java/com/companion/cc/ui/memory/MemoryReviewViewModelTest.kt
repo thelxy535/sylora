@@ -28,6 +28,7 @@ class MemoryReviewViewModelTest {
             val currentUserProvider = mock<CurrentUserProvider>()
             whenever(currentUserProvider.requireUserId()).thenReturn("user-1")
             whenever(repository.observePendingReviews(any())).thenReturn(flowOf(emptyList()))
+            whenever(repository.observeDeferredReviews(any())).thenReturn(flowOf(emptyList()))
             whenever(
                 repository.acceptReview(
                     scopeKey = eq("user:user-1:companion:character-1"),

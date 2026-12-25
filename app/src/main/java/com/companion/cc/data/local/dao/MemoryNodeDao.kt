@@ -4,6 +4,8 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.room.Update
 import com.companion.cc.data.local.entity.MemoryNodeEntity
 import kotlinx.coroutines.flow.Flow
@@ -12,6 +14,9 @@ import kotlinx.coroutines.flow.Flow
 interface MemoryNodeDao {
     @Query("SELECT COUNT(*) FROM memory_nodes WHERE scopeKey LIKE 'user:' || :userId || ':companion:%' AND status = 'active'")
     fun observeActiveCount(userId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM memory_nodes WHERE scopeKey = :scopeKey AND status = 'active'")
+    fun observeActiveCountInScope(scopeKey: String): Flow<Int>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(node: MemoryNodeEntity)
@@ -34,13 +39,8 @@ interface MemoryNodeDao {
     @Query("SELECT * FROM memory_nodes WHERE id = :id")
     suspend fun findById(id: String): MemoryNodeEntity?
 
-    @Query("SELECT * FROM memory_nodes WHERE scopeKey = :scopeKey AND status = 'active' AND validFrom <= :now AND (validUntil IS NULL OR validUntil > :now) AND (:query = '' OR title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%') ORDER BY updatedAt DESC LIMIT :limit")
-    fun observeRecallCandidates(
-        scopeKey: String,
-        now: Long,
-        query: String = "",
-        limit: Int = 100
-    ): Flow<List<MemoryNodeEntity>>
+    @RawQuery
+    suspend fun recallCandidates(query: SupportSQLiteQuery): List<MemoryNodeEntity>
 
 
     @Query("SELECT * FROM memory_nodes WHERE scopeKey = :scopeKey AND status = :status AND (:kind = '' OR kind = :kind) AND (:query = '' OR title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%') ORDER BY updatedAt DESC LIMIT :limit")

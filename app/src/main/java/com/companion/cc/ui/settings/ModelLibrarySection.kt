@@ -1,7 +1,5 @@
 package com.companion.cc.ui.settings
 
-import android.app.ActivityManager
-import android.os.Process
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
@@ -40,6 +39,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.companion.cc.data.local.LocalModelMemory
+import com.companion.cc.data.local.repository.ModelTransfer
+import com.companion.cc.data.local.repository.TransferPhase
+import com.companion.cc.domain.model.CatalogModel
 import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.model.localContextSizes
 import com.companion.cc.domain.model.localReplyLimit
@@ -52,6 +55,9 @@ import com.companion.cc.ui.components.V9PMDialogSurface
 internal fun ModelLibrarySection(
     library: ModelLibrary?,
     task: LibraryTask?,
+    transfer: ModelTransfer?,
+    onDownload: (CatalogModel, String) -> Unit,
+    onStopDownload: (Boolean) -> Unit,
     onImport: () -> Unit,
     onCancel: () -> Unit,
     onSelect: (String?) -> Unit,
@@ -62,13 +68,10 @@ internal fun ModelLibrarySection(
     val busy = task is LibraryTask.Copying || task is LibraryTask.Saving
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmCloud by rememberSaveable { mutableStateOf(false) }
+    var showDownloads by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
-    val memory = remember(context, busy, editingId, refresh) {
-        val info = ActivityManager.MemoryInfo()
-        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
-        LocalModelMemory(info.totalMem, info.availMem, info.threshold, info.lowMemory, Process.is64Bit())
-    }
+    val memory = remember(context, busy, editingId, refresh, showDownloads) { LocalModelMemory.read(context) }
     UtilitySection(title = "对话模型", icon = Icons.Default.Memory) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (library == null) {
@@ -92,12 +95,26 @@ internal fun ModelLibrarySection(
             if (task is LibraryTask.Copying) {
                 ImportProgress(task, onCancel)
             } else {
-                V9PMActionButton(label = "导入 GGUF", onClick = onImport, icon = Icons.Default.FileOpen, enabled = !busy && memory.is64Bit)
+                V9PMActionButton(label = "导入 GGUF", onClick = onImport, icon = Icons.Default.FileOpen,
+                    enabled = !busy && memory.is64Bit && transfer?.busy != true)
+                if (memory.is64Bit) {
+                    V9PMActionButton(
+                        label = "推荐与下载",
+                        onClick = { showDownloads = true },
+                        icon = Icons.Default.Download,
+                        enabled = !busy
+                    )
+                }
                 Text(
                     "请选择可信的单文件对话模型，不支持分片。导入只保存副本，不改变对话模式。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (transfer != null && !showDownloads) {
+                if (transfer.phase != TransferPhase.COMPLETE || library.models.any { it.sha256 == transfer.model.sha256 }) {
+                    TransferStatus(transfer, onStopDownload, onResume = { showDownloads = true })
+                }
             }
             if (task is LibraryTask.Notice) {
                 Text(
@@ -148,6 +165,21 @@ internal fun ModelLibrarySection(
         }
     }
     if (library == null || busy) return
+    if (showDownloads && memory.is64Bit) {
+        ModelDownloadsDialog(
+            memory = memory,
+            library = library,
+            transfer = transfer,
+            onDownload = onDownload,
+            onStop = onStopDownload,
+            onDismiss = { showDownloads = false },
+            onImport = {
+                showDownloads = false
+                onImport()
+            }
+        )
+        return
+    }
     val editing = library.models.find { it.id == editingId }
     if (editing != null && memory.is64Bit) {
         ContextSizeDialog(editing, memory, onDismiss = { editingId = null }) { size ->

@@ -19,7 +19,7 @@ object MemoryRecallStyle {
             emotionalState.mood != Mood.SAD && emotionalState.mood != Mood.ANXIOUS
 
         val style = when {
-            cautious -> "谨慎确认：涉及私密、敏感或可能已经变化的记忆，先接住当前话题；确实要提及时，用‘我记得你以前提过……还这样吗？’这类留有退路的说法。"
+            cautious -> "谨慎确认：私密内容不要主动提起。有明确变化迹象且影响回答时才澄清一次，不反复核对。"
             eager -> "主动提起：记忆和当前话题明显相关时，可以像想到一件小事一样顺手提到，不要郑重宣布‘我记得’。"
             else -> "自然带过：只在当前话题需要时轻轻带到，像熟人聊天中的联想，不要专门转题展示记忆。"
         }

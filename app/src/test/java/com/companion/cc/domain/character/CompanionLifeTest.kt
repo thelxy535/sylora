@@ -1,0 +1,65 @@
+package com.companion.cc.domain.character
+
+import com.companion.cc.domain.engine.EmotionalEngine
+import com.companion.cc.domain.model.EmotionalState
+import com.companion.cc.domain.model.Message
+import com.companion.cc.domain.model.MessageRole
+import com.companion.cc.domain.repository.MessageRepository
+import java.time.LocalDateTime
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import org.mockito.kotlin.*
+
+class CompanionLifeTest {
+    @Test fun `muse wakes at seven and settles at ten while xiaocan wakes later`() {
+        val muse = CompanionRhythmDefaults.forCharacter("muse")
+        assertTrue(muse.isRestingAt(22f))
+        assertFalse(muse.isRestingAt(7f))
+        assertTrue(CompanionRhythmDefaults.forCharacter("xiaocan").isRestingAt(7f))
+    }
+
+    @Test fun `night owl interest stays coherent across midnight and yields to existing scenes`() {
+        val life = CompanionLife("初识", CompanionRhythm.nightOwl(), listOf("拍照", "绘画"))
+        val evening = LocalDateTime.of(2026, 11, 14, 23, 30)
+        assertEquals(life.activity(evening), life.activity(evening.plusMinutes(45)))
+        assertTrue(life.activity(evening.plusHours(1)).contains("临近休息"))
+        assertNotEquals(life.activity(evening), life.activity(evening.plusDays(1)))
+        assertTrue(life.activity(evening.plusHours(4)).contains("休息"))
+        assertFalse(life.guidance(evening, true).contains(life.activity(evening)))
+        assertTrue(life.guidance(evening, false).contains(life.activity(evening)))
+    }
+
+    @Test fun `short gaps do not recharge by reopening but a long break restores the social battery`() {
+        val before = InnerState(socialBattery = 0.12f, emotionalAftertaste = "疲惫", lastInteractionAt = 100L)
+        fun advance(gap: Long) = CompanionMindEngine.advance(before, EmotionalState.default(), CompanionRhythm(), 15.0, gap).state
+        assertEquals(before.socialBattery, advance(0L).socialBattery, 0f)
+        val nextDay = advance(86_400_000L)
+        assertTrue(nextDay.socialBattery > 0.5f)
+        assertEquals("", nextDay.emotionalAftertaste)
+        assertEquals(before.lastInteractionAt, nextDay.lastInteractionAt)
+    }
+
+    @Test fun `current user row and proactive messages do not hide the last completed chat or advance it`() = runTest {
+        val now = System.currentTimeMillis()
+        val last = Message("1", "u", "c", MessageRole.ASSISTANT, "晚安", now - 3 * 3_600_000L)
+        val messages = mock<MessageRepository>()
+        whenever(messages.getLatestMessagesOnce(eq("u"), eq("c"), any())).thenReturn(listOf(
+            last, last.copy(id = "2", origin = "proactive", timestamp = now - 60_000),
+            last.copy(id = "3", role = MessageRole.USER, timestamp = now)
+        ))
+        val inner = mock<InnerStateRepository>()
+        whenever(inner.load("u", "c")).thenReturn(InnerState(relationshipStage = "亲近", recentAction = "捧着热茶"))
+        val assembler = CharacterReplyAssembler(mock(), EmotionalEngine(), mock(), CharacterBookEngine(), messages, mock(), inner, mock())
+        val prompt = assembler.assemble("角色", "u", "c", includeTemperament = false)
+        assertTrue(prompt.contains("3 小时"))
+        assertTrue(prompt.contains("亲近"))
+        assertFalse(prompt.contains("仍是同一段聊天"))
+        assertFalse(prompt.contains("捧着热茶"))
+        whenever(inner.load("u", "c")).thenReturn(InnerState(lastInteractionAt = now - 1000L, recentAction = "捧着热茶"))
+        val current = assembler.assemble("角色", "u", "c", local = true)
+        assertTrue(current.contains("捧着热茶"))
+        assertFalse(current.contains("3 小时"))
+        verify(inner, never()).save(any(), any(), any())
+    }
+}

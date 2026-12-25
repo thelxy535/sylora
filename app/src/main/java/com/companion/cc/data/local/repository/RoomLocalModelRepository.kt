@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.companion.cc.data.local.LocalModelMemory
+import com.companion.cc.domain.model.CatalogModel
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.dao.LocalModelDao
 import com.companion.cc.data.local.entity.LocalModelEntity
@@ -79,41 +81,62 @@ class RoomLocalModelRepository @Inject constructor(
             val temporary = File(directory, ".$id.importing")
             try {
                 val source = resolver.openInputStream(uri) ?: throw LocalModelException("无法读取模型，请重新选择文件。")
-                val checksum = source.use { copyModel(it, temporary, total, onProgress) }
-                val existing = dao.getBySha256(checksum)
-                val entity = existing ?: LocalModelEntity(
-                    id = id,
-                    displayName = displayName ?: "GGUF · ${checksum.take(8)}",
-                    filePath = File(directory, "$id.gguf").absolutePath,
-                    sizeBytes = temporary.length(),
-                    sha256 = checksum,
-                    contextSize = 4096,
-                    importedAt = System.currentTimeMillis()
-                )
-                val destination = entity.managedFile(directory)
-                // Reimport can repair a lost/truncated copy without invalidating the active ID.
-                if (existing != null && destination.isFile && destination.length() == existing.sizeBytes) {
-                    throw LocalModelException("模型库中已有相同文件：${existing.displayName}")
-                }
-                coroutineContext.ensureActive()
-                // Once renamed, cancellation must not leave a committed row pointing at a deleted file.
-                withContext(NonCancellable) {
-                    if (!temporary.renameTo(destination)) throw LocalModelException("保存失败，请检查可用空间。")
-                    if (existing == null) {
-                        var inserted = false
-                        try {
-                            dao.insert(entity)
-                            inserted = true
-                        } finally {
-                            if (!inserted) destination.delete()
-                        }
-                    }
-                }
-                entity.toDomain()
+                val checksum = source.use { inspectModel(it, temporary, total, onProgress) }
+                saveModel(directory, temporary, displayName, checksum, id)
             } finally {
                 temporary.delete()
             }
         }
+    }
+
+    override suspend fun importDownload(model: CatalogModel): LocalModel = withContext(Dispatchers.IO) {
+        val file = model.partialFile(context)
+        val checksum = try {
+            file.inputStream().use { inspectModel(it, null, model.bytes) { _, _ -> } }.also {
+                if (it != model.sha256) throw LocalModelException("SHA-256 校验不符，请重新下载。")
+            }
+        } catch (error: LocalModelException) {
+            file.delete()
+            throw error
+        }
+        writes.withLock {
+            val directory = File(context.filesDir, "models")
+            if (!directory.isDirectory && !directory.mkdirs()) throw LocalModelException("无法创建模型目录。")
+            saveModel(directory, file, model.fileName, checksum, UUID.randomUUID().toString())
+        }
+    }
+
+    private suspend fun saveModel(directory: File, temporary: File, name: String?, checksum: String, id: String): LocalModel {
+        val existing = dao.getBySha256(checksum)
+        val entity = existing ?: LocalModelEntity(
+            id = id,
+            displayName = name ?: "GGUF · ${checksum.take(8)}",
+            filePath = File(directory, "$id.gguf").absolutePath,
+            sizeBytes = temporary.length(),
+            sha256 = checksum,
+            contextSize = LocalModelMemory.read(context).initialContext(temporary.length()),
+            importedAt = System.currentTimeMillis()
+        )
+        val destination = entity.managedFile(directory)
+        if (existing != null && destination.isFile && destination.length() == existing.sizeBytes) {
+            temporary.delete()
+            throw LocalModelException("模型库中已有相同文件：${existing.displayName}")
+        }
+        coroutineContext.ensureActive()
+        // The file and row must be committed together even if the caller leaves settings.
+        withContext(NonCancellable) {
+            if (!temporary.renameTo(destination)) throw LocalModelException("保存失败，请检查可用空间。")
+            if (existing == null) {
+                var inserted = false
+                try {
+                    dao.insert(entity)
+                    inserted = true
+                } finally {
+                    if (!inserted) destination.delete()
+                }
+            }
+        }
+        return entity.toDomain()
     }
 
     override suspend fun setContextSize(id: String, contextSize: Int) {
@@ -165,15 +188,15 @@ private fun parseHeader(header: ByteArray): GgufHeader {
     return GgufHeader(tensors, metadata.toInt())
 }
 
-private fun File.requireSpace(bytes: Long) {
+internal fun File.requireSpace(bytes: Long) {
     if (usableSpace - STORAGE_RESERVE < bytes) {
         throw LocalModelException("存储空间不足。请留出模型大小另加 64 MiB 的空间。")
     }
 }
 
-private suspend fun copyModel(
+private suspend fun inspectModel(
     input: InputStream,
-    temporary: File,
+    temporary: File?,
     total: Long?,
     onProgress: (Long, Long?) -> Unit
 ): String {
@@ -185,15 +208,16 @@ private suspend fun copyModel(
     }
     val fields = parseHeader(header)
     if (total != null && total < fields.minimumSize) throw LocalModelException("文件大小与 GGUF 文件头不符。")
-    val directory = checkNotNull(temporary.parentFile)
-    if (total == null) directory.requireSpace(fields.minimumSize)
+    val directory = temporary?.parentFile
+    if (total == null) directory?.requireSpace(fields.minimumSize)
     val jobContext = coroutineContext
     jobContext.ensureActive()
     onProgress(0, total)
     val digest = MessageDigest.getInstance("SHA-256")
     var copied = HEADER_SIZE.toLong()
-    FileOutputStream(temporary).use { output ->
-        output.write(header)
+    // Downloads are already private. Validate in place instead of making a second model-sized copy.
+    temporary?.let { FileOutputStream(it) }.use { output ->
+        output?.write(header)
         digest.update(header)
         val buffer = ByteArray(256 * 1024)
         var nextCheck = if (total == null) copied else 8 * MIB
@@ -205,10 +229,10 @@ private suspend fun copyModel(
             jobContext.ensureActive()
             if (total != null && count > total - copied) throw LocalModelException("文件超过声明大小，请检查原文件。")
             if (copied >= nextCheck) {
-                directory.requireSpace(total?.minus(copied) ?: (8 * MIB))
+                directory?.requireSpace(total?.minus(copied) ?: (8 * MIB))
                 nextCheck = copied + 8 * MIB
             }
-            output.write(buffer, 0, count)
+            output?.write(buffer, 0, count)
             digest.update(buffer, 0, count)
             copied += count
             if (copied - lastProgress >= MIB) {
@@ -227,7 +251,7 @@ private suspend fun copyModel(
         }
         if (lastProgress != copied) onProgress(copied, total)
         coroutineContext.ensureActive()
-        output.fd.sync()
+        output?.fd?.sync()
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
 }

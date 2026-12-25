@@ -1,82 +1,77 @@
 package com.companion.cc.ui.chat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material3.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.companion.cc.domain.message.MessageContentParser
-import com.companion.cc.domain.model.CharacterAvatarResolver
-import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
-import com.companion.cc.domain.model.ResolvedCharacterAvatar
-import com.companion.cc.ui.components.CompanionAvatar
+import com.companion.cc.ui.designsystem.bubbleLongPress
+import com.companion.cc.ui.theme.LocalVisualCustomization
+import com.companion.cc.ui.theme.LocalVisualTheme
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.StateFlow
 
 /** The stage occupies only the viewport between the shared header and composer. */
 @Composable
 internal fun ImmersiveChat(
     name: String,
-    character: ChatCharacter?,
-    avatar: ResolvedCharacterAvatar,
     panel: PortraitPanel?,
     emotion: StateFlow<EmotionalState>,
     replying: Boolean,
     latest: Message?,
     stream: ActiveStreamState?,
-    onHistory: () -> Unit,
+    onMessageLongPress: (Message) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier.clipToBounds().semantics { paneTitle = "沉浸模式" }) {
-        // Keep the portrait in one composition as the keyboard changes the available aspect ratio.
+        val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
         val sideBySide = maxWidth > maxHeight * 1.3f
-        val art = if (sideBySide) {
-            Modifier.align(Alignment.CenterStart).fillMaxHeight().fillMaxWidth(0.4f)
-        } else {
-            // Let the lower part of a full-length figure extend behind the dialogue panel.
-            val inset = if (panel?.album?.visible == true) 0.dp else minOf(maxHeight * 0.34f, 184.dp)
-            Modifier.fillMaxSize().padding(bottom = inset)
+        val dialogueHeight = maxOf(maxHeight * 0.36f, 72.dp + line * 4).coerceAtMost(maxHeight * 0.57f)
+        val hasPortrait = panel != null && panel.album.visible
+        val art = when {
+            sideBySide -> Modifier.align(Alignment.CenterStart).fillMaxHeight().fillMaxWidth(0.4f)
+            hasPortrait -> Modifier.fillMaxSize()
+            else -> Modifier.fillMaxSize().padding(bottom = dialogueHeight)
         }
-        val colors = MaterialTheme.colorScheme
-        BoxWithConstraints(art.spotlight(colors.primary, colors.tertiary), contentAlignment = Alignment.Center) {
-            if (panel != null && panel.album.visible) {
-                ImmersivePortrait(panel, emotion, replying, Modifier.fillMaxSize())
+        // Keep a single portrait composition across IME size and orientation changes.
+        BoxWithConstraints(art, contentAlignment = Alignment.Center) {
+            if (panel != null && hasPortrait) {
+                ImmersivePortrait(panel, emotion, replying, Modifier.fillMaxSize(), latest)
             } else {
-                val diameter = minOf(maxWidth, maxHeight, 416.dp) * 0.48f
+                val diameter = minOf(maxWidth * (if (sideBySide) 0.78f else 0.43f), maxHeight * 0.72f, 236.dp)
                 if (diameter > 0.dp) {
-                    val fallback = remember(character, avatar) {
-                        character?.let { CharacterAvatarResolver.resolve(it, avatar.avatarUrl) } ?: avatar
-                    }
-                    // Opening a stage must not fetch an external image from an imported character card.
-                    val localUrl = fallback.avatarUrl?.takeIf {
-                        it.startsWith('/') || it.startsWith("content://") || it.startsWith("file://") ||
-                            it.startsWith("android.resource://")
-                    }
-                    Box(Modifier.clearAndSetSemantics { contentDescription = "$name 的头像" }) {
-                        CompanionAvatar(avatarUrl = localUrl, emoji = fallback.emoji, size = diameter)
-                    }
+                    GlassStarCore(name, panel?.open, Modifier.size(diameter))
                 }
             }
         }
@@ -84,36 +79,102 @@ internal fun ImmersiveChat(
         val dialogue = if (sideBySide) {
             Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.6f)
         } else {
-            Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp).fillMaxWidth()
-                .heightIn(max = maxOf(148.dp, maxHeight * 0.38f))
+            Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp).fillMaxWidth().heightIn(max = dialogueHeight)
         }
+        val shade = MaterialTheme.colorScheme.surface
+        val contrast = if (hasPortrait && !sideBySide) Modifier.background(
+            Brush.verticalGradient(0f to Color.Transparent, 0.22f to shade.copy(alpha = 0.9f), 1f to shade)
+        ).padding(top = 40.dp) else Modifier
         StageDialogue(
             name = name,
             latest = latest,
             stream = stream,
             replying = replying,
-            onHistory = onHistory,
-            modifier = dialogue.padding(horizontal = if (sideBySide) 8.dp else 16.dp, vertical = 8.dp)
+            onMessageLongPress = onMessageLongPress,
+            modifier = dialogue.then(contrast).padding(horizontal = if (sideBySide) 12.dp else 26.dp,
+                vertical = if (sideBySide) 4.dp else 16.dp)
         )
     }
 }
 
-/** Quiet, theme-tinted orbital light behind either a transparent portrait or a circular avatar. */
-private fun Modifier.spotlight(primary: Color, accent: Color) = drawWithCache {
-    val radius = size.minDimension * 0.5f
-    val glow = Brush.radialGradient(
-        colors = listOf(primary.copy(alpha = 0.28f), accent.copy(alpha = 0.12f), Color.Transparent),
-        radius = radius.coerceAtLeast(1f)
-    )
-    val line = Stroke(1.dp.toPx())
-    onDrawBehind {
-        drawCircle(glow, radius)
-        drawCircle(primary.copy(alpha = 0.22f), radius * 0.64f, style = line)
-        drawCircle(accent.copy(alpha = 0.14f), radius * 0.89f, style = line)
-        drawCircle(primary.copy(alpha = 0.68f), 3.dp.toPx(), center + Offset(radius * 0.384f, -radius * 0.512f))
-        drawCircle(accent.copy(alpha = 0.58f), 4.dp.toPx(), center + Offset(-radius * 0.712f, radius * 0.534f))
+/** Four tapered rays, shared by the speaker mark and the optical center of the lens. */
+@Composable
+internal fun ChatStar(modifier: Modifier, color: Color) {
+    Spacer(modifier.drawWithCache {
+        val r = size.minDimension * 0.5f
+        val x = size.center.x
+        val y = size.center.y
+        val neck = r * 0.19f
+        val star = Path().apply {
+            moveTo(x, y - r)
+            cubicTo(x + neck, y - neck, x + neck, y - neck, x + r, y)
+            cubicTo(x + neck, y + neck, x + neck, y + neck, x, y + r)
+            cubicTo(x - neck, y + neck, x - neck, y + neck, x - r, y)
+            cubicTo(x - neck, y - neck, x - neck, y - neck, x, y - r)
+            close()
+        }
+        onDrawBehind { drawPath(star, color) }
+    })
+}
+
+/** A translucent lens, not a bitmap: the scene's light remains visible through its center. */
+@Composable
+private fun GlassStarCore(name: String, onOpen: (() -> Unit)?, modifier: Modifier) {
+    val tokens = LocalVisualTheme.current.tokens
+    val night = tokens.backdrop.isDark
+    val refractionTint = when (LocalVisualCustomization.current.fluxTheme) {
+        "glacier" -> Color(0xFF19BAE8)
+        "dawn" -> Color(0xFFFFAE68)
+        else -> if (night) Color(0xFF337BEE) else Color(0xFFB8C3EA)
+    }
+    val light = lerp(tokens.accent, Color.White, if (night) 0.6f else 0.82f)
+    val poolTint = lerp(tokens.accent, refractionTint, 0.72f)
+    val edge = if (night) light else tokens.accent
+    val action = if (onOpen != null) Modifier.clip(CircleShape).clickable(
+        role = Role.Button, onClickLabel = "角色形象", onClick = onOpen
+    ) else Modifier
+    Box(modifier.semantics { contentDescription = "$name 的星核" }.drawWithCache {
+        val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
+        val c = size.center
+        val halo = Brush.radialGradient(listOf(poolTint.copy(alpha = 0.32f), Color.Transparent), c, r * 1.55f)
+        val lens = Brush.radialGradient(
+            0f to poolTint.copy(alpha = 0.24f), 0.72f to poolTint.copy(alpha = 0.12f),
+            0.91f to tokens.backdrop.baseEnd.copy(alpha = 0.35f), 0.98f to light.copy(alpha = 0.32f),
+            1f to edge.copy(alpha = 0.48f), center = c, radius = r
+        )
+        val pool = Brush.radialGradient(
+            0f to light.copy(alpha = 0.82f), 0.26f to poolTint.copy(alpha = 0.68f),
+            1f to Color.Transparent, center = c + Offset(r * 0.26f, r * 0.32f), radius = r * 0.8f
+        )
+        val reflection = Brush.radialGradient(listOf(light.copy(alpha = 0.46f), Color.Transparent),
+            c - Offset(r * 0.63f, r * 0.8f), r * 0.76f)
+        val refraction = Brush.linearGradient(
+            0f to Color.Transparent, 0.41f to Color.Transparent, 0.5f to light.copy(alpha = 0.2f),
+            0.61f to Color.Transparent, 1f to Color.Transparent,
+            start = c + Offset(r * 0.46f, -r), end = c + Offset(-r * 0.46f, r)
+        )
+        val rim = Brush.sweepGradient(
+            0f to edge.copy(alpha = 0.22f), 0.13f to light.copy(alpha = 0.9f),
+            0.34f to edge.copy(alpha = 0.18f), 0.55f to edge.copy(alpha = 0.5f),
+            0.65f to Color.White, 0.8f to edge.copy(alpha = 0.55f), 1f to edge.copy(alpha = 0.22f), center = c
+        )
+        val outer = Stroke(r * 0.026f)
+        val inner = Stroke(r * 0.009f)
+        onDrawBehind {
+            drawCircle(halo, r * 1.55f)
+            drawCircle(lens, r)
+            drawCircle(pool, r)
+            drawCircle(reflection, r)
+            drawCircle(refraction, r * 0.96f)
+            drawCircle(rim, r * 0.986f, style = outer)
+            drawCircle(rim, r * 0.925f, alpha = 0.42f, style = inner)
+        }
+    }.then(action), contentAlignment = Alignment.Center) {
+        ChatStar(Modifier.fillMaxSize(0.24f), if (night) Color.White else tokens.contentPrimary)
     }
 }
+
+private val stageClock = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
 private fun StageDialogue(
@@ -121,11 +182,10 @@ private fun StageDialogue(
     latest: Message?,
     stream: ActiveStreamState?,
     replying: Boolean,
-    onHistory: () -> Unit,
+    onMessageLongPress: (Message) -> Unit,
     modifier: Modifier
 ) {
-    // Room may replace the transient assistant row while generation is in progress. Render
-    // the stream itself until commit, never the empty row or an older stored reply.
+    // The stream can arrive before its Room row. Never label it with the user's timestamp or actions.
     val fromUser = stream == null && latest?.role == MessageRole.USER
     val raw = stream?.text ?: latest?.content.orEmpty()
     val parsed = remember(raw, fromUser) {
@@ -141,52 +201,35 @@ private fun StageDialogue(
         else -> "在下方输入消息，开始对话"
     }
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        color = colors.surface.copy(alpha = 0.96f),
-        contentColor = colors.onSurface,
-        tonalElevation = 3.dp
-    ) {
-        BoxWithConstraints {
-            val compact = maxHeight < 112.dp
-            Column(Modifier.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 12.dp)) {
-                if (!compact) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (fromUser) "我" else name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onHistory) {
-                            Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("全部消息", maxLines = 1)
+    val body = MaterialTheme.typography.bodyLarge
+    val stored = latest?.takeIf { stream == null }
+    val actions = if (stored != null) Modifier.bubbleLongPress { onMessageLongPress(stored) } else Modifier
+    BoxWithConstraints(modifier.then(actions)) {
+        val line = with(LocalDensity.current) { body.lineHeight.toDp() }
+        val compact = maxHeight < 48.dp + line * 2
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!compact) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(if (fromUser) "我" else name, style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                    if (stored != null) {
+                        val time = remember(stored.timestamp) {
+                            stageClock.format(Instant.ofEpochMilli(stored.timestamp).atZone(ZoneId.systemDefault()))
                         }
+                        Text("/    $time", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
                 }
-                key(stream?.assistantMessageId ?: latest?.id) {
-                    // Pin a live response to its tail without restarting a reveal on each chunk.
-                    // A stored message opens at the beginning. Both are scrollable in full.
-                    val followTail = remember { stream != null }
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .verticalScroll(rememberScrollState(), reverseScrolling = followTail)
-                            .semantics { if (stream == null) liveRegion = LiveRegionMode.Polite },
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (compact && fromUser) "我：$dialogue" else dialogue,
-                            color = colors.onSurface,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                        if (!action.isNullOrBlank()) {
-                            Text(action, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                        }
+            }
+            key(stream?.assistantMessageId ?: latest?.id) {
+                val followTail = remember { stream != null }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = followTail)
+                    .semantics { if (stream == null) liveRegion = LiveRegionMode.Polite },
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (compact && fromUser) "我：$dialogue" else dialogue, color = colors.onSurface,
+                        style = if (compact) body else body.copy(fontSize = body.fontSize * 1.2f, lineHeight = body.lineHeight * 1.3f))
+                    if (!action.isNullOrBlank()) {
+                        Text(action, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     }
                 }
             }

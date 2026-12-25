@@ -4,13 +4,12 @@ import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.character.TemperamentProfile
 import com.companion.cc.domain.model.Mood
 import com.companion.cc.domain.model.Attitude
-import com.companion.cc.domain.model.MoodTransitions
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.random.Random
 
 /**
  * 情感引擎
@@ -27,7 +26,7 @@ import kotlin.random.Random
 class EmotionalEngine @Inject constructor() {
     // 当前情感状态（每个伴侣独立）
     // Key: "userId:companionId"
-    private val emotionalStates = mutableMapOf<String, EmotionalState>()
+    private val emotionalStates = ConcurrentHashMap<String, EmotionalState>()
 
     // 当前状态的 StateFlow
     private val _currentState = MutableStateFlow(EmotionalState.default())
@@ -36,7 +35,7 @@ class EmotionalEngine @Inject constructor() {
     private var currentKey: String = ""
 
     // V9 造人：脾气参数（按 companionId 注册，未注册用默认档）
-    private val temperaments = mutableMapOf<String, TemperamentProfile>()
+    private val temperaments = ConcurrentHashMap<String, TemperamentProfile>()
 
     /** 注册/覆盖角色脾气（角色配置接入后由上层调用） */
     fun setTemperament(companionId: String, profile: TemperamentProfile) {
@@ -93,14 +92,13 @@ class EmotionalEngine @Inject constructor() {
         companionId: String,
         userMessage: String
     ): EmotionalState {
-        val temperament = temperamentFor(companionId)
-        val sentiment = analyzeSentiment(userMessage)
-
-        val newState = evolve(getEmotionalState(userId, companionId), sentiment, userMessage, temperament)
-        emotionalStates[getKey(userId, companionId)] = newState
-
+        val newState = nextState(getEmotionalState(userId, companionId), userMessage, temperamentFor(companionId))
+        setEmotionalState(userId, companionId, newState)
         return newState
     }
+
+    internal fun nextState(current: EmotionalState, message: String, temperament: TemperamentProfile): EmotionalState =
+        evolve(current, analyzeSentiment(message), message, temperament)
 
     /**
      * V9 造人：由一条用户消息演化内在状态（脾气调制情绪幅度 + 态度状态机）
@@ -115,13 +113,20 @@ class EmotionalEngine @Inject constructor() {
         val amp = 1f + (temperament.sensitivity - 0.5f) * 0.8f
         val effective = if (sentiment < 0f) sentiment * amp else sentiment
 
-        val newMood = calculateNewMood(current.mood, effective)
-        var newAffection = adjustAffection(current.affection, effective)
+        // Distress is a cue for concern, not a provocation or a loss of affection.
+        val concerned = DISTRESS.containsMatchIn(message) && !DIRECTED.containsMatchIn(message)
+        val relational = if (concerned) 0f else effective
+        var newAffection = adjustAffection(current.affection, relational)
         val newEnergy = adjustEnergy(current.energy)
-        val newStress = adjustStress(current.stress, effective)
+        val newStress = adjustStress(current.stress, relational)
+        val newMood = when {
+            concerned -> Mood.ANXIOUS
+            newEnergy < 0.28f && effective in -0.1f..0.1f -> Mood.TIRED
+            else -> calculateNewMood(current.mood, effective)
+        }
 
         val oldAttitude = current.attitude
-        val newAttitude = evolveAttitude(oldAttitude, effective, message, temperament)
+        val newAttitude = evolveAttitude(oldAttitude, relational, message, temperament)
 
         // 和好：台阶被接住之后，好感比没吵过更亲一点
         if (oldAttitude.isUpsetOrCold() && !newAttitude.isUpsetOrCold()) {
@@ -161,8 +166,8 @@ class EmotionalEngine @Inject constructor() {
                 else -> current
             }
             Attitude.UPSET -> when {
-                (apology && sentiment >= -0.1f) || sentiment >= 0.3f ->
-                    if (temperament.stubbornness > 0.6f) Attitude.UPSET else Attitude.NEUTRAL
+                apology && sentiment >= -0.1f -> Attitude.NEUTRAL
+                sentiment >= 0.3f && temperament.stubbornness <= 0.6f -> Attitude.NEUTRAL
                 sentiment <= -0.2f && temperament.stubbornness >= 0.45f -> Attitude.COLD
                 else -> current
             }
@@ -186,7 +191,7 @@ class EmotionalEngine @Inject constructor() {
         if (elapsedHours < 0.25f) return state
 
         val decayPerHour = 0.08f + temperament.grudgeDecay * 0.25f
-        val newStress = (state.stress - decayPerHour * elapsedHours).coerceAtLeast(0.3f)
+        val newStress = (state.stress - decayPerHour * elapsedHours).coerceAtLeast(minOf(state.stress, 0.3f))
 
         val softenAfterMinutes = 45f + (1f - temperament.grudgeDecay) * 135f
         val newAttitude = when {
@@ -195,9 +200,14 @@ class EmotionalEngine @Inject constructor() {
             else -> state.attitude
         }
 
-        val newState = state.copy(stress = newStress, attitude = newAttitude, timestamp = System.currentTimeMillis())
-        emotionalStates[key] = newState
-        if (currentKey == key) _currentState.value = newState
+        val mood = when {
+            elapsedHours >= 6f && !newAttitude.isUpsetOrCold() -> Mood.CALM
+            elapsedHours >= 1f && state.mood == Mood.EXCITED -> Mood.CONTENT
+            else -> state.mood
+        }
+        val energy = (state.energy + elapsedHours * 0.08f).coerceAtMost(maxOf(state.energy, 0.8f))
+        val newState = state.copy(mood = mood, energy = energy, stress = newStress, attitude = newAttitude, timestamp = System.currentTimeMillis())
+        setEmotionalState(userId, companionId, newState)
         return newState
     }
 
@@ -208,45 +218,13 @@ class EmotionalEngine @Inject constructor() {
      * @return 情感分数 (-1到1，负数=消极，正数=积极)
      */
     private fun analyzeSentiment(message: String): Float {
-        var score = 0f
-
-        // 积极词汇
-        val positiveWords = listOf(
-            "开心", "高兴", "快乐", "喜欢", "爱", "好", "棒", "赞", "谢谢",
-            "感谢", "优秀", "完美", "美好", "幸福", "满意", "哈哈", "😊", "😄", "❤️"
-        )
-
-        // 消极词汇
-        val negativeWords = listOf(
-            "难过", "伤心", "生气", "讨厌", "烦", "累", "疲惫", "压力", "焦虑",
-            "害怕", "担心", "失望", "痛苦", "糟糕", "不好", "😢", "😔", "😰"
-        )
-
-        // 统计积极词汇
-        positiveWords.forEach { word ->
-            if (message.contains(word)) {
-                score += 0.1f
-            }
-        }
-
-        // 统计消极词汇
-        negativeWords.forEach { word ->
-            if (message.contains(word)) {
-                score -= 0.1f
-            }
-        }
-
-        // 问号（好奇/疑问）
-        if (message.contains("？") || message.contains("?")) {
-            score += 0.05f
-        }
-
-        // 感叹号（强烈情感）
-        val exclamationCount = message.count { it == '！' || it == '!' }
-        score += exclamationCount * 0.05f
-
-        // 限制范围
-        return score.coerceIn(-1f, 1f)
+        if (DIRECTED.containsMatchIn(message)) return -0.5f
+        if (NEGATED_INSULT.containsMatchIn(message)) return 0f
+        if (REPAIR_KEYWORDS.any(message::contains)) return 0.1f
+        if (REVERSED.containsMatchIn(message)) return -0.15f
+        if (WARMTH.any(message::contains)) return 0.5f
+        val score = (POSITIVE.count(message::contains) - NEGATIVE.count(message::contains)) * 0.1f
+        return (if (score > 0f && ('！' in message || '!' in message)) score + 0.1f else score).coerceIn(-1f, 1f)
     }
 
     /**
@@ -282,8 +260,8 @@ class EmotionalEngine @Inject constructor() {
             else -> {
                 when (currentMood) {
                     Mood.EXCITED -> Mood.HAPPY
-                    Mood.HAPPY -> if (Random.nextFloat() < 0.3f) Mood.CONTENT else Mood.HAPPY
-                    Mood.TIRED -> Mood.CALM
+                    Mood.HAPPY -> Mood.CONTENT
+                    Mood.TIRED, Mood.ANXIOUS, Mood.SAD -> Mood.CALM
                     else -> currentMood
                 }
             }
@@ -318,13 +296,7 @@ class EmotionalEngine @Inject constructor() {
      * @return 新精力值
      */
     private fun adjustEnergy(current: Float): Float {
-        // 每次对话消耗一点精力
-        val consumed = 0.02f
-
-        // 自然恢复（如果精力很低）
-        val recovered = if (current < 0.3f) 0.05f else 0.01f
-
-        return (current - consumed + recovered).coerceIn(0f, 1f)
+        return (current - 0.012f).coerceAtLeast(0.1f)
     }
 
     /**
@@ -380,6 +352,7 @@ class EmotionalEngine @Inject constructor() {
     ) {
         val key = getKey(userId, companionId)
         emotionalStates[key] = state
+        if (key == currentKey) _currentState.value = state
     }
 
     /**
@@ -390,6 +363,13 @@ class EmotionalEngine @Inject constructor() {
     }
 
     companion object {
+        private val DISTRESS = Regex("不开心|心情不好|很难受|好难过|很伤心|好累|很累|压力好大|好焦虑|好害怕|想哭|失眠|撑不住|我.{0,8}(?:难过|担心|焦虑|害怕|压力|疲惫|生气|烦躁)")
+        private val DIRECTED = Regex("(?<![不没])(?<!没有)(?<!不是)(?:讨厌你|恨你|你真烦|你真讨厌|你闭嘴|你滚开)")
+        private val NEGATED_INSULT = Regex("(?:不|没|没有|不是)(?:讨厌你|恨你)")
+        private val REVERSED = Regex("不喜欢|不高兴|不好|不快乐|不爱|不满意|不想你")
+        private val WARMTH = listOf("好开心", "很开心", "太开心", "谢谢你", "喜欢你", "想你了", "爱你", "真棒", "太好了")
+        private val POSITIVE = listOf("开心", "高兴", "快乐", "喜欢", "爱", "棒", "赞", "谢谢", "感谢", "优秀", "完美", "美好", "幸福", "满意", "哈哈")
+        private val NEGATIVE = listOf("难过", "伤心", "生气", "讨厌", "烦", "累", "疲惫", "压力", "焦虑", "害怕", "担心", "失望", "痛苦", "糟糕")
         // 真诚台阶：道歉/服软/示好
         private val REPAIR_KEYWORDS = listOf("对不起", "抱歉", "别生气", "原谅", "我错了", "哄哄", "消消气", "抱抱")
     }

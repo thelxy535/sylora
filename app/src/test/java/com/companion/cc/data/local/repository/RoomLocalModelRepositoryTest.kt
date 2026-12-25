@@ -9,6 +9,7 @@ import androidx.room.Room
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.database.AppDatabase
 import com.companion.cc.domain.inference.LocalInferenceEngine
+import com.companion.cc.domain.model.CatalogModel
 import com.companion.cc.domain.repository.LocalModelException
 import dagger.Lazy
 import java.io.File
@@ -35,8 +36,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
 class RoomLocalModelRepositoryTest {
     private val context = RuntimeEnvironment.getApplication()
     private val uri = Uri.parse("content://test.models/document/1")
@@ -229,6 +232,38 @@ class RoomLocalModelRepositoryTest {
         assertTrue(repository.observeModels().first().isEmpty())
         val imported = repository.importModel(uri)
         assertEquals(provider.file.length(), imported.sizeBytes)
+    }
+
+    @Test
+    fun `download must match its digest and GGUF before promotion and preserve the selected model`() = runTest {
+        provider.file.writeBytes(gguf(version = 2))
+        val active = repository.importModel(uri)
+        settings.selectLocalModel(active.id)
+        val bytes = gguf()
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val model = CatalogModel("test", "", "", "", "", "new.gguf", bytes.size.toLong(), sha)
+        val partial = model.partialFile(context)
+        try {
+            partial.writeBytes(bytes.copyOf().apply { this[lastIndex] = 1 })
+            assertTrue(assertRejected { repository.importDownload(model) }.contains("SHA-256"))
+            assertFalse(partial.exists())
+            partial.writeBytes(bytes.copyOf().apply { this[0] = 0 })
+            assertTrue(assertRejected { repository.importDownload(model) }.contains("GGUF"))
+            assertFalse(partial.exists())
+            assertEquals(active, repository.observeModels().first().single())
+            partial.writeBytes(bytes)
+            val added = repository.importDownload(model)
+            assertArrayEquals(bytes, File(added.filePath).readBytes())
+            assertFalse(partial.exists())
+            assertEquals(active.id, settings.localModelIdFlow.first())
+            partial.writeBytes(bytes)
+            assertRejected { repository.importDownload(model) }
+            assertFalse(partial.exists())
+            assertEquals(2, repository.observeModels().first().size)
+        } finally {
+            settings.selectLocalModel(null)
+            partial.delete()
+        }
     }
 
     private suspend fun assertRejected(action: suspend () -> Unit): String {

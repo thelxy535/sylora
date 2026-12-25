@@ -2,6 +2,12 @@ package com.companion.cc.ui.chat
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.*
@@ -11,6 +17,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.companion.cc.data.theme.PortraitAlbum
 import com.companion.cc.data.theme.PortraitOwner
+import com.companion.cc.domain.character.CompanionLife
+import com.companion.cc.domain.character.CompanionRhythm
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
@@ -40,24 +48,32 @@ class ImmersiveChatTest {
     private var exits = 0
     private var openedFor: PortraitOwner? = null
     private var sent: String? = null
+    private var voiceCalls = 0
+    private var imageCalls = 0
+    private var selected: Message? = null
+    private var traces = 0
 
     @Test fun stageKeepsTheDraftAndPortraitSettingsAndReturnsToHistory() {
         show(draft = "我带上望远镜。")
+        compose.onNodeWithText("熟悉", substring = true).assertDoesNotExist()
+        compose.onNode(hasText(companion.name) and hasContentDescription("展开角色状态")).performClick()
+        compose.onNodeWithText("熟悉", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("收起角色状态").performClick()
         compose.onNodeWithText(question.content).assertIsDisplayed()
         compose.onNodeWithContentDescription("进入沉浸模式").performClick()
         compose.onNodeWithText(question.content).assertDoesNotExist()
         compose.onNodeWithText(reply.content).assertIsDisplayed()
         compose.onNodeWithText(requireNotNull(reply.action)).assertIsDisplayed()
-        compose.onNodeWithContentDescription("${companion.name} 的头像").assertIsDisplayed()
+        compose.onNodeWithContentDescription("${companion.name} 的星核").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertTextEquals("我带上望远镜。")
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         File(context.filesDir, "immersive.png").outputStream().use {
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
-        compose.onNodeWithContentDescription("角色形象").performClick()
+        compose.onNodeWithContentDescription("${companion.name} 的星核").performClick()
         compose.runOnIdle { assertEquals(PortraitOwner(user, companion.id), openedFor) }
-        compose.onNodeWithText("全部消息").performClick()
+        compose.onNodeWithContentDescription("退出沉浸模式").performClick()
         compose.onNodeWithText(question.content).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertTextEquals("我带上望远镜。")
         compose.onNodeWithContentDescription("进入沉浸模式").performClick()
@@ -66,10 +82,65 @@ class ImmersiveChatTest {
         compose.runOnIdle { assertEquals("带上热茶。", sent) }
     }
 
+    @Test fun smallViewportKeepsTheLocalBadgeAndControlsWhileReplyingAtLargeFontScale() {
+        stream = ActiveStreamState(reply.id, companion.id, "晚安", 1)
+        show(compact = true)
+        compose.onNodeWithText("本机对话").assertIsDisplayed()
+        compose.onNodeWithContentDescription("更多输入方式").performClick()
+        compose.onNodeWithText("选择图片").assertDoesNotExist()
+        compose.onNodeWithText("语音输入").performClick()
+        compose.runOnIdle { assertEquals(1, voiceCalls) }
+        compose.onNodeWithContentDescription("展开角色状态").performClick()
+        compose.onNodeWithContentDescription("角色形象").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(PortraitOwner(user, companion.id), openedFor) }
+        compose.onNodeWithContentDescription("收起角色状态").performClick()
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.onNodeWithText("本机对话").assertIsDisplayed()
+        compose.onNodeWithContentDescription("菜单").assertIsDisplayed()
+        compose.onNodeWithContentDescription("正在发送").assertIsNotEnabled()
+        compose.runOnIdle { stream = null }
+        compose.onNode(hasSetTextAction()).performTextReplacement("晚安")
+        compose.onNodeWithContentDescription("发送").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("晚安", sent) }
+    }
+
+    @Test fun traceAndMessageActionsRemainReachableWithoutAnAssistantBubble() {
+        show(withTrace = true)
+        compose.onNodeWithText("本次记忆召回").performClick()
+        compose.runOnIdle { assertEquals(1, traces) }
+        compose.onNodeWithText(question.content).performTouchInput { longClick() }
+        compose.runOnIdle { assertEquals(question, selected) }
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.onNodeWithText(reply.content).performTouchInput { longClick() }
+        compose.runOnIdle { assertEquals(reply, selected) }
+        compose.onNodeWithContentDescription("退出沉浸模式").performClick()
+        compose.runOnIdle { user = "another-reader" }
+        compose.onNodeWithText("本次记忆召回").assertDoesNotExist()
+        compose.onNodeWithText(reply.content).assertDoesNotExist()
+    }
+
+    @Test fun cloudComposerHasBothInputChoicesAndStopsRecordingWithoutOpeningTheMenu() {
+        var listening by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                ChatInputBar("", {}, {}, onImageClick = { imageCalls++ }, onVoiceClick = { listening = !listening },
+                    isSending = false, showVoiceButton = true, isListening = listening)
+            }
+        }
+        compose.onNodeWithContentDescription("发送").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("更多输入方式").performClick()
+        compose.onNodeWithText("选择图片").performClick()
+        compose.runOnIdle { assertEquals(1, imageCalls) }
+        compose.onNodeWithContentDescription("更多输入方式").performClick()
+        compose.onNodeWithText("语音输入").performClick()
+        compose.onNodeWithContentDescription("停止录音").performClick()
+        compose.runOnIdle { assertTrue(!listening) }
+    }
+
     @Test fun stageFollowsTheStreamEvenWithoutItsRowAndSystemBackClosesItFirst() {
         show(withPanel = false)
         compose.onNodeWithContentDescription("进入沉浸模式").performClick()
-        compose.onNodeWithContentDescription("${companion.name} 的头像").assertIsDisplayed()
+        compose.onNodeWithContentDescription("${companion.name} 的星核").assertIsDisplayed()
         compose.runOnIdle {
             messages = listOf(question, reply.copy(content = "", action = null))
             stream = ActiveStreamState(reply.id, companion.id, "好呀[动作:抬头", 1)
@@ -122,15 +193,27 @@ class ImmersiveChatTest {
         compose.onNodeWithContentDescription("进入沉浸模式").performClick()
         compose.runOnIdle { messages = messages + reply }
         compose.onNodeWithText(reply.content).assertIsDisplayed()
-        compose.onNodeWithText("全部消息").performClick()
+        compose.onNodeWithContentDescription("退出沉浸模式").performClick()
         compose.onNodeWithText(reply.content).assertIsDisplayed()
     }
 
     private fun message(id: String, text: String, role: MessageRole = MessageRole.USER) =
         Message(id, user, companion.id, role, text, timestamp = 1_700_000_000_000L)
 
-    private fun show(draft: String = "", withPanel: Boolean = true) {
+    private fun show(draft: String = "", withPanel: Boolean = true, compact: Boolean = false, withTrace: Boolean = false) {
         compose.setContent {
+            val density = LocalDensity.current
+            val scaled = if (compact) Density(density.density, fontScale = 1.6f) else density
+            CompositionLocalProvider(LocalDensity provides scaled) {
+                Box(if (compact) Modifier.width(320.dp) else Modifier) {
+                    Conversation(draft, withPanel, withTrace)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Conversation(draft: String, withPanel: Boolean, withTrace: Boolean) {
             MaterialTheme {
                 AppBackdropHost(VisualRoute.CHAT, companion.id) {
                     VisualScene(VisualRoute.CHAT, companion.id) {
@@ -146,11 +229,11 @@ class ImmersiveChatTest {
                             userId = user,
                             companionId = companion.id,
                             name = companion.name,
-                            character = null,
                             avatar = ResolvedCharacterAvatar(null, companion.emoji),
                             userAvatar = null,
                             portrait = portrait,
                             emotion = emotion,
+                            life = remember { MutableStateFlow(CompanionLife("熟悉", CompanionRhythm(), listOf("看星星"))) },
                             messages = messages,
                             activeStream = stream,
                             latestStreamingMessageId = stream?.assistantMessageId,
@@ -162,21 +245,23 @@ class ImmersiveChatTest {
                             onMenuClick = { error("Unexpected menu") },
                             onAvatarLongPress = { error("Unexpected details") },
                             onEmotionsClick = { error("Unexpected timeline") },
-                            onMessageLongPress = { error("Unexpected message action") },
+                            onMessageLongPress = { selected = it },
+                            onTraceClick = if (withTrace) ({ traces++ }) else null,
                             snackbarHostState = remember { SnackbarHostState() }
-                        ) {
+                        ) { immersive ->
                             ChatInputBar(
                                 message = input,
                                 onMessageChange = { input = it },
                                 onSend = { sent = input },
                                 isSending = stream != null,
                                 showVoiceButton = true,
-                                showImageButton = false
+                                showImageButton = false,
+                                onVoiceClick = { voiceCalls++ },
+                                immersive = immersive
                             )
                         }
                     }
                 }
             }
-        }
     }
 }

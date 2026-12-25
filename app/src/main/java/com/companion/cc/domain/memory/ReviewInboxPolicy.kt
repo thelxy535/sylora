@@ -35,7 +35,7 @@ object ReviewInboxPolicy {
         review.status != "conflict" && !isSensitive(review) && review.kind != NarrativeKinds.RELATIONSHIP
 
     private fun keyFor(review: MemoryReviewEntity): String {
-        if (isSensitive(review)) return "sensitive:${review.kind}:${review.id}"
+        if (!isBatchable(review)) return "individual:${review.id}"
         val text = "${review.title} ${review.content}"
         val topic = when {
             text.containsAny("火锅", "吃", "饭", "喝", "食物") -> "food"

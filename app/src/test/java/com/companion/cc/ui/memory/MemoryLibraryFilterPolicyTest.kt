@@ -6,6 +6,8 @@ import org.junit.Test
 class MemoryLibraryFilterPolicyTest {
     @Test
     fun selectedFilterUsesStorageStatusValue() {
-        assertEquals("active", memoryFilterValue("active"))
+        assertEquals("do_not_recall", memoryFilterValue("do_not_recall"))
+        assertEquals("deleted", memoryFilterValue("deleted"))
+        assertEquals("active", memoryFilterValue("unknown"))
     }
 }

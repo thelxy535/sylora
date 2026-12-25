@@ -1,100 +1,46 @@
 package com.companion.cc.ui.memory
 
-import com.companion.cc.ui.designsystem.staggerRise
-import com.companion.cc.ui.designsystem.rememberStaggerFirstPlay
-import com.companion.cc.ui.designsystem.auroraScreenBackground
-import com.companion.cc.ui.theme.LocalVisualTheme
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.ArrowOutward
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material3.Divider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.companion.cc.domain.character.CharacterCatalog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.cc.data.local.entity.MemoryNodeEntity
 import com.companion.cc.domain.model.CharacterAvatarResolver
+import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.ui.components.Avatar
-import dagger.hilt.android.lifecycle.HiltViewModel
-import javax.inject.Inject
-import androidx.lifecycle.ViewModel
-import com.companion.cc.ui.designsystem.materialSurface
-import com.companion.cc.ui.designsystem.smoothCorner
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-@HiltViewModel
-class MemoryHubViewModel @Inject constructor(
-    characterCatalog: CharacterCatalog,
-    settingsManager: com.companion.cc.data.local.SettingsManager,
-    private val memoryNodeDao: com.companion.cc.data.local.dao.MemoryNodeDao,
-    private val currentUserProvider: com.companion.cc.domain.identity.CurrentUserProvider
-) : ViewModel() {
-    val characters = characterCatalog.observeCharacters()
-    val materialStyle = settingsManager.materialStyleFlow
-        .map { name -> runCatching { com.companion.cc.ui.designsystem.MaterialStyle.valueOf(name) }
-            .getOrDefault(com.companion.cc.ui.designsystem.MaterialStyle.GLASS) }
-        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly,
-            com.companion.cc.ui.designsystem.MaterialStyle.GLASS)
-
-    // 记忆库磁贴的真实条数（设计稿规格："N 条 · 搜索与筛选"）
-    val memoryCount: kotlinx.coroutines.flow.StateFlow<Int> = currentUserProvider.userId
-        .flatMapLatest { uid -> memoryNodeDao.observeActiveCount(uid) }
-        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, 0)
-
-    // 选中角色：跨导航保留（跳转记忆库/树/回顾后返回仍是原选中）
-    private val _selectedId = MutableStateFlow<String?>(null)
-    val selectedId: kotlinx.coroutines.flow.StateFlow<String?> = _selectedId.asStateFlow()
-
-    fun selectCharacter(id: String) {
-        _selectedId.value = if (_selectedId.value == id) null else id
-    }
-}
+import com.companion.cc.ui.components.auraColorFor
+import com.companion.cc.ui.theme.LocalVisualTheme
+import com.companion.cc.ui.theme.tactileClickable
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun MemoryHubScreen(
@@ -102,143 +48,145 @@ fun MemoryHubScreen(
     onOpenTree: (String) -> Unit,
     onOpenReview: (String) -> Unit,
     onOpenFavorites: (String) -> Unit,
+    onOpenDetail: (String, String) -> Unit,
     viewModel: MemoryHubViewModel = hiltViewModel()
 ) {
-    val characters by viewModel.characters.collectAsStateWithLifecycle(initialValue = emptyList())
-    val materialStyleV7 by viewModel.materialStyle.collectAsStateWithLifecycle(initialValue = com.companion.cc.ui.designsystem.MaterialStyle.GLASS)
-    val memoryCount by viewModel.memoryCount.collectAsStateWithLifecycle(initialValue = 0)
-    val selectedId by viewModel.selectedId.collectAsStateWithLifecycle(initialValue = null)
-    val selected = characters.firstOrNull { it.id == selectedId }
-    val staggerPlay = rememberStaggerFirstPlay("memory")
-
+    val hub by viewModel.state.collectAsStateWithLifecycle(initialValue = null)
+    val overrides by viewModel.avatarOverrides.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val state = hub
+    val character = state?.selected
+    val tokens = LocalVisualTheme.current.tokens
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .auroraScreenBackground(LocalVisualTheme.current.tokens.backdrop.isDark)
-            .padding(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 24.dp)
+        Modifier.fillMaxSize().padding(top = 48.dp).verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("记忆", modifier = Modifier.staggerRise(staggerPlay, 0), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-        Spacer(modifier = Modifier.padding(4.dp))
-        Text("先选择角色，再进入 TA 的记忆", modifier = Modifier.staggerRise(staggerPlay, 1, intervalMs = 60), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-        // V7 role-pick：角色横滑选择器（选中带 aura 光环）
-        val selNight = LocalVisualTheme.current.tokens.backdrop.isDark
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 24.dp).heightIn(min = 68.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            itemsIndexed(characters, key = { _, c -> c.id }) { index, character ->
-                val av = CharacterAvatarResolver.resolve(character)
-                val isSelected = selectedId == character.id
-                // V9PM role-pick 选中定稿：accent 2dp 圆环（间隙 3dp）+底部 4dp accent 点 spring 弹入；未选 hairline 1dp 环；按压 spring 0.92
-                val pickInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                val pickPressed by pickInteraction.collectIsPressedAsState()
-                val pickScale by animateFloatAsState(if (pickPressed) 0.92f else 1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy), label = "pickScale")
-                val pickDot by animateFloatAsState(if (isSelected) 1f else 0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy), label = "pickDot")
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .staggerRise(staggerPlay, index)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(interactionSource = pickInteraction, indication = null) { viewModel.selectCharacter(character.id) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(62.dp)
-                            .scale(pickScale)
-                            .border(
-                                2.dp,
-                                when {
-                                    isSelected -> MaterialTheme.colorScheme.primary
-                                    selNight -> androidx.compose.ui.graphics.Color(0x1FFFFFFF)
-                                    else -> androidx.compose.ui.graphics.Color(0x2E1A2030)
-                                },
-                                CircleShape
-                            )
-                            .padding(3.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Avatar(av.avatarUrl, av.emoji, size = 52.dp, showRing = true, backgroundColor = com.companion.cc.ui.components.auraColorFor(character.name))
+            Text("记忆", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
+                color = tokens.contentPrimary, fontWeight = FontWeight.Normal)
+            if (state != null && character != null) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    key(state.userId) {
+                        CharacterPicker(state.characters, character, overrides) {
+                            viewModel.selectCharacter(state.userId, it)
+                        }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp)
-                            .scale(pickDot)
-                            .background(MaterialTheme.colorScheme.primary, CircleShape)
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        character.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
-
-        // V7 tiles：2 列玻璃网格（记忆库/记忆树/回顾/收藏）
-        val tileShape = smoothCorner(24.dp)   // V9PM 连续大圆角
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MemoryTile("记忆库", "${memoryCount} 条 · 搜索与筛选", Icons.Default.MenuBook, tileShape, selNight, materialStyle = materialStyleV7, Modifier.weight(1f), accentTint = androidx.compose.ui.graphics.Color(0xFF5B8DEF)) {
-                    selectedId?.let(onOpenMemory)
+        if (state != null && character != null) {
+            key(state.userId, character.id) {
+                val openLibrary = { onOpenMemory(character.id) }
+                val openReview = { onOpenReview(character.id) }
+                val openFavorites = { onOpenFavorites(character.id) }
+                var focusedId by remember { mutableStateOf<String?>(null) }
+                val focused = state.stars.firstOrNull { it.id == focusedId } ?: state.stars.firstOrNull()
+                val empty = state.count == 0
+                val openSummary = when {
+                    focused != null -> ({ onOpenDetail(character.id, focused.id) })
+                    empty -> openReview
+                    else -> openLibrary
                 }
-                MemoryTile("记忆树", "拖动整理节点", Icons.Default.AccountTree, tileShape, selNight, materialStyle = materialStyleV7, Modifier.weight(1f), accentTint = androidx.compose.ui.graphics.Color(0xFF3FA7A0)) {
-                    selectedId?.let(onOpenTree)
+                MemoryOrbit(state.stars, focused, state.count, openSummary, openLibrary, openReview, openFavorites) {
+                    focusedId = it
+                }
+                Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 24.dp)) {
+                    MemorySummary(focused, state.count, openSummary)
+                    MemoryLink("记忆库", Icons.Outlined.MenuBook, state.count, openLibrary)
+                    MemoryLink("记忆收件箱", Icons.Outlined.Inbox, onClick = openReview)
+                    MemoryLink("收藏", Icons.Outlined.BookmarkBorder, onClick = openFavorites)
+                    MemoryLink("记忆树", Icons.Outlined.AccountTree) { onOpenTree(character.id) }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MemoryTile("回顾", "重温对话片段", Icons.Default.History, tileShape, selNight, materialStyle = materialStyleV7, Modifier.weight(1f), accentTint = androidx.compose.ui.graphics.Color(0xFF8B7FD6)) {
-                    selectedId?.let(onOpenReview)
-                }
-                MemoryTile("收藏", "珍藏的对话", Icons.Default.Bookmark, tileShape, selNight, materialStyle = materialStyleV7, Modifier.weight(1f), accentTint = androidx.compose.ui.graphics.Color(0xFFD69A4F)) {
-                    selectedId?.let(onOpenFavorites)
-                }
-            }
+        } else {
+            Text(if (state == null) "正在读取角色…" else "还没有可查看的角色",
+                Modifier.padding(24.dp), color = tokens.contentSecondary, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
 
-/**
- * V7 tile：玻璃磁贴（18 圆角 + hairline 描边 + 图标/标题/副文）
- */
 @Composable
-fun MemoryTile(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    shape: androidx.compose.ui.graphics.Shape,
-    night: Boolean,
-    materialStyle: com.companion.cc.ui.designsystem.MaterialStyle,
-    modifier: Modifier = Modifier,
-    accentTint: androidx.compose.ui.graphics.Color? = null,
-    onClick: () -> Unit
+private fun CharacterPicker(
+    characters: List<ChatCharacter>, current: ChatCharacter, overrides: Map<String, String>, onSelect: (String) -> Unit
 ) {
-    val ink = MaterialTheme.colorScheme.onSurface
-    val inkFaint = MaterialTheme.colorScheme.onSurfaceVariant
-    val accent = accentTint ?: MaterialTheme.colorScheme.primary
-    Column(
-        modifier = modifier
-            .materialSurface(
-                style = materialStyle,
-                isNight = night,
-                shape = shape
-            )
-            // V9PM：hairline 由 materialSurface 内部绘制（Generic border 位图路径有 0 尺寸崩溃隐患，已移除）
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-    ) {
-        // V7 设计稿：细线图标直接放（无圆底容器）
-        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = ink)
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = inkFaint)
+    val tokens = LocalVisualTheme.current.tokens
+    var expanded by remember { mutableStateOf(false) }
+    val canSwitch = characters.size > 1
+    Box {
+        Row(
+            Modifier.heightIn(min = 48.dp).tactileClickable(enabled = canSwitch, role = Role.Button) { expanded = true },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            HubAvatar(current, overrides)
+            Text(current.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, color = tokens.contentPrimary)
+            if (canSwitch) Icon(Icons.Outlined.KeyboardArrowDown, "切换角色", Modifier.size(16.dp), tokens.contentSecondary)
+        }
+        DropdownMenu(expanded = expanded && canSwitch, onDismissRequest = { expanded = false }) {
+            characters.forEach { character ->
+                val active = current.id == character.id
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { selected = active },
+                    text = { Text(character.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { HubAvatar(character, overrides) },
+                    trailingIcon = { if (active) Icon(Icons.Outlined.Check, null) },
+                    onClick = { expanded = false; onSelect(character.id) }
+                )
+            }
+        }
     }
 }
 
+@Composable
+private fun HubAvatar(character: ChatCharacter, overrides: Map<String, String>) {
+    val avatar = CharacterAvatarResolver.resolve(character, overrides[character.id])
+    Avatar(avatar.avatarUrl, avatar.emoji, size = 36.dp, showRing = true, backgroundColor = auraColorFor(character.name))
+}
+
+private val memoryDate = DateTimeFormatter.ofPattern("M 月 d 日")
+
+@Composable
+private fun MemorySummary(node: MemoryNodeEntity?, count: Int?, onClick: () -> Unit) {
+    val tokens = LocalVisualTheme.current.tokens
+    val caption = when {
+        node != null -> "已确认   ·   ${Instant.ofEpochMilli(node.updatedAt).atZone(ZoneId.systemDefault()).format(memoryDate)}"
+        count == null -> "记忆库"
+        count == 0 -> "记忆收件箱"
+        else -> "已确认   ·   $count 条"
+    }
+    val summary = when {
+        node != null -> node.content.ifBlank { node.title }
+        count == null -> "正在读取记忆…"
+        count == 0 -> "确认第一条记忆，点亮星轨。"
+        else -> "前往记忆库查看"
+    }
+    Divider(color = tokens.contentPrimary.copy(alpha = 0.12f), thickness = 0.5.dp)
+    Column(Modifier.fillMaxWidth().tactileClickable(role = Role.Button, onClick = onClick).padding(vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(caption, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = tokens.contentSecondary)
+            Icon(Icons.Outlined.ArrowOutward, null, Modifier.size(16.dp), tokens.contentSecondary)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(summary, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Normal,
+            color = tokens.contentPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun MemoryLink(title: String, icon: ImageVector, count: Int? = null, onClick: () -> Unit) {
+    val tokens = LocalVisualTheme.current.tokens
+    Divider(color = tokens.contentPrimary.copy(alpha = 0.09f), thickness = 0.5.dp)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).tactileClickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tokens.contentPrimary)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = tokens.contentPrimary)
+        if (count != null) Text(count.toString(), style = MaterialTheme.typography.bodySmall, color = tokens.contentSecondary)
+        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tokens.contentSecondary)
+    }
+}

@@ -8,6 +8,12 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 
 class TimeAwarenessBuilderTest {
+    @Test fun `holiday follows local calendar without a previous conversation`() {
+        val now = msOf(2026, 12, 25, 0, 1)
+        assertTrue(TimeAwarenessBuilder.build(now, null, null, null)!!.contains("圣诞节"))
+        assertNull(TimeAwarenessBuilder.build(now - 120_000, null, null, null))
+    }
+
     private fun msOf(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
         LocalDateTime.of(year, month, day, hour, minute).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 

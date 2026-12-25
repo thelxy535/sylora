@@ -37,6 +37,15 @@ data class HomeCharacterItem(
     val hasUnreadMessage: Boolean = false,
 )
 
+internal fun List<HomeCharacterItem>.homeSearchResults(query: String?): List<HomeCharacterItem> {
+    val term = query?.trim().orEmpty()
+    if (term.isEmpty()) return this
+    return filter { item ->
+        item.character.name.contains(term, ignoreCase = true) ||
+            (!item.hasUnreadMessage && item.lastMessage?.content?.contains(term, ignoreCase = true) == true)
+    }
+}
+
 internal fun hasUnreadAssistantMessage(message: Message?, readAt: Long): Boolean =
     message?.role == MessageRole.ASSISTANT &&
         message.timestamp > readAt
@@ -114,7 +123,7 @@ class HomeViewModel @Inject constructor(
                 }) { items ->
                     // 按最新消息时间倒序排序（没有消息的排在最后）
                     HomeUiState.Content(
-                        items.sortedByDescending { it.lastMessage?.timestamp ?: 0L }
+                        items.sortedByDescending { it.lastMessage?.timestamp ?: Long.MIN_VALUE }
                     )
                 }
             }
@@ -129,10 +138,7 @@ class HomeViewModel @Inject constructor(
             initialValue = HomeUiState.Loading
         )
 
-    /**
-     * 获取当前用户ID
-     */
-    /** V9PM：自定义头像覆盖（companionId -> url）——主页行与解析器共用 */
+    internal val isLocalModel = settingsManager.localModelIdFlow.map { it != null }.distinctUntilChanged()
     val avatarOverrides: StateFlow<Map<String, String>> = settingsManager.companionAvatarOverridesFlow
         .stateIn(scope = viewModelScope, started = SharingStarted.Lazily, initialValue = emptyMap())
 

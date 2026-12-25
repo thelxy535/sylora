@@ -1,6 +1,10 @@
 package com.companion.cc.data.local.repository
 
 import androidx.room.withTransaction
+import androidx.sqlite.db.SimpleSQLiteQuery
+import com.companion.cc.domain.memory.NarrativeKinds
+import com.companion.cc.domain.memory.ReflectionCandidate
+import com.companion.cc.domain.memory.ReflectionEvidence
 import com.companion.cc.data.local.dao.MemoryEvidenceDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
 import com.companion.cc.data.local.dao.MemoryReviewDao
@@ -43,22 +47,26 @@ class MemoryRepository(
     private val relationDao: MemoryRelationDao,
     private val retrievalDao: MemoryRetrievalDao
 ) {
+    /** Explicitly selected messages go through the same evidence and deduplication rules, never auto-accept. */
+    internal suspend fun proposeFromMessage(scope: String, sourceId: String): Int = database.withTransaction {
+        val source = requireNotNull(sourceDao.findByIdForScope(scope, sourceId))
+        val sources = listOf(source)
+        val statements = ReflectionEvidence.statements(scope, sources)
+        if (statements.isEmpty()) return@withTransaction 0
+        val candidates = statements.map { ReflectionCandidate("fact", it.text.take(32), it.text) }
+        ReflectionProposalWriter(reviewDao, nodeDao).write(scope, sources, candidates).size
+    }
+
     fun observePendingReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observePending(scopeKey)
 
     fun observeDeferredReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observeDeferred(scopeKey)
 
-    /** 手动恢复：仅允许 deferred -> pending，用于用户在审核页找回延后的候选。 */
+    /** Restore the original review lane atomically; conflicts must never become batchable. */
     suspend fun restoreReview(
         scopeKey: String,
         reviewId: String
     ): Result<Unit> = runCatching {
-        val review = requireNotNull(
-            reviewDao.findByIdForScope(scopeKey, reviewId)
-        ) { "Memory review not found in scope: $reviewId" }
-        require(review.status == "deferred") { "Only deferred reviews can be restored" }
-        reviewDao.update(
-            review.copy(status = "pending", resolvedAt = null, resolutionNote = "restored by user")
-        )
+        require(reviewDao.restoreById(scopeKey, reviewId) == 1) { "未找到当前角色已延后的记忆" }
     }
 
     /** 到期自动恢复：延后超过 cooldown 的候选在打开审核页时回归待审核队列。 */
@@ -131,13 +139,24 @@ class MemoryRepository(
             limit = limit
         )
 
-    fun observeRecallCandidates(
-        scopeKey: String,
-        now: Long,
-        query: String = "",
-        limit: Int = 100
-    ): Flow<List<MemoryNodeEntity>> =
-        nodeDao.observeRecallCandidates(scopeKey, now = now, query = query, limit = limit)
+    /** Match across the scoped active set *before* applying the window, including older details.
+     * Only the number of placeholders varies; all text is bound and matched literally. */
+    internal suspend fun recallCandidates(
+        scopeKey: String, now: Long, terms: List<String>, limit: Int
+    ): List<MemoryNodeEntity> {
+        if (terms.isEmpty()) return emptyList()
+        val placeholders = terms.joinToString(",") { "(?)" }
+        val sql = """
+            WITH topics(term) AS (VALUES $placeholders)
+            SELECT n.* FROM memory_nodes n JOIN topics t
+              ON instr(lower(n.title), t.term) > 0 OR instr(lower(n.content), t.term) > 0
+            WHERE n.scopeKey = ? AND n.status = 'active' AND n.kind != ?
+              AND n.validFrom <= ? AND (n.validUntil IS NULL OR n.validUntil > ?)
+            GROUP BY n.id ORDER BY count(*) DESC, n.updatedAt DESC, n.id LIMIT ?
+        """.trimIndent()
+        return nodeDao.recallCandidates(SimpleSQLiteQuery(sql,
+            arrayOf(*terms.toTypedArray(), scopeKey, NarrativeKinds.RELATIONSHIP, now, now, limit)))
+    }
 
     suspend fun findNode(scopeKey: String, nodeId: String): MemoryNodeEntity? =
         nodeDao.findByIdForScope(scopeKey, nodeId)
@@ -306,11 +325,12 @@ class MemoryRepository(
         require(review.status == "pending" || review.status == "conflict") {
             "Memory review is already resolved"
         }
+        val keepConflict = status == "deferred" && review.status == "conflict"
         reviewDao.update(
             review.copy(
-                status = status,
-                resolvedAt = if (status == "deferred") null else now,
-                resolutionNote = note
+                status = if (keepConflict) "deferred_conflict" else status,
+                resolvedAt = now,
+                resolutionNote = if (keepConflict) review.resolutionNote else note
             )
         )
     }

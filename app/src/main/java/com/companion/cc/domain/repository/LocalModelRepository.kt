@@ -1,6 +1,7 @@
 package com.companion.cc.domain.repository
 
 import android.net.Uri
+import com.companion.cc.domain.model.CatalogModel
 import com.companion.cc.domain.model.LocalModel
 import kotlinx.coroutines.flow.Flow
 
@@ -14,6 +15,7 @@ interface LocalModelRepository {
         uri: Uri,
         onProgress: (copiedBytes: Long, totalBytes: Long?) -> Unit = { _, _ -> }
     ): LocalModel
+    suspend fun importDownload(model: CatalogModel): LocalModel
     suspend fun setContextSize(id: String, contextSize: Int)
     suspend fun deleteModel(id: String)
 }

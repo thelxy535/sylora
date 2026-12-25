@@ -12,9 +12,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -26,6 +29,8 @@ import com.companion.cc.data.theme.avatarFixture
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.model.Mood
+import com.companion.cc.domain.model.Message
+import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.ui.settings.ModelLibrary
 import com.companion.cc.ui.settings.ModelLibrarySection
 import java.io.File
@@ -46,6 +51,7 @@ class LocalCompanionUiTest {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                         ModelLibrarySection(ModelLibrary(selected.value, listOf(model.value)), null,
+                            transfer = null, onDownload = { _, _ -> fail() }, onStopDownload = { fail() },
                             onImport = {}, onCancel = {}, onSelect = { selected.value = it }, onDelete = {},
                             onContextSizeChange = { id, size ->
                                 assertEquals(model.value.id, id)
@@ -70,6 +76,46 @@ class LocalCompanionUiTest {
         compose.onNodeWithContentDescription("删除 stories260K.gguf").assertExists()
     }
 
+    @Test fun changingDownloadSizeUpdatesBothSourcesWithoutSwitchingTheActiveModel() {
+        val model = LocalModel("current", "current.gguf", "model.gguf", 1185376, "270cba1b", 4096, 1)
+        val opened = mutableListOf<String>()
+        val browser = object : UriHandler {
+            override fun openUri(uri: String) { opened.add(uri) }
+        }
+        var importing = false
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides browser) {
+                MaterialTheme {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        ModelLibrarySection(ModelLibrary(model.id, listOf(model)), null,
+                            transfer = null, onDownload = { _, _ -> fail() }, onStopDownload = { fail() },
+                            onImport = { importing = true }, onCancel = {}, onSelect = { fail("模型不应自动切换") },
+                            onDelete = {}, onContextSizeChange = { _, _ -> })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("推荐与下载").performScrollTo().performClick()
+        for (scale in listOf("3B", "0.5B", "1.5B")) {
+            compose.onNodeWithText("更换模型").performScrollTo().performClick()
+            compose.onNodeWithText("Qwen2.5 $scale").performScrollTo().performClick()
+            val file = "qwen2.5-${scale.lowercase()}-instruct-q4_k_m.gguf"
+            compose.onNodeWithText(file).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("浏览器打开魔搭下载").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("浏览器打开Hugging Face下载").performScrollTo().performClick()
+            compose.runOnIdle {
+                val repo = "Qwen/Qwen2.5-$scale-Instruct-GGUF"
+                assertEquals(listOf("https://www.modelscope.cn/models/$repo/resolve/master/$file",
+                    "https://huggingface.co/$repo/resolve/main/$file?download=true"), opened)
+                opened.clear()
+                assertFalse(importing)
+            }
+        }
+        compose.onNodeWithText("导入下载的 GGUF").performScrollTo().performClick()
+        compose.onNodeWithText("本地模型推荐").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(importing) }
+    }
+
     @Test fun portraitSwitchesOnReplyAndCanBeHidden() {
         val neutral = picture(false)
         val reply = picture(true)
@@ -77,13 +123,14 @@ class LocalCompanionUiTest {
             val visible = mutableStateOf(true)
             val replying = mutableStateOf(false)
             val emotion = MutableStateFlow(EmotionalState(Mood.CALM, 1f, 0.5f, 0f))
-            val files = mapOf(PortraitSlot.NEUTRAL to neutral, PortraitSlot.REPLYING to reply)
+            val files = mapOf(PortraitSlot.NEUTRAL to neutral, PortraitSlot.REPLYING to reply, PortraitSlot.HAPPY to reply)
+            val latest = mutableStateOf<Message?>(null)
             compose.setContent {
                 MaterialTheme {
                     Surface(Modifier.fillMaxSize()) {
                         Column {
                             PortraitStage(PortraitPanel(PortraitOwner("test", "character"),
-                                PortraitAlbum(files, visible.value, 1L), {}, { visible.value = false }), emotion, replying.value)
+                                PortraitAlbum(files, visible.value, 1L), {}, { visible.value = false }), emotion, replying.value, latest.value)
                         }
                     }
                 }
@@ -97,8 +144,15 @@ class LocalCompanionUiTest {
                 Color.blue(pixel) - Color.red(pixel) > 60
             }
             capture("portrait")
+            compose.runOnIdle {
+                replying.value = false
+                latest.value = Message("answer", "test", "character", MessageRole.ASSISTANT, "好呀", System.currentTimeMillis(), action = "轻轻笑了笑")
+            }
+            compose.onNodeWithContentDescription("角色立绘 · 开心").assertIsDisplayed()
+            compose.mainClock.advanceTimeBy(3500)
+            compose.onNodeWithContentDescription("角色立绘 · 日常").assertIsDisplayed()
             compose.onNodeWithContentDescription("隐藏角色立绘").performClick()
-            compose.onNodeWithContentDescription("角色立绘 · 回复中").assertDoesNotExist()
+            compose.onNodeWithContentDescription("角色立绘 · 日常").assertDoesNotExist()
         } finally {
             neutral.delete()
             reply.delete()
@@ -116,7 +170,7 @@ class LocalCompanionUiTest {
                     Surface(Modifier.fillMaxSize()) {
                         val panel = PortraitPanel(PortraitOwner("test", "mesh"),
                             PortraitAlbum(emptyMap(), visible.value, 1L, zip, true), {}, { visible.value = false })
-                        ImmersivePortrait(panel, emotion, false, Modifier.fillMaxSize())
+                        ImmersivePortrait(panel, emotion, false, Modifier.fillMaxSize(), null)
                     }
                 }
             }

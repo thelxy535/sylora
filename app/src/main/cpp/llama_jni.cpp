@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -143,6 +142,7 @@ struct Chat {
 
 struct Runtime {
     std::atomic<bool> cancelled{false};
+    std::atomic<int> threads{1};
     std::string path;
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
@@ -221,7 +221,7 @@ struct Runtime {
         // rather than preallocating a full long-context cache on a phone.
         params.n_ctx = required;
         params.n_batch = params.n_ubatch = std::min(128u, required);
-        params.n_threads = params.n_threads_batch = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
+        params.n_threads = params.n_threads_batch = threads.load();
         params.abort_callback = [](void *data) { return static_cast<Runtime *>(data)->cancelled.load(); };
         params.abort_callback_data = this;
         ctx.reset(llama_init_from_model(model.get(), params));
@@ -233,6 +233,9 @@ struct Runtime {
 
     bool decode(llama_token *tokens, int count) {
         if (cancelled) return false;
+        // Only the decode thread may mutate a live context, including a reused KV cache.
+        const int target = threads.load();
+        if (target != llama_n_threads(ctx.get())) llama_set_n_threads(ctx.get(), target, target);
         const int status = llama_decode(ctx.get(), llama_batch_get_one(tokens, count));
         if (cancelled) return false;
         if (status == 1) throw InferenceError{overflow};
@@ -241,8 +244,9 @@ struct Runtime {
     }
 
     void begin(JNIEnv *env, jbyteArray file, jobjectArray chat, int context_size, int max_tokens,
-               float temperature, float top_p, float frequency_penalty, float presence_penalty) {
+               float temperature, float top_p, float frequency_penalty, float presence_penalty, bool benchmark) {
         if (cancelled) return;
+        if (benchmark) discard_context(); // Always measure a full prefill, never a cached test prompt.
         load(utf8(env, file));
         if (cancelled) return;
         const int limit = std::min(context_size, llama_model_n_ctx_train(model.get()));
@@ -259,7 +263,7 @@ struct Runtime {
             if (!decode(prompt.data() + i, static_cast<int>(std::min(batch, prompt.size() - i)))) return;
         }
         // A truncated history can leave an oversized tokenizer scratch allocation.
-        if (prompt.capacity() * sizeof(llama_token) <= 64 * 1024 && cacheable()) {
+        if (!benchmark && prompt.capacity() * sizeof(llama_token) <= 64 * 1024 && cacheable()) {
             cached_prompt = std::move(prompt);
             cached_limit = limit;
         } else {
@@ -326,12 +330,17 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(create)(JNIEnv *env, jobject) {
     });
 }
 
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(setThreads)(JNIEnv *, jobject, jlong handle, jint threads) {
+    runtime(handle)->threads = threads;
+}
+
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(begin)(
         JNIEnv *env, jobject, jlong handle, jbyteArray path, jobjectArray chat, jint context_size,
-        jint max_tokens, jfloat temperature, jfloat top_p, jfloat frequency_penalty, jfloat presence_penalty) {
+        jint max_tokens, jfloat temperature, jfloat top_p, jfloat frequency_penalty, jfloat presence_penalty,
+        jboolean benchmark) {
     invoke(env, [&] {
         runtime(handle)->begin(env, path, chat, context_size, max_tokens, temperature, top_p,
-                               frequency_penalty, presence_penalty);
+                               frequency_penalty, presence_penalty, benchmark);
     });
 }
 

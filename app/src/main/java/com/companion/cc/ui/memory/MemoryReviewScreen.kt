@@ -3,6 +3,8 @@ package com.companion.cc.ui.memory
 import com.companion.cc.ui.designsystem.auroraScreenBackground
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMTopBar
+import com.companion.cc.ui.theme.CompactGlassSurface
+import com.companion.cc.domain.memory.ReviewInboxGroup
 import com.companion.cc.ui.theme.LocalVisualTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,18 +15,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -35,9 +31,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,7 +43,7 @@ import com.companion.cc.ui.theme.rememberTactileAction
 import com.companion.cc.domain.memory.ReviewInboxPolicy
 
 /** 候选类型的中文标签（V9PM）。 */
-private fun kindLabel(kind: String): String = when (kind) {
+internal fun kindLabel(kind: String): String = when (kind) {
     "fact" -> "事实"
     "event" -> "事件"
     "emotion" -> "情绪"
@@ -182,188 +175,24 @@ private fun ReviewList(
             }
         }
 
-        if (regularGroups.isNotEmpty()) {
-            item {
-                Text(
-                    text = "普通片段 · ${regularGroups.size} 组",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    V9PMActionButton(
-                        label = "批量保留普通片段",
-                        icon = Icons.Default.DoneAll,
-                        onClick = rememberTactileAction { viewModel.acceptAll(regularGroups) },
-                        modifier = Modifier.weight(1f),
-                        height = 40.dp
-                    )
-                    V9PMActionButton(
-                        label = "批量稍后",
-                        icon = Icons.Default.Schedule,
-                        onClick = rememberTactileAction(gesture = TactileGesture.CANCEL) {
-                            viewModel.deferAll(regularGroups)
-                        },
-                        modifier = Modifier.weight(1f),
-                        height = 40.dp
-                    )
-                    V9PMActionButton(
-                        label = "批量不保存",
-                        icon = Icons.Default.Close,
-                        onClick = rememberTactileAction(gesture = TactileGesture.DESTRUCTIVE_CONFIRM) {
-                            viewModel.rejectAll(regularGroups)
-                        },
-                        modifier = Modifier.weight(1f),
-                        height = 40.dp,
-                        destructive = true
-                    )
-                }
-                Text(
-                    text = "普通片段可以批量处理；承诺、关系变化和敏感内容请逐组决定。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                )
-            }
-        }
-
-        items(regularGroups, key = { it.key }) { group ->
-            val review = group.representative
-            var showEvidence by remember(group.key) { mutableStateOf(false) }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = review.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(review.content, style = MaterialTheme.typography.bodyMedium)
-                if (review.status == "conflict" && review.resolutionNote.isNotBlank()) {
-                    Text(
-                        review.resolutionNote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                Text(
-                    text = buildString {
-                        if (review.status == "conflict") append("需要确认 · ")
-                        append(kindLabel(review.kind))
-                        if (group.items.size > 1) append(" · ${group.items.size} 条相近片段")
-                        append(" · 平均可信度 ${(group.confidence * 100).toInt()}%")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = if (showEvidence) "收起依据" else "查看依据${if (group.items.size > 1) "（${group.items.size} 条）" else ""}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { showEvidence = !showEvidence }
-                )
-                if (showEvidence) {
-                    group.items.sortedByDescending { it.createdAt }.forEach { item ->
-                        Text(
-                            text = "${item.title} · 可信度 ${(item.confidence * 100).toInt()}%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    V9PMActionButton(
-                        label = "稍后",
-                        icon = Icons.Default.Schedule,
-                        onClick = rememberTactileAction(gesture = TactileGesture.CANCEL) {
-                        viewModel.deferGroup(group)
-                        },
-                        modifier = Modifier.weight(1f),
-                        height = 40.dp
-                    )
-                    V9PMActionButton(
-                        label = "拒绝",
-                        icon = Icons.Default.Close,
-                        onClick = rememberTactileAction(gesture = TactileGesture.DESTRUCTIVE_CONFIRM) {
-                        viewModel.rejectGroup(group)
-                        },
-                        modifier = Modifier.weight(1f),
-                        height = 40.dp,
-                        destructive = true
-                    )
-                    V9PMActionButton(
-                        label = "接受",
-                        icon = Icons.Default.Check,
-                        onClick = rememberTactileAction { viewModel.acceptGroup(group) },
-                        modifier = Modifier.weight(1f),
-                        height = 40.dp
-                    )
-                }
-                Divider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-        }
-
         if (deliberateGroups.isNotEmpty()) {
-            item {
-                Text(
-                    text = "需要你确认 · ${deliberateGroups.size} 组",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
-                )
-                Text(
-                    text = "承诺、关系变化和敏感内容不会混入批量操作。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
+            item { ReviewHeading("需要逐条确认 · ${deliberateGroups.size} 条") }
+            items(deliberateGroups, key = { it.representative.id }) { group ->
+                val review = group.items.single()
+                ReviewCard(group, onAccept = { viewModel.accept(review) }, onReject = { viewModel.reject(review) },
+                    onDefer = { viewModel.defer(review) })
             }
         }
-
-        items(deliberateGroups, key = { "deliberate-${it.key}" }) { group ->
-            val review = group.representative
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(review.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(review.content, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "${if (review.status == "conflict") "发现可能冲突 · " else ""}${kindLabel(review.kind)} · 平均可信度 ${(group.confidence * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    V9PMActionButton(
-                        label = "稍后", icon = Icons.Default.Schedule,
-                        onClick = rememberTactileAction(gesture = TactileGesture.CANCEL) { viewModel.deferGroup(group) },
-                        modifier = Modifier.weight(1f), height = 40.dp
-                    )
-                    V9PMActionButton(
-                        label = "拒绝", icon = Icons.Default.Close,
-                        onClick = rememberTactileAction(gesture = TactileGesture.DESTRUCTIVE_CONFIRM) { viewModel.rejectGroup(group) },
-                        modifier = Modifier.weight(1f), height = 40.dp, destructive = true
-                    )
-                    V9PMActionButton(
-                        label = "接受", icon = Icons.Default.Check,
-                        onClick = rememberTactileAction { viewModel.acceptGroup(group) },
-                        modifier = Modifier.weight(1f), height = 40.dp
-                    )
-                }
-                Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        if (regularGroups.isNotEmpty()) {
+            item { ReviewHeading("普通片段 · ${regularGroups.sumOf { it.items.size }} 条") }
+            if (regularGroups.size > 1) item {
+                ReviewActions("全部保留", "全部拒绝", "全部稍后",
+                    onAccept = { viewModel.acceptAll(regularGroups) }, onReject = { viewModel.rejectAll(regularGroups) },
+                    onDefer = { viewModel.deferAll(regularGroups) })
+            }
+            items(regularGroups, key = { it.key }) { group ->
+                ReviewCard(group, onAccept = { viewModel.acceptGroup(group) }, onReject = { viewModel.rejectGroup(group) },
+                    onDefer = { viewModel.deferGroup(group) })
             }
         }
 
@@ -408,5 +237,51 @@ private fun ReviewList(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReviewHeading(text: String) {
+    Text(text, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+}
+
+@Composable
+private fun ReviewCard(group: ReviewInboxGroup, onAccept: () -> Unit, onReject: () -> Unit, onDefer: () -> Unit) {
+    val review = group.representative
+    val conflict = review.status == "conflict"
+    CompactGlassSurface(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        borderOverride = if (conflict) MaterialTheme.colorScheme.error.copy(alpha = 0.6f) else null) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(buildString {
+                append(kindLabel(review.kind))
+                if (group.items.size > 1) append(" · ${group.items.size} 条相近片段")
+                if (conflict) append(" · 新旧说法不一致")
+            }, style = MaterialTheme.typography.labelLarge,
+                color = if (conflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (conflict && review.resolutionNote.isNotBlank()) {
+                Text(review.resolutionNote, style = MaterialTheme.typography.bodyMedium)
+            }
+            group.items.forEach { item ->
+                if (item.title.isNotBlank() && !item.content.startsWith(item.title)) {
+                    Text(item.title, style = MaterialTheme.typography.titleSmall)
+                }
+                Text(item.content, style = MaterialTheme.typography.bodyLarge)
+            }
+            ReviewActions(onAccept = onAccept, onReject = onReject, onDefer = onDefer)
+        }
+    }
+}
+
+@Composable
+private fun ReviewActions(
+    accept: String = "接受", reject: String = "拒绝", defer: String = "稍后",
+    onAccept: () -> Unit, onReject: () -> Unit, onDefer: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        V9PMActionButton(defer, rememberTactileAction(gesture = TactileGesture.CANCEL) { onDefer() }, Modifier.weight(1f))
+        V9PMActionButton(reject, rememberTactileAction(gesture = TactileGesture.DESTRUCTIVE_CONFIRM) { onReject() },
+            Modifier.weight(1f), destructive = true)
+        V9PMActionButton(accept, rememberTactileAction { onAccept() }, Modifier.weight(1f), selected = true)
     }
 }

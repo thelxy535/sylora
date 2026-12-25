@@ -1,5 +1,11 @@
-package com.companion.cc.ui.settings
+package com.companion.cc.data.local
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Process
+import com.companion.cc.domain.model.compactModel
+import com.companion.cc.domain.model.dailyModel
+import com.companion.cc.domain.model.lightModel
 import com.companion.cc.domain.model.localContextSizes
 
 private const val MIB = 1024L * 1024
@@ -27,16 +33,34 @@ internal class LocalModelMemory(
 
     fun fileBudget(contextSize: Int): Long? = budgetBytes?.let { (it - overhead(contextSize)).coerceAtLeast(0) }
 
+    fun requiredBudget(bytes: Long, contextSize: Int) = bytes + overhead(contextSize)
+
+    fun initialContext(bytes: Long): Int {
+        val budget = budgetBytes ?: return 2048
+        return localContextSizes.lastOrNull { it <= 4096 && bytes <= budget - overhead(it) } ?: localContextSizes.first()
+    }
+
+    fun suggestedModel() = when {
+        budgetBytes == null -> lightModel
+        dailyModel.bytes <= budgetBytes - overhead(4096) -> dailyModel
+        lightModel.bytes <= budgetBytes - overhead(2048) -> lightModel
+        else -> compactModel
+    }
+
     fun recommendation(): String {
         if (!is64Bit) return "当前为 32 位进程，无法运行本地模型。请在 64 位系统上安装 64 位版。"
         val budget = budgetBytes ?: return "无法估算内存。建议先试 0.5B 的 Q4 量化对话模型。"
-        val standard = budget - overhead(4096)
-        return when {
-            standard >= 2304 * MIB -> "建议先试 1–3B 的 Q4_K_M 对话模型，4096 词元。"
-            standard >= 1280 * MIB -> "建议先试 1–1.5B 的 Q4_K_M 对话模型，4096 词元。"
-            standard >= 512 * MIB -> "建议先试 0.5B 的 Q4 量化对话模型，4096 词元。"
-            budget - overhead(2048) >= 512 * MIB -> "建议先试 0.5B 的 Q4 量化对话模型，改用 2048 词元。"
-            else -> "可用内存偏低。请先关闭其他应用并刷新，再尝试小于 0.5B 的 Q4 模型。"
+        val model = suggestedModel()
+        val size = initialContext(model.bytes)
+        if (model.bytes > budget - overhead(size)) return "可用内存偏低。请先关闭其他应用并刷新。"
+        return "建议先试 ${model.name} · Q4_K_M，$size 词元。新模型按可用内存设置上下文，导入后可调整。"
+    }
+
+    companion object {
+        fun read(context: Context): LocalModelMemory {
+            val info = ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
+            return LocalModelMemory(info.totalMem, info.availMem, info.threshold, info.lowMemory, Process.is64Bit())
         }
     }
 

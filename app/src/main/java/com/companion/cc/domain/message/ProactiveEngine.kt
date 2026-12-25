@@ -27,8 +27,6 @@ data class ProactiveDecision(
 
 object ProactiveEngine {
 
-    private const val HOUR_MS = 3_600_000L
-
     /** 计算主动强度与触发理由。 */
     fun decide(
         temperament: TemperamentProfile,
@@ -36,9 +34,10 @@ object ProactiveEngine {
         sinceLastChatMs: Long,
         nowHour: Double,
         quietHoursStart: Int = 22,
-        quietHoursEnd: Int = 8
-        ,rhythm: CompanionRhythm = CompanionRhythm()
-        ,innerState: InnerState = InnerState()
+        quietHoursEnd: Int = 8,
+        rhythm: CompanionRhythm = CompanionRhythm(),
+        innerState: InnerState = InnerState(),
+        tone: ProactiveTone = ProactiveTone.NEUTRAL
     ): ProactiveDecision {
         // 1) 粘人度基础需求
         val base = temperament.clinginess
@@ -62,21 +61,37 @@ object ProactiveEngine {
             Attitude.COLD -> -0.25f
         }
 
-        // 4) 压力修正：压力大反而更想找你说（粘人度受压力放大）
-        val stressBoost = (state.stress - 0.5f).coerceIn(0f, 0.4f) * 0.5f
-
-        // 5) 时间冷热：刚聊过不久（<2h）不再追发；越久没聊越想找（封顶 3 天）
         val elapsed = sinceLastChatMs.coerceAtLeast(0L)
-        val recencyFactor = ((elapsed / HOUR_MS).toFloat() / 72f).coerceIn(0f, 1f) // 0-3天线性
-        val tooSoon = elapsed < 2 * HOUR_MS
-
-        // 6) 静默时段（强制）
-        val inQuietHours = isInQuietHours(nowHour, quietHoursStart, quietHoursEnd)
-
-        // Personality only nudges the decision. It never forces a message by itself.
-        val socialImpulse = (temperament.shareImpulse - temperament.interruptionCost) * 0.2f
-        val unfinishedThoughtBoost = if (innerState.unfinishedThought.isNotBlank()) 0.1f else 0f
-        val intensity = (base + moodBoost + attitudeAdjust + stressBoost + recencyFactor * 0.2f + socialImpulse + unfinishedThoughtBoost)
+        val newRelationship = innerState.relationshipStage == "初识"
+        val needsSpace = innerState.relationshipStage == "需要修复" || state.attitude == Attitude.COLD
+        val tooSoon = elapsed < maxOf(tone.waitHours, if (newRelationship) 12 else 2) * HOUR_MS
+        val inQuietHours = rhythm.isRestingAt(nowHour.toFloat()) || isInQuietHours(nowHour, quietHoursStart, quietHoursEnd)
+        val relationship = when {
+            newRelationship -> -0.12f
+            needsSpace -> -0.25f
+            innerState.relationshipStage == "亲近" -> 0.07f
+            else -> 0f
+        } + (state.affection - 0.5f) * 0.12f
+        val socialImpulse = (temperament.shareImpulse - temperament.interruptionCost) * 0.2f +
+            (innerState.shareImpulse - innerState.hesitation) * 0.15f
+        val recency = (elapsed / (72f * HOUR_MS)).coerceAtMost(1f) * 0.2f
+        val recent = elapsed < 48 * HOUR_MS
+        val unfinished = recent && innerState.unfinishedThought.isNotBlank() &&
+            !innerState.unfinishedThought.trimEnd().endsInQuestion()
+        val interaction = when {
+            !recent -> 0f
+            tone == ProactiveTone.GENTLE || tone == ProactiveTone.BUSY || tone == ProactiveTone.REST -> -0.08f
+            unfinished -> 0.1f
+            tone == ProactiveTone.WARM -> 0.06f
+            else -> 0f
+        }
+        // An hour around waking/bedtime is quieter, including for overnight schedules.
+        val windingDown = (rhythm.sleepHour - nowHour + 24) % 24 < 1
+        val waking = (nowHour - rhythm.wakeHour + 24) % 24 < 1
+        val fatigue = (0.45f - minOf(innerState.energy, state.energy)).coerceAtLeast(0f) * 0.3f +
+            innerState.sleepDebt * 0.1f + (state.stress - 0.6f).coerceAtLeast(0f) * 0.2f +
+            if (waking || windingDown) 0.12f else 0f
+        val intensity = (base + moodBoost + attitudeAdjust + relationship + recency + socialImpulse + interaction - fatigue)
             .coerceIn(0f, 1f)
         val batteryPenalty = ((rhythm.socialBattery - innerState.socialBattery).coerceAtLeast(0f) * 0.35f)
         val batteryFactor = if (innerState.socialBattery < 0.25f) 0.45f else 1f
@@ -85,23 +100,27 @@ object ProactiveEngine {
         // 打扰成本高的角色需要更强的理由才开口；默认 0.5 → 0.575 门槛。
         val threshold = (0.5f + temperament.interruptionCost.coerceIn(0f, 1f) * 0.15f)
             .coerceIn(0.5f, 0.8f)
-        val shouldHoldBack = !inQuietHours && !tooSoon && adjustedIntensity < threshold && intensity >= threshold
-        val shouldReachOut = !inQuietHours && !tooSoon && adjustedIntensity >= threshold
+        val allowed = !inQuietHours && !tooSoon && !needsSpace
+        val shouldHoldBack = needsSpace || allowed && adjustedIntensity < threshold && intensity >= threshold
+        val shouldReachOut = allowed && adjustedIntensity >= threshold
 
         val reason = when {
             !shouldReachOut && inQuietHours -> "现在是休息时段，不想打扰"
-            !shouldReachOut && tooSoon -> "刚聊过不久，不想显得黏人"
+            needsSpace -> "先给彼此一点空间，等对方愿意再聊"
+            tooSoon -> "还没到适合开口的时候，不打扰"
             shouldHoldBack -> if (innerState.socialBattery < 0.25f) {
                 "有点想说，但今天的社交电量不太够，不想打扰"
             } else {
                 "有点想开口，但怕打扰你，先忍住了"
             }
-            innerState.unfinishedThought.isNotBlank() -> "刚才有一点没说完，想接着告诉你"
+            recent && tone == ProactiveTone.GENTLE -> "想留下一点轻松的陪伴，不问近况"
+            newRelationship -> "想从自己的日常里分享一件小事，慢慢熟悉"
+            unfinished -> "上次有一点没说完，想接着告诉你"
             state.mood == Mood.EXCITED -> "有点兴奋，想第一时间跟你说"
-            state.mood == Mood.SAD -> "有点低落，想听你说话"
-            state.mood == Mood.ANXIOUS -> "有点不安，想确认你还在"
+            state.mood == Mood.SAD -> "有点低落，只想分享一个安静的瞬间"
+            state.mood == Mood.ANXIOUS -> "有点不安，想说件让自己安心的小事"
             temperament.shareImpulse >= 0.7f -> "刚想到一件小事，想跟你分享"
-            temperament.interruptionCost >= 0.7f -> "有点想你，但先轻轻问一句"
+            temperament.interruptionCost >= 0.7f -> "想轻轻留一句，不等回应"
             state.attitude == Attitude.WARM -> "想你了，随便聊两句也好"
             else -> "想跟你说说话"
         }

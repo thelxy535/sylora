@@ -1,5 +1,6 @@
 package com.companion.cc.domain.inference
 
+import com.companion.cc.domain.model.LocalModel
 import kotlinx.coroutines.flow.Flow
 
 data class InferenceMessage(
@@ -16,6 +17,13 @@ data class LocalGenerationOptions(
     val presencePenalty: Float
 )
 
+data class LocalBenchmarkResult(
+    val firstTextMillis: Double,
+    val generatedTokens: Int,
+    val tokensPerSecond: Double,
+    val processPssBytes: Long
+)
+
 /**
  * On-device GGUF inference contract.
  *
@@ -28,6 +36,9 @@ interface LocalInferenceEngine {
         messages: List<InferenceMessage>,
         options: LocalGenerationOptions
     ): Flow<String>
+
+    /** Fixed, local-only request. No conversation, usage accounting or prompt-cache reuse. */
+    suspend fun benchmark(model: LocalModel): LocalBenchmarkResult
 
     suspend fun unload()
 }

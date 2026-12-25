@@ -26,7 +26,7 @@ data class CompanionRhythm(
 /** Single source of truth for built-in character rhythms. */
 object CompanionRhythmDefaults {
     fun forCharacter(companionId: String): CompanionRhythm = when {
-        companionId.contains("muse", ignoreCase = true) -> CompanionRhythm.nightOwl()
+        companionId.equals("muse", ignoreCase = true) -> CompanionRhythm(wakeHour = 7f, sleepHour = 22f)
         companionId.contains("xiaocan", ignoreCase = true) -> CompanionRhythm(
             socialBattery = 0.82f,
             memoryStickiness = 0.58f,
@@ -49,24 +49,23 @@ object CompanionMindEngine {
         val hour = nowHour.toFloat()
         val isRestWindow = rhythm.isRestingAt(hour)
         val elapsedHours = (elapsedMs.coerceAtLeast(0L) / 3_600_000f).coerceAtMost(24f)
-        val targetEnergy = if (isRestWindow) 0.28f else 0.72f
-        val energy = (emotionalState.energy * 0.55f + targetEnergy * 0.45f - elapsedHours * 0.008f)
-            .coerceIn(0.08f, 1f)
-        val batteryTarget = if (isRestWindow) rhythm.socialBattery * 0.65f else rhythm.socialBattery
-        val battery = (previous.socialBattery * 0.75f + batteryTarget * 0.25f + rhythm.recoverySpeed * 0.01f)
-            .coerceIn(0f, 1f)
+        val restFactor = if (isRestWindow) 0.65f else 1f
+        val recovery = (elapsedHours * (0.1f + rhythm.recoverySpeed * 0.2f)).coerceIn(0f, 1f)
+        val energy = (emotionalState.energy * restFactor).coerceIn(0.08f, 1f)
+        val batteryTarget = rhythm.socialBattery * restFactor
+        val battery = (previous.socialBattery + (batteryTarget - previous.socialBattery) * recovery).coerceIn(0f, 1f)
         val cue = when {
-            isRestWindow && energy < 0.45f -> "现在更想安静一点，慢慢说"
-            !isRestWindow && rhythm.wakeHour >= 9f && hour >= 21f -> "夜里反而有一点自己的节奏"
-            !isRestWindow -> "今天的精神慢慢回来了"
-            else -> ""
+            isRestWindow -> "现在更想安静一点，慢慢说"
+            battery < 0.25f -> "这会儿想少说几句，安静听着也很好"
+            rhythm.wakeHour >= 9f && (hour >= 21f || hour < rhythm.wakeHour) -> "夜里反而有一点自己的节奏"
+            else -> "今天的精神慢慢回来了"
         }
         return MindAdvanceResult(
             previous.copy(
                 socialBattery = battery,
                 energy = energy,
-                sleepDebt = if (isRestWindow) (previous.sleepDebt * 0.98f) else (previous.sleepDebt + 0.01f).coerceAtMost(1f),
-                updatedAt = System.currentTimeMillis()
+                sleepDebt = (previous.sleepDebt - recovery).coerceAtLeast(0f),
+                emotionalAftertaste = if (elapsedHours >= 12f) "" else previous.emotionalAftertaste
             ),
             cue
         )

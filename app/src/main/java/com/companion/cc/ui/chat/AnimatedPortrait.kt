@@ -20,6 +20,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.companion.cc.data.theme.AvatarSession
 import com.companion.cc.data.theme.PortraitImportException
 import com.companion.cc.data.theme.PortraitSlot
+import com.companion.cc.ui.designsystem.auroraMotionEnabled
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.first
 internal fun AnimatedPortrait(file: File, expression: PortraitSlot, openSettings: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val current by rememberUpdatedState(expression)
+    val motion by rememberUpdatedState(auroraMotionEnabled())
     var tap by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -61,7 +63,7 @@ internal fun AnimatedPortrait(file: File, expression: PortraitSlot, openSettings
                                 val (w, h) = size
                                 val target = spare?.takeIf { it.width == w && it.height == h }
                                     ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                val moving = ValueAnimator.areAnimatorsEnabled()
+                                val moving = motion && ValueAnimator.areAnimatorsEnabled()
                                 val dt = if (moving) (started - previous).coerceIn(1, 120) / 1000.0 else 0.5
                                 session.draw(target, dt, slot, y = if (started < gazeUntil) 0.4f else 0f, tap = touched)
                                 previous = started
@@ -75,7 +77,10 @@ internal fun AnimatedPortrait(file: File, expression: PortraitSlot, openSettings
                                     val period = if (slot == PortraitSlot.REPLYING) 100L else 66L
                                     delay((period - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(16))
                                 } else {
-                                    snapshotFlow { current != slot || tap != event || size.first != w || size.second != h }.first { it }
+                                    snapshotFlow {
+                                        current != slot || tap != event || size.first != w || size.second != h ||
+                                            (motion && ValueAnimator.areAnimatorsEnabled())
+                                    }.first { it }
                                 }
                             }
                         }

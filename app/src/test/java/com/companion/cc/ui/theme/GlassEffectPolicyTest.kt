@@ -19,7 +19,7 @@ class GlassEffectPolicyTest {
     }
 
     @Test
-    fun `balanced uses scene replica and steady disables blur`() {
+    fun `balanced and steady skip scene replicas and pointer tracking`() {
         val balanced = GlassEffectPolicy.profile(
             tier = GlassEffectTier.BALANCED,
             environment = capableEnvironment()
@@ -29,7 +29,8 @@ class GlassEffectPolicyTest {
             environment = capableEnvironment()
         )
 
-        assertEquals(GlassBackdropBackend.SCENE_REPLICA, balanced.backdropBackend)
+        assertEquals(GlassBackdropBackend.NONE, balanced.backdropBackend)
+        assertFalse(balanced.followsPointer)
         assertEquals(GlassBackdropBackend.NONE, steady.backdropBackend)
         assertFalse(steady.followsPointer)
     }

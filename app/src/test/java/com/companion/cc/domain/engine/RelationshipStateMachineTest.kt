@@ -4,6 +4,8 @@ import com.companion.cc.domain.character.TemperamentProfile
 import com.companion.cc.domain.model.Attitude
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.EmotionalStateCodec
+import com.companion.cc.domain.model.Mood
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -13,6 +15,48 @@ import org.junit.Test
  * V9 造人：态度状态机 / 时间衰减 / 持久化编解码
  */
 class RelationshipStateMachineTest {
+
+    @Test fun `distress is not an insult and a different open session is untouched`() {
+        val engine = engine()
+        engine.setCurrentSession("u", "preview")
+        val preview = engine.currentState.value
+        val concerned = engine.processMessage("u", "c", "我最近好累，压力好大，很难过，不开心！")
+        assertEquals(Mood.ANXIOUS, concerned.mood)
+        assertEquals(Attitude.NEUTRAL, concerned.attitude)
+        assertEquals(0.5f, concerned.affection, 0f)
+        assertEquals(preview, engine.currentState.value)
+        assertEquals(Attitude.UPSET, engine.processMessage("u", "c", "我讨厌你！！").attitude)
+        assertEquals(Attitude.NEUTRAL, engine.getEmotionalState("another", "c").attitude)
+    }
+
+    @Test fun `restored fresh mood survives then energy recovers without losing affection or raising stress`() {
+        val engine = engine()
+        val warm = engine.processMessage("u", "c", "谢谢你，我很开心")
+        assertEquals(Mood.HAPPY, warm.mood)
+        val next = engine()
+        next.setCurrentSession("u", "c")
+        next.setEmotionalState("u", "c", EmotionalStateCodec.decode(EmotionalStateCodec.encode(warm))!!)
+        assertEquals(warm, next.applyTimeDecay("u", "c"))
+        assertEquals(warm, next.currentState.value)
+        next.setEmotionalState("u", "c", warm.copy(timestamp = warm.timestamp - 24 * 3_600_000L))
+        val rested = next.applyTimeDecay("u", "c")
+        assertEquals(Mood.CALM, rested.mood)
+        assertTrue(rested.energy > warm.energy && rested.stress <= warm.stress)
+        assertEquals(warm.affection, rested.affection, 0f)
+    }
+
+    @Test fun `negation and distress do not start a fight and a stubborn character can reconcile`() {
+        val engine = engine(TemperamentProfile(stubbornness = 0.9f))
+        for (text in listOf("我不讨厌你", "我没有讨厌你", "我不开心，想哭", "我今天很累，抱抱")) {
+            val state = engine.processMessage("u", "c", text)
+            assertEquals(0.5f, state.affection, 0f)
+            assertEquals(Attitude.NEUTRAL, state.attitude)
+        }
+        assertEquals(Attitude.UPSET, engine.processMessage("u", "c", "你真烦").attitude)
+        assertEquals(Attitude.COLD, engine.processMessage("u", "c", "你闭嘴").attitude)
+        assertEquals(Attitude.UPSET, engine.processMessage("u", "c", "对不起").attitude)
+        assertEquals(Attitude.NEUTRAL, engine.processMessage("u", "c", "我错了").attitude)
+    }
 
     private fun engine(temperament: TemperamentProfile = TemperamentProfile.DEFAULT): EmotionalEngine {
         return EmotionalEngine().also { it.setTemperament("c", temperament) }

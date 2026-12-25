@@ -6,6 +6,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
+import com.companion.cc.data.character.CharacterExportFormat
 import com.companion.cc.domain.model.ChatCharacter
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -38,8 +41,9 @@ class CharacterListScreenComposeTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("编辑").performClick()
-        composeRule.onNodeWithContentDescription("删除").performClick()
+        composeRule.onNodeWithContentDescription("角色操作：Moss").performClick()
+        composeRule.onNodeWithText("编辑角色").performClick()
+        composeRule.onNodeWithContentDescription("角色操作：Moss").performClick()
         composeRule.onNodeWithText("取消").performClick()
 
         assertEquals(0, chats)
@@ -48,7 +52,7 @@ class CharacterListScreenComposeTest {
     }
 
     @Test
-    fun characterRow_deleteConfirmation_invokesDeleteOnce() {
+    fun characterRow_longPressAndDelete_opensFarewellOnce() {
         var deletes = 0
         composeRule.setContent {
             MaterialTheme {
@@ -68,8 +72,8 @@ class CharacterListScreenComposeTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("删除").performClick()
-        composeRule.onNodeWithText("删除").performClick()
+        composeRule.onNodeWithText("Moss").performTouchInput { longClick() }
+        composeRule.onNodeWithText("删除角色").performClick()
 
         assertEquals(1, deletes)
     }
@@ -96,6 +100,29 @@ class CharacterListScreenComposeTest {
         }
 
         composeRule.onNodeWithText("开始对话").assertIsDisplayed().performClick()
+        assertEquals(1, chats)
+    }
+
+    @Test
+    fun builtInRow_canExportWithoutStartingChatOrEditing() {
+        var chats = 0
+        var exported: CharacterExportFormat? = null
+        composeRule.setContent {
+            MaterialTheme {
+                CharacterRow(
+                    character = ChatCharacter.BuiltIn("muse", "Muse", null, ""),
+                    onStartChat = { chats++ },
+                    onEdit = { error("内置角色不可编辑") },
+                    onDelete = { error("内置角色不可删除") },
+                    onExport = { exported = it }
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("导出角色卡：Muse").performClick()
+        composeRule.onNodeWithText(CharacterExportFormat.STANDARD_JSON.label).performClick()
+        assertEquals(CharacterExportFormat.STANDARD_JSON, exported)
+        assertEquals(0, chats)
+        composeRule.onNodeWithText("开始对话").performClick()
         assertEquals(1, chats)
     }
 

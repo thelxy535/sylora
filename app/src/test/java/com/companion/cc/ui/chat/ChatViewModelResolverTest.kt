@@ -1,6 +1,7 @@
 package com.companion.cc.ui.chat
 
 import com.companion.cc.domain.character.CharacterCatalog
+import com.companion.cc.domain.character.localBase
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.CharacterPromptSource
@@ -40,6 +41,7 @@ import java.time.LocalDateTime
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelResolverTest {
     private lateinit var viewModel: ChatViewModel
+    private lateinit var emotionEngine: com.companion.cc.domain.engine.EmotionalEngine
     private lateinit var characterPromptResolver: CharacterPromptResolver
     private lateinit var personalityManager: PersonalityManager
     private lateinit var memoryLayerManager: MemoryLayerManager
@@ -47,7 +49,6 @@ class ChatViewModelResolverTest {
     private lateinit var streamSendMessageUseCase: com.companion.cc.domain.usecase.StreamSendMessageUseCase
     private lateinit var messageRepository: com.companion.cc.domain.repository.MessageRepository
     private lateinit var visionManager: com.companion.cc.domain.manager.VisionManager
-    private lateinit var memoryRetrievalService: com.companion.cc.domain.memory.MemoryRetrievalService
     private lateinit var networkMonitor: com.companion.cc.util.NetworkMonitor
     private lateinit var typingStateManager: TypingStateManager
     private lateinit var applicationScope: TestScope
@@ -68,23 +69,13 @@ class ChatViewModelResolverTest {
         streamSendMessageUseCase = mock()
         messageRepository = mock()
         visionManager = mock()
-        memoryRetrievalService = mock()
         networkMonitor = mock()
         typingStateManager = mock {
             on { typingCharacters } doReturn MutableStateFlow(emptySet())
         }
         applicationScope = TestScope(testDispatcher)
 
-        val stableEmotionalState = MutableStateFlow(
-            EmotionalState(Mood.CALM, 1.0f, 0.5f, 0.5f)
-        )
-        val mockEmotionalEngine = mock<com.companion.cc.domain.engine.EmotionalEngine>()
-        whenever(mockEmotionalEngine.currentState).thenReturn(stableEmotionalState)
-        whenever(mockEmotionalEngine.temperamentFor(any()))
-            .thenReturn(com.companion.cc.domain.character.TemperamentProfile.DEFAULT)
-        whenever(mockEmotionalEngine.getEmotionalState(any(), any()))
-            .thenReturn(stableEmotionalState.value)
-
+        emotionEngine = com.companion.cc.domain.engine.EmotionalEngine()
         val mockSettingsManager = mock<com.companion.cc.data.local.SettingsManager>()
         whenever(mockSettingsManager.localModelIdFlow).thenReturn(localModelId)
         whenever(mockSettingsManager.materialStyleFlow).thenReturn(flowOf("GLASS"))
@@ -96,14 +87,14 @@ class ChatViewModelResolverTest {
                 onBlocking { invoke(any(), any()) } doReturn flowOf(emptyList())
             },
             streamSendMessageUseCase = streamSendMessageUseCase,
-            memoryRetrievalService = memoryRetrievalService,
             detectEmotionUseCase = mock(),
             messageRepository = messageRepository,
             memoryManagementUseCase = mock(),
+            memoryRepository = mock(),
             memorySourceWriter = mock(),
             reflectionJobScheduler = mock(),
             memoryLayerManager = memoryLayerManager,
-            emotionalEngine = mockEmotionalEngine,
+            emotionalEngine = emotionEngine,
             personalityManager = personalityManager,
             contextManager = mock {
                 on { currentTopics } doReturn MutableStateFlow(emptyList())
@@ -156,14 +147,16 @@ class ChatViewModelResolverTest {
             typingStateManager = typingStateManager,
             characterReplyAssembler = mock {
                 // 保持旧语义：透传角色 system prompt；若有 onTrace 则回调，模拟真实召回后上报
-                onBlocking { assemble(any(), any(), any(), any(), any(), any(), any()) } doAnswer { invocation ->
+                onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any()) } doAnswer { invocation ->
                     val base = invocation.getArgument<String>(0)
                     val onTrace = invocation.getArgument<(String) -> Unit>(5)
                     onTrace("trace-1")
                     base
                 }
             },
-            innerStateRepository = mock(),
+            innerStateRepository = mock {
+                onBlocking { load(any(), any()) } doReturn com.companion.cc.domain.character.InnerState(relationshipStage = "初识")
+            },
             applicationScope = applicationScope,
             appContext = mock()
         )
@@ -172,7 +165,7 @@ class ChatViewModelResolverTest {
     /** 供"召回失败"场景使用：让 mock 组装器触发 onRetrievalError。 */
     private fun installFailingRetrievalAssembler() {
         val failingAssembler = mock<com.companion.cc.domain.character.CharacterReplyAssembler> {
-            onBlocking { assemble(any(), any(), any(), any(), any(), any(), any()) } doAnswer { invocation ->
+            onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any()) } doAnswer { invocation ->
                 val base = invocation.getArgument<String>(0)
                 val onRetrievalError = invocation.getArgument<(Throwable) -> Unit>(6)
                 onRetrievalError(IllegalStateException("retrieval unavailable"))
@@ -471,9 +464,12 @@ class ChatViewModelResolverTest {
         assertTrue(viewModel.sendState.value is ChatSendState.RetryableFailure)
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
 
+        val afterFirst = emotionEngine.getEmotionalState(testUserId, testCharacterId)
+        assertTrue(afterFirst.energy < EmotionalState.default().energy)
         viewModel.retryLastMessage()
         advanceUntilIdle()
 
+        assertEquals(afterFirst, emotionEngine.getEmotionalState(testUserId, testCharacterId))
         assertEquals(ChatSendState.Idle, viewModel.sendState.value)
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.ASSISTANT })
@@ -484,11 +480,10 @@ class ChatViewModelResolverTest {
             org.mockito.kotlin.eq(testCharacterId)
         )
         val savedMessages = org.mockito.kotlin.argumentCaptor<Message>()
-        verify(messageRepository, org.mockito.kotlin.times(3)).saveMessage(savedMessages.capture())
+        verify(messageRepository, org.mockito.kotlin.times(2)).saveMessage(savedMessages.capture())
         val savedUsers = savedMessages.allValues.filter { it.role == MessageRole.USER }
-        assertEquals(2, savedUsers.size)
-        assertEquals(savedUsers.first().id, savedUsers.last().id)
-        assertEquals(imageUri.toString(), savedUsers.last().imageUrl)
+        assertEquals(imageUri.toString(), savedUsers.single().imageUrl)
+        assertEquals(afterFirst.mood.name.lowercase(), savedUsers.single().emotion)
     }
 
     @Test
@@ -529,16 +524,13 @@ class ChatViewModelResolverTest {
             CompleteMemoryContext(emptyList(), emptyList(), emptyList())
         )
         whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("prompt")
-        whenever(memoryRetrievalService.retrieve(any(), any(), any())).thenReturn(
-            com.companion.cc.domain.memory.RetrievalResult("trace-1", emptyList())
-        )
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(flowOf("reply"))
 
         viewModel.sendMessage(testCharacterId, "hello")
         advanceUntilIdle()
 
         assertEquals(
-            MemoryRetrievalTraceReference(testCharacterId, "trace-1"),
+            MemoryRetrievalTraceReference(testUserId, testCharacterId, "trace-1"),
             viewModel.latestMemoryRetrievalTrace.value
         )
     }
@@ -559,8 +551,6 @@ class ChatViewModelResolverTest {
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
             kotlinx.coroutines.flow.emptyFlow()
         )
-        whenever(memoryRetrievalService.retrieve(any(), any(), any()))
-            .thenThrow(IllegalStateException("retrieval unavailable"))
         installFailingRetrievalAssembler()
 
         viewModel.sendMessage(testCharacterId, "hello")
@@ -604,9 +594,12 @@ class ChatViewModelResolverTest {
             check { assertEquals(MessageRole.ASSISTANT, it.role) }
         )
 
+        val afterFirst = emotionEngine.getEmotionalState(testUserId, testCharacterId)
+        assertTrue(afterFirst.energy < EmotionalState.default().energy)
         viewModel.retryLastMessage()
         advanceUntilIdle()
 
+        assertEquals(afterFirst, emotionEngine.getEmotionalState(testUserId, testCharacterId))
         assertEquals(ChatSendState.Idle, viewModel.sendState.value)
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.ASSISTANT })
@@ -637,6 +630,16 @@ class ChatViewModelResolverTest {
         assertEquals(ChatSendState.Idle, viewModel.sendState.value)
         assertFalse(viewModel.isLoading.value)
     }
+    @Test fun `local prompts keep custom instructions and use the built in persona without examples`() {
+        val memory = CompleteMemoryContext(emptyList(), emptyList(), emptyList())
+        val custom = ResolvedCharacterPrompt(testConfig())
+        assertTrue(custom.localBase(memory).contains(custom.config.prompts.system))
+        val builtIn = custom.copy(source = CharacterPromptSource.BuiltIn).localBase(memory)
+        assertTrue(builtIn.contains("Test background"))
+        assertTrue(builtIn.contains("friendly"))
+        assertFalse(builtIn.contains(custom.config.prompts.system))
+    }
+
     private fun testConfig() = CompanionConfig(
         id = testCharacterId,
         name = "Test Character",

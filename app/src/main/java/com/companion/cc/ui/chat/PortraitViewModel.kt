@@ -8,6 +8,8 @@ import com.companion.cc.data.theme.PortraitOwner
 import com.companion.cc.data.theme.PortraitImportException
 import com.companion.cc.data.theme.PortraitSlot
 import com.companion.cc.domain.identity.CurrentUserProvider
+import com.companion.cc.domain.model.Message
+import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.domain.model.Mood
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.IOException
@@ -16,6 +18,31 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+private val actionCues = listOf(
+    Regex("打了?个?哈欠|揉了?揉眼睛|困倦|睡眼") to PortraitSlot.TIRED,
+    Regex("眼眶.{0,3}红|落泪|擦.{0,3}眼泪|哽咽|垂下眼") to PortraitSlot.SAD,
+    Regex("皱.{0,3}眉|攥紧|不安|紧张") to PortraitSlot.ANXIOUS,
+    Regex("微笑|笑了|笑着|嘴角.{0,4}扬|弯起.{0,3}眼") to PortraitSlot.HAPPY
+)
+
+/** Only react to the character's own fresh action, never an old turn or a user's description. */
+internal fun portraitCue(message: Message, now: Long): PortraitSlot? {
+    if (message.role != MessageRole.ASSISTANT || message.content.isBlank() || message.origin == "system" ||
+        now - message.timestamp !in 0L..60_000L) return null
+    val action = message.action.orEmpty()
+    if (action.isNotBlank() && !action.contains("没有") && !action.contains("没笑")) {
+        actionCues.firstOrNull { it.first.containsMatchIn(action) }?.let { return it.second }
+    }
+    val text = message.content.trimStart()
+    return when {
+        text.startsWith("哈哈") || text.startsWith("太好了") -> PortraitSlot.HAPPY
+        text.startsWith("我有点困") || text.startsWith("我好困") -> PortraitSlot.TIRED
+        text.startsWith("我有点担心") -> PortraitSlot.ANXIOUS
+        text.startsWith("我有点难过") -> PortraitSlot.SAD
+        else -> null
+    }
+}
 
 internal fun selectPortrait(mood: Mood, replying: Boolean, available: Set<PortraitSlot>): PortraitSlot? {
     if (PortraitSlot.NEUTRAL !in available) return null

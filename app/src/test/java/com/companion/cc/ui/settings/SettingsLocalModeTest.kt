@@ -54,7 +54,7 @@ class SettingsLocalModeTest {
         val models = mock<LocalModelRepository>()
         whenever(models.observeModels()).thenReturn(flowOf(emptyList()))
         val providers = mock<AIProviderManager>()
-        val viewModel = SettingsViewModel(settings, models, providers, mock(), mock(), visuals)
+        val viewModel = SettingsViewModel(settings, models, providers, mock(), mock(), visuals, mock())
         try {
             runCurrent()
             assertFalse(requireNotNull(viewModel.modelLibrary.value).cloud)

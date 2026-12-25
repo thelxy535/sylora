@@ -86,8 +86,8 @@ object GlassEffectPolicy {
             releaseDurationMillis = 220
         )
         GlassEffectTier.BALANCED -> GlassEffectProfile(
-            backdropBackend = GlassBackdropBackend.SCENE_REPLICA,
-            followsPointer = environment.areSystemAnimationsEnabled,
+            backdropBackend = GlassBackdropBackend.NONE,
+            followsPointer = false,
             releaseDurationMillis = 200
         )
         GlassEffectTier.STEADY -> GlassEffectProfile(

@@ -34,7 +34,7 @@ fun CCApp(
 
     val rootRoute = when {
         currentRoute?.startsWith("chat/") == true || currentRoute?.startsWith("custom_chat/") == true -> VisualRoute.CHAT
-        currentRoute == "home" -> VisualRoute.HOME
+        currentRoute == "home" || currentRoute == "splash" -> VisualRoute.HOME
         else -> VisualRoute.UTILITY
     }
     val rootCompanionId = backStackEntry?.arguments?.getString("companionId")
@@ -66,15 +66,12 @@ fun CCApp(
                 openCompanionId = openCompanionId
             )
 
-        // V7 应用自带状态栏：时间+电量+主题三态切换（覆盖在所有内容之上）
-        V7TopStatusBar(
-            themeMode = when (themeMode) {
-                "light" -> ThemeModeV7.LIGHT
-                "dark" -> ThemeModeV7.DARK
-                else -> ThemeModeV7.SYSTEM
-            },
-            onThemeModeChange = { mode -> onThemeModeChange(mode.name.lowercase()) },
-            modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter)
-        )        }
+            V7TopStatusBar(
+                themeMode = ThemeModeV7.entries.firstOrNull { it.name.equals(themeMode, ignoreCase = true) }
+                    ?: ThemeModeV7.SYSTEM,
+                onThemeModeChange = { mode -> onThemeModeChange(mode.name.lowercase()) },
+                modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+            )
+        }
     }
 }

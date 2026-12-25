@@ -15,9 +15,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.companion.cc.ui.theme.GlassEffectTier
+import com.companion.cc.ui.theme.LocalVisualTheme
 import kotlin.math.PI
 import kotlin.math.sin
 
+/** A disabled animator, battery saver, low RAM or reduced effects all skip decorative motion. */
+@Composable
+internal fun auroraMotionEnabled() = LocalVisualTheme.current.effectTier == GlassEffectTier.IMMERSIVE
 // ---------- 曲线 ----------
 object AuroraCurves {
     // M3 emphasized ≈ cubic-bezier(.2,0,0,1) —— Compose 内置
@@ -121,7 +126,7 @@ fun Modifier.staggerRise(
     cap: Int = 8,
     durationMillis: Int = AuroraDuration.Rise
 ): Modifier {
-    if (!played || index >= cap) return this
+    if (!played || index >= cap || !auroraMotionEnabled()) return this
     val risePx = with(LocalDensity.current) { 10.dp.toPx() }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {

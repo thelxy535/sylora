@@ -2,8 +2,8 @@
 
 ## 当前版本
 
-- `versionCode`: 24
-- `versionName`: `0.0.90-beta.1`（仅限开发分支 Debug 预览，不是正式版）
+- `versionCode`: 28
+- `versionName`: `0.0.94-beta.1`（仅限开发分支 Debug 预览，不是正式版）
 - application id：`com.companion.cc`
 - Debug application id：`com.companion.cc.debug`
 

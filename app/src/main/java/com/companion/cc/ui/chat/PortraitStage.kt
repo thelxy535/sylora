@@ -47,9 +47,11 @@ import com.companion.cc.data.theme.PortraitOwner
 import com.companion.cc.data.theme.PortraitSlot
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.model.EmotionalState
+import com.companion.cc.domain.model.Message
 import com.companion.cc.ui.components.V9PMDialogSurface
 import com.companion.cc.ui.components.V9PMIconButton
 import com.companion.cc.ui.designsystem.AuroraDuration
+import com.companion.cc.ui.designsystem.auroraMotionEnabled
 import com.companion.cc.ui.designsystem.smoothCorner
 import java.io.File
 import kotlinx.coroutines.flow.StateFlow
@@ -152,14 +154,14 @@ private fun rememberLoadedPortraitPanel(
 
 /** A separate, bounded viewport above the reverse list. Yield it to messages when the IME is tall. */
 @Composable
-internal fun PortraitStage(panel: PortraitPanel, emotion: StateFlow<EmotionalState>, replying: Boolean) {
+internal fun PortraitStage(panel: PortraitPanel, emotion: StateFlow<EmotionalState>, replying: Boolean, latest: Message?) {
     if (!panel.album.visible) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxHeight >= 288.dp) {
             val tint = MaterialTheme.colorScheme.primary
             val glow = remember(tint) { Brush.radialGradient(listOf(tint.copy(alpha = 0.16f), Color.Transparent)) }
             ImmersivePortrait(panel, emotion, replying,
-                Modifier.fillMaxWidth().height(minOf(maxHeight * 0.34f, 260.dp)).background(glow))
+                Modifier.fillMaxWidth().height(minOf(maxHeight * 0.34f, 260.dp)).background(glow), latest)
         }
     }
 }
@@ -167,12 +169,24 @@ internal fun PortraitStage(panel: PortraitPanel, emotion: StateFlow<EmotionalSta
 private val avatarExpressions = PortraitSlot.entries.toSet()
 
 @Composable
-internal fun ImmersivePortrait(panel: PortraitPanel, emotion: StateFlow<EmotionalState>, replying: Boolean, modifier: Modifier) {
+internal fun ImmersivePortrait(panel: PortraitPanel, emotion: StateFlow<EmotionalState>, replying: Boolean, modifier: Modifier, latest: Message?) {
     if (!panel.album.visible) return
     val state by emotion.collectAsStateWithLifecycle()
     val files = panel.album.files
     val avatar = panel.album.avatar.takeIf { panel.album.useAvatar }
-    val expression = selectPortrait(state.mood, replying, if (avatar != null) avatarExpressions else files.keys) ?: return
+    val cue = remember(latest, replying) {
+        if (!replying) latest?.let { portraitCue(it, System.currentTimeMillis()) } else null
+    }
+    var reaction by remember(latest, cue) { mutableStateOf(cue) }
+    LaunchedEffect(latest, cue) {
+        if (cue != null) {
+            kotlinx.coroutines.delay(3_000)
+            reaction = null
+        }
+    }
+    val available = if (avatar != null) avatarExpressions else files.keys
+    val baseline = selectPortrait(state.mood, replying, available) ?: return
+    val expression = reaction?.takeIf { it in available } ?: baseline
     key(panel.owner, panel.album.revision) {
         Box(modifier, contentAlignment = Alignment.Center) {
             if (avatar != null) {
@@ -182,7 +196,7 @@ internal fun ImmersivePortrait(panel: PortraitPanel, emotion: StateFlow<Emotiona
                 Crossfade(
                     targetState = if (failed) PortraitSlot.NEUTRAL else expression,
                     modifier = Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "管理角色形象", onClick = panel.open),
-                    animationSpec = tween(AuroraDuration.BubbleIn),
+                    animationSpec = tween(if (auroraMotionEnabled()) AuroraDuration.BubbleIn else 0),
                     label = "portraitExpression"
                 ) { slot ->
                     PortraitImage(files.getValue(slot), "角色立绘 · ${slot.label}", Modifier.fillMaxSize(),

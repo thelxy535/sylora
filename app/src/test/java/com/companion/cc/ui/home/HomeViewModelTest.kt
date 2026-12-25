@@ -5,8 +5,6 @@ import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.manager.OnlineStatusManager
 import com.companion.cc.domain.model.ChatCharacter
-import com.companion.cc.domain.model.CustomCharacter
-import com.companion.cc.domain.model.PersonalityTraits
 import com.companion.cc.domain.repository.MessageRepository
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
@@ -51,11 +49,12 @@ class HomeViewModelTest {
             .thenReturn(flowOf(TestMessages.message("custom-1", timestamp = 20L)))
 
         val settings = mock<com.companion.cc.data.local.SettingsManager>()
+        whenever(settings.companionAvatarOverridesFlow).thenReturn(flowOf(emptyMap()))
+        whenever(settings.localModelIdFlow).thenReturn(flowOf(null))
         whenever(settings.conversationReadAtFlow("user-real", "muse")).thenReturn(flowOf(0L))
         whenever(settings.conversationReadAtFlow("user-real", "custom-1")).thenReturn(flowOf(0L))
         val vm = HomeViewModel(messages, users, onlineStatus, catalog, settings)
 
-        // uiState 使用 WhileSubscribed，需要有订阅者才会开始收集
         val job = vm.uiState.launchIn(this)
         advanceUntilIdle()
         job.cancel()
@@ -72,7 +71,7 @@ class HomeViewModelTest {
         val users = mock<CurrentUserProvider>()
         val messages = mock<MessageRepository>()
         val onlineStatus = mock<OnlineStatusManager>()
-        val museMessages = MutableStateFlow<Message?>(TestMessages.message("muse", timestamp = 10L))
+        val museMessages = MutableStateFlow<Message?>(null)
         val customMessages = MutableStateFlow<Message?>(TestMessages.message("custom-1", timestamp = 20L))
 
         whenever(users.userId).thenReturn(flowOf("user-real"))
@@ -84,6 +83,8 @@ class HomeViewModelTest {
         whenever(messages.observeLatestMessage("user-real", "custom-1")).thenReturn(customMessages)
 
         val settings = mock<com.companion.cc.data.local.SettingsManager>()
+        whenever(settings.companionAvatarOverridesFlow).thenReturn(flowOf(emptyMap()))
+        whenever(settings.localModelIdFlow).thenReturn(flowOf(null))
         whenever(settings.conversationReadAtFlow("user-real", "muse")).thenReturn(flowOf(0L))
         whenever(settings.conversationReadAtFlow("user-real", "custom-1")).thenReturn(flowOf(0L))
         val vm = HomeViewModel(messages, users, onlineStatus, catalog, settings)
@@ -103,6 +104,27 @@ class HomeViewModelTest {
             (vm.uiState.value as HomeUiState.Content).items.map { it.character.id }
         )
         job.cancel()
+    }
+
+    @Test
+    fun `search preserves recency matches names and does not expose unread text`() {
+        val custom = HomeCharacterItem(TestCharacters.customChat("1"), TestMessages.message("1", 20L), false, true)
+        val muse = HomeCharacterItem(TestCharacters.muse(), TestMessages.message("muse", 10L), true)
+        val rows = listOf(custom, muse)
+        assertEquals(rows, rows.homeSearchResults("  "))
+        assertEquals(listOf(custom), rows.homeSearchResults(" CUSTOM "))
+        assertEquals(listOf(muse), rows.homeSearchResults("message"))
+        assertEquals(emptyList<HomeCharacterItem>(), rows.homeSearchResults("unknown"))
+    }
+
+    @Test
+    fun `recent message labels distinguish midnight and previous years`() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val today = java.time.LocalDate.of(2026, 1, 1)
+        fun label(instant: String) = formatTimestamp(java.time.Instant.parse(instant).toEpochMilli(), zone, today)
+        assertEquals("00:00", label("2025-12-31T16:00:00Z"))
+        assertEquals("昨天", label("2025-12-31T15:59:00Z"))
+        assertEquals("12/31", label("2024-12-31T15:59:00Z"))
     }
 
     object TestCharacters {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -103,7 +104,7 @@ fun V9PMActionButton(
     val colors = MaterialTheme.colorScheme
     val foreground = if (destructive) colors.error else colors.primary
     val fill = when {
-        !enabled -> colors.onSurface.copy(alpha = 0.06f)
+        !enabled && !selected -> colors.onSurface.copy(alpha = 0.06f)
         destructive -> colors.error.copy(alpha = if (selected) 0.18f else 0.10f)
         selected -> colors.primary.copy(alpha = 0.28f)
         else -> colors.primary.copy(alpha = 0.14f)
@@ -111,17 +112,17 @@ fun V9PMActionButton(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(height)
+            .heightIn(min = maxOf(48.dp, height))
             .clip(smoothCorner(16.dp))
             .background(fill)
-            .pressableV5(onClick = if (enabled) onClick else ({}), isNight = colors.background.luminance() < 0.5f)
+            .then(if (enabled) Modifier.pressableV5(onClick, isNight = colors.background.luminance() < 0.5f) else Modifier)
             .semantics {
                 contentDescription = label
                 role = Role.Button
                 if (selected) stateDescription = "已选中"
                 if (!enabled) disabled()
             }
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -129,7 +130,8 @@ fun V9PMActionButton(
             Icon(it, contentDescription = null, tint = foreground.copy(alpha = if (enabled) 1f else 0.42f), modifier = Modifier.size(20.dp))
             Spacer(Modifier.size(8.dp))
         }
-        Text(label, color = foreground.copy(alpha = if (enabled) 1f else 0.42f), fontWeight = FontWeight.SemiBold)
+        Text(label, style = MaterialTheme.typography.labelLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            color = foreground.copy(alpha = if (enabled || selected) 1f else 0.48f), fontWeight = FontWeight.SemiBold)
     }
 }
 
