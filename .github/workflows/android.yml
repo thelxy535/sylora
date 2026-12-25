@@ -35,6 +35,9 @@ jobs:
         run: chmod +x gradlew
 
       - name: Unit tests
+        # Robolectric resolves its Android VM outside Gradle's configured Maven repositories.
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Lint
