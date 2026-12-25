@@ -219,6 +219,13 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setLocalContextSize(id: String, contextSize: Int) {
+        runLibraryTask(LibraryTask.Saving) {
+            localModels.setContextSize(id, contextSize)
+            "已保存 $contextSize 词元。下次使用此模型时生效，不影响正在生成的回复。"
+        }
+    }
+
     fun deleteLocalModel(id: String) {
         runLibraryTask(LibraryTask.Saving) {
             localModels.deleteModel(id)

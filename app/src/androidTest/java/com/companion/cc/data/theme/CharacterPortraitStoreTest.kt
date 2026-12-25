@@ -1,5 +1,6 @@
 package com.companion.cc.data.theme
 
+import android.graphics.Bitmap
 import androidx.core.content.FileProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.companion.cc.domain.character.CharacterCatalog
@@ -100,6 +101,68 @@ class CharacterPortraitStoreTest {
         } catch (_: IllegalArgumentException) { }
         assertTrue(store.observe(owner).first().files.isEmpty())
         assertTrue(store.observe(other).first().files.isEmpty())
+    }
+
+    @Test fun animatedPackageSurvivesFailedReplacementAndRemainsSeparateFromStaticArt() = runBlocking {
+        val file = File.createTempFile("avatar", ".zip", context.cacheDir)
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            add(owner)
+            avatarFixture(file)
+            store.importAvatar(owner, uri)
+            val imported = openStore().observe(owner).first()
+            assertTrue(imported.visible && imported.useAvatar)
+            val original = requireNotNull(imported.avatar).readBytes()
+            assertNull(store.observe(other).first().avatar)
+            assertNull(store.observe(sibling).first().avatar)
+            for (case in 0..3) {
+                when (case) {
+                    0 -> file.writeText("not a zip")
+                    1 -> avatarFixture(file, missingTexture = true)
+                    2 -> avatarFixture(file, duplicateModel = true)
+                    3 -> { avatarFixture(file); deleted = true }
+                }
+                try {
+                    store.importAvatar(owner, uri)
+                    fail("invalid or stale package $case replaced a working model")
+                } catch (_: PortraitImportException) { }
+                assertArrayEquals(original, requireNotNull(store.observe(owner).first().avatar).readBytes())
+            }
+            deleted = false
+            store.useAvatar(owner, false)
+            assertFalse(openStore().observe(owner).first().useAvatar)
+            store.useAvatar(owner, true)
+            store.clearImages(owner)
+            assertTrue(store.observe(owner).first().useAvatar)
+            store.setVisible(owner, false)
+            assertFalse(openStore().observe(owner).first().visible)
+            store.removeAvatar(owner)
+            assertFalse(requireNotNull(imported.avatar).exists())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun realMeshRespondsToExpressionsAndTapMotion() {
+        val file = File.createTempFile("movement", ".zip", context.cacheDir)
+        try {
+            avatarFixture(file)
+            val a = Bitmap.createBitmap(200, 320, Bitmap.Config.ARGB_8888)
+            val b = Bitmap.createBitmap(200, 320, Bitmap.Config.ARGB_8888)
+            AvatarSession.open(file).use { session ->
+                session.draw(a, 0.05, PortraitSlot.NEUTRAL)
+                assertFalse("empty frame", a.sameAs(b))
+                repeat(6) { session.draw(b, 0.1, PortraitSlot.HAPPY) }
+                assertFalse("expression must move vertices", a.sameAs(b))
+            }
+            AvatarSession.open(file).use { session ->
+                session.draw(a, 0.05, PortraitSlot.NEUTRAL, tap = true)
+                repeat(7) { session.draw(b, 0.1, PortraitSlot.NEUTRAL) }
+                assertFalse("touch motion must advance", a.sameAs(b))
+            }
+        } finally {
+            file.delete()
+        }
     }
 
     @Test fun malformedImageDoesNotDisplaceValidArt() = runBlocking {

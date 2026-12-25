@@ -55,7 +55,13 @@ internal class PortraitViewModel @Inject constructor(
 
     fun remove(owner: PortraitOwner, slot: PortraitSlot) = save(owner) { store.removeExpression(owner, slot) }
 
-    fun clear(owner: PortraitOwner) = save(owner) { store.clear(owner.userId, owner.characterId) }
+    fun clear(owner: PortraitOwner) = save(owner) { store.clearImages(owner) }
+
+    fun importAvatar(owner: PortraitOwner, source: Uri) = save(owner) { store.importAvatar(owner, source) }
+
+    fun useAvatar(owner: PortraitOwner, enabled: Boolean) = save(owner) { store.useAvatar(owner, enabled) }
+
+    fun removeAvatar(owner: PortraitOwner) = save(owner) { store.removeAvatar(owner) }
 
     private fun save(owner: PortraitOwner, action: suspend () -> Unit) {
         if (edit.value?.saving == true || owner.userId != userId.value) return
@@ -69,9 +75,9 @@ internal class PortraitViewModel @Inject constructor(
             } catch (_: IllegalArgumentException) {
                 "无法读取立绘，请重新选择图片"
             } catch (_: SecurityException) {
-                "没有权限读取图片，请重新选择"
+                "没有权限读取文件，请重新选择"
             } catch (_: IOException) {
-                "无法读取或保存立绘，请检查图片和存储空间"
+                "无法读取或保存角色形象，请检查文件和存储空间"
             }
             _edit.value = error?.let { PortraitEdit(owner, saving = false, error = it) }
         }

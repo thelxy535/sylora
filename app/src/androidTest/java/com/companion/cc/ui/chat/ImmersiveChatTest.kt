@@ -1,0 +1,182 @@
+package com.companion.cc.ui.chat
+
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import com.companion.cc.data.theme.PortraitAlbum
+import com.companion.cc.data.theme.PortraitOwner
+import com.companion.cc.domain.model.EmotionalState
+import com.companion.cc.domain.model.Message
+import com.companion.cc.domain.model.MessageRole
+import com.companion.cc.domain.model.Mood
+import com.companion.cc.domain.model.ResolvedCharacterAvatar
+import com.companion.cc.domain.model.companions
+import com.companion.cc.ui.theme.AppBackdropHost
+import com.companion.cc.ui.theme.VisualRoute
+import com.companion.cc.ui.theme.VisualScene
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class ImmersiveChatTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val companion = companions.first()
+    private val emotion = MutableStateFlow(EmotionalState(Mood.CALM, 1f, 0.5f, 0f))
+    private var user by mutableStateOf("reader")
+    private val question = message("question", "今晚去看星星吗？")
+    private val reply = message("reply", "好呀，等最后一盏路灯熄灭，我们就出发。", MessageRole.ASSISTANT)
+        .copy(action = "抬头望向窗外，轻轻笑了笑。")
+    private var messages by mutableStateOf(listOf(question, reply))
+    private var stream by mutableStateOf<ActiveStreamState?>(null)
+    private var exits = 0
+    private var openedFor: PortraitOwner? = null
+    private var sent: String? = null
+
+    @Test fun stageKeepsTheDraftAndPortraitSettingsAndReturnsToHistory() {
+        show(draft = "我带上望远镜。")
+        compose.onNodeWithText(question.content).assertIsDisplayed()
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.onNodeWithText(question.content).assertDoesNotExist()
+        compose.onNodeWithText(reply.content).assertIsDisplayed()
+        compose.onNodeWithText(requireNotNull(reply.action)).assertIsDisplayed()
+        compose.onNodeWithContentDescription("${companion.name} 的头像").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertTextEquals("我带上望远镜。")
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        File(context.filesDir, "immersive.png").outputStream().use {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        compose.onNodeWithContentDescription("角色形象").performClick()
+        compose.runOnIdle { assertEquals(PortraitOwner(user, companion.id), openedFor) }
+        compose.onNodeWithText("全部消息").performClick()
+        compose.onNodeWithText(question.content).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertTextEquals("我带上望远镜。")
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("带上热茶。")
+        compose.onNodeWithContentDescription("发送").performClick()
+        compose.runOnIdle { assertEquals("带上热茶。", sent) }
+    }
+
+    @Test fun stageFollowsTheStreamEvenWithoutItsRowAndSystemBackClosesItFirst() {
+        show(withPanel = false)
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.onNodeWithContentDescription("${companion.name} 的头像").assertIsDisplayed()
+        compose.runOnIdle {
+            messages = listOf(question, reply.copy(content = "", action = null))
+            stream = ActiveStreamState(reply.id, companion.id, "好呀[动作:抬头", 1)
+        }
+        compose.onNodeWithText("好呀").assertIsDisplayed()
+        compose.onNodeWithText("动作:", substring = true).assertDoesNotExist()
+        compose.runOnIdle {
+            messages = listOf(question)
+            stream = ActiveStreamState(reply.id, companion.id, "好呀，出发！", 2)
+        }
+        compose.onNodeWithText("好呀，出发！").assertIsDisplayed()
+        compose.runOnIdle {
+            messages = listOf(question, reply)
+            stream = null
+        }
+        compose.onNodeWithText(reply.content).assertIsDisplayed()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText(question.content).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(0, exits)
+            compose.activity.onBackPressedDispatcher.onBackPressed()
+            assertEquals(1, exits)
+        }
+    }
+
+    @Test fun modeIsScopedToTheAccountAndHeaderBackRestoresTheList() {
+        show()
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.runOnIdle {
+            user = "second-reader"
+            messages = emptyList()
+        }
+        compose.onNodeWithContentDescription("进入沉浸模式").assertIsDisplayed().performClick()
+        compose.onNodeWithText(reply.content).assertDoesNotExist()
+        compose.onNodeWithText("在下方输入消息，开始对话").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回消息列表").performClick()
+        compose.onNodeWithContentDescription("进入沉浸模式").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, exits) }
+    }
+
+    @Test fun togglingPreservesHistoryPositionUntilANewTurnArrives() {
+        messages = List(40) { message("m$it", "记录 $it") }
+        show()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        compose.onNodeWithText("记录 19").assertIsDisplayed()
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.onNodeWithText("记录 39").assertIsDisplayed()
+        compose.onNodeWithContentDescription("退出沉浸模式").performClick()
+        compose.onNodeWithText("记录 19").assertIsDisplayed()
+        compose.onNodeWithContentDescription("进入沉浸模式").performClick()
+        compose.runOnIdle { messages = messages + reply }
+        compose.onNodeWithText(reply.content).assertIsDisplayed()
+        compose.onNodeWithText("全部消息").performClick()
+        compose.onNodeWithText(reply.content).assertIsDisplayed()
+    }
+
+    private fun message(id: String, text: String, role: MessageRole = MessageRole.USER) =
+        Message(id, user, companion.id, role, text, timestamp = 1_700_000_000_000L)
+
+    private fun show(draft: String = "", withPanel: Boolean = true) {
+        compose.setContent {
+            MaterialTheme {
+                AppBackdropHost(VisualRoute.CHAT, companion.id) {
+                    VisualScene(VisualRoute.CHAT, companion.id) {
+                        val owner = remember(user) { PortraitOwner(user, companion.id) }
+                        val portrait = remember(owner) {
+                            if (withPanel) PortraitPanel(
+                                owner, PortraitAlbum(emptyMap(), false, 1L),
+                                open = { openedFor = owner }, hide = { error("Already hidden") }
+                            ) else null
+                        }
+                        var input by remember(user) { mutableStateOf(draft) }
+                        ChatConversation(
+                            userId = user,
+                            companionId = companion.id,
+                            name = companion.name,
+                            character = null,
+                            avatar = ResolvedCharacterAvatar(null, companion.emoji),
+                            userAvatar = null,
+                            portrait = portrait,
+                            emotion = emotion,
+                            messages = messages,
+                            activeStream = stream,
+                            latestStreamingMessageId = stream?.assistantMessageId,
+                            isLoading = stream != null,
+                            shouldShowTyping = stream != null,
+                            isOffline = false,
+                            isLocalModel = true,
+                            onNavigateBack = { exits++ },
+                            onMenuClick = { error("Unexpected menu") },
+                            onAvatarLongPress = { error("Unexpected details") },
+                            onEmotionsClick = { error("Unexpected timeline") },
+                            onMessageLongPress = { error("Unexpected message action") },
+                            snackbarHostState = remember { SnackbarHostState() }
+                        ) {
+                            ChatInputBar(
+                                message = input,
+                                onMessageChange = { input = it },
+                                onSend = { sent = input },
+                                isSending = stream != null,
+                                showVoiceButton = true,
+                                showImageButton = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

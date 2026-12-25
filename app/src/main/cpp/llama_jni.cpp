@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -114,8 +115,19 @@ struct Chat {
                 throw InferenceError{"无法应用模型的聊天模板，请使用支持对话的 GGUF 模型。"};
             }
             if (cancelled) return {};
-            tokens.resize(budget);
-            const int n = llama_tokenize(vocab, prompt.data(), length, tokens.data(), budget, true, true);
+            // A long-context model can advertise hundreds of thousands of tokens even for
+            // a short chat. Size scratch space from the rendered bytes, not that maximum.
+            tokens.resize(std::min(budget, std::max(256, length)));
+            auto tokenize_prompt = [&] {
+                return llama_tokenize(vocab, prompt.data(), length, tokens.data(),
+                                      static_cast<int32_t>(tokens.size()), true, true);
+            };
+            int n = tokenize_prompt();
+            if (n < 0 && n >= -budget && !cancelled) {
+                tokens.resize(-n); // tokenizer expansion, including special tokens
+                n = tokenize_prompt();
+            }
+            if (cancelled) return {};
             if (n > 0) {
                 tokens.resize(n);
                 best.swap(tokens);
@@ -137,9 +149,19 @@ struct Runtime {
     std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler{nullptr, llama_sampler_free};
     llama_token previous = LLAMA_TOKEN_NULL;
     int remaining = 0;
+    std::vector<llama_token> cached_prompt;
+    int cached_limit = 0;
+    jint prompt_tokens = 0, reused_tokens = 0, generated_tokens = 0;
+
+    void discard_context() {
+        ctx.reset();
+        std::vector<llama_token>().swap(cached_prompt);
+        cached_limit = 0;
+    }
 
     void load(const std::string &file) {
         if (model && path == file) return;
+        discard_context(); // a context borrows its model
         model.reset(); // never map two large models simultaneously
         path = file;
         auto params = llama_model_default_params();
@@ -161,6 +183,54 @@ struct Runtime {
         }
     }
 
+    // Only keep one small, fully rewindable causal KV cache. This is a retention
+    // policy, not a limit on the contexts that can be used for a single request.
+    bool cacheable() const {
+        const auto *m = model.get();
+        const uint32_t capacity = llama_n_ctx_seq(ctx.get());
+        if (capacity > 4096 || !llama_get_memory(ctx.get()) || llama_model_n_swa(m) != 0 ||
+            llama_model_is_recurrent(m) || llama_model_is_hybrid(m) || llama_model_is_diffusion(m)) {
+            return false;
+        }
+        // Estimate the F16 K + V allocation, accounting for grouped-query attention.
+        const int heads = llama_model_n_head(m), kv_heads = llama_model_n_head_kv(m);
+        if (heads <= 0 || kv_heads <= 0) return false;
+        const double bytes = 4.0 * capacity * llama_model_n_layer(m) * llama_model_n_embd(m) * kv_heads / heads;
+        return bytes > 0 && bytes <= 128 * 1024 * 1024;
+    }
+
+    bool trim_to(llama_pos count) {
+        auto memory = llama_get_memory(ctx.get());
+        return llama_memory_seq_rm(memory, 0, count, -1) &&
+               llama_memory_seq_pos_min(memory, 0) == 0 &&
+               llama_memory_seq_pos_max(memory, 0) == count - 1;
+    }
+
+    int prepare_context(const std::vector<llama_token> &prompt, int limit, uint32_t required) {
+        if (ctx && cached_limit == limit && required <= llama_n_ctx_seq(ctx.get())) {
+            // Compare the actual templated, truncated token sequence. Never reuse logits:
+            // even an identical prompt must decode its final token for the new sampler.
+            const auto end = std::mismatch(prompt.begin(), prompt.end() - 1,
+                                           cached_prompt.begin(), cached_prompt.end()).first;
+            const int prefix = static_cast<int>(end - prompt.begin());
+            if (prefix > 0 && trim_to(prefix)) return prefix;
+        }
+        discard_context();
+        auto params = llama_context_default_params();
+        // llama.cpp rounds capacity up internally. Use that slack for subsequent turns
+        // rather than preallocating a full long-context cache on a phone.
+        params.n_ctx = required;
+        params.n_batch = params.n_ubatch = std::min(128u, required);
+        params.n_threads = params.n_threads_batch = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
+        params.abort_callback = [](void *data) { return static_cast<Runtime *>(data)->cancelled.load(); };
+        params.abort_callback_data = this;
+        ctx.reset(llama_init_from_model(model.get(), params));
+        if (cancelled) return 0;
+        if (!ctx) throw InferenceError{"无法创建推理上下文，请缩短对话、降低回复长度或换用更小的模型。"};
+        if (llama_n_ctx_seq(ctx.get()) < required) throw InferenceError{overflow};
+        return 0;
+    }
+
     bool decode(llama_token *tokens, int count) {
         if (cancelled) return false;
         const int status = llama_decode(ctx.get(), llama_batch_get_one(tokens, count));
@@ -180,20 +250,20 @@ struct Runtime {
         auto prompt = Chat(env, chat).tokenize(model.get(), limit - max_tokens, cancelled);
         if (cancelled) return;
 
-        auto params = llama_context_default_params();
-        // Allocate only what this turn needs, not a full long-context KV cache on a phone.
-        params.n_ctx = static_cast<uint32_t>(prompt.size() + max_tokens);
-        params.n_batch = params.n_ubatch = std::min(128u, params.n_ctx);
-        params.n_threads = params.n_threads_batch = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
-        params.abort_callback = [](void *data) { return static_cast<Runtime *>(data)->cancelled.load(); };
-        params.abort_callback_data = this;
-        ctx.reset(llama_init_from_model(model.get(), params));
+        prompt_tokens = static_cast<int>(prompt.size());
+        generated_tokens = 0;
+        reused_tokens = prepare_context(prompt, limit, prompt_tokens + max_tokens);
         if (cancelled) return;
-        if (!ctx) throw InferenceError{"无法创建推理上下文，请缩短对话、降低回复长度或换用更小的模型。"};
-        if (llama_n_ctx_seq(ctx.get()) < params.n_ctx) throw InferenceError{overflow};
         const size_t batch = llama_n_batch(ctx.get());
-        for (size_t i = 0; i < prompt.size(); i += batch) {
+        for (size_t i = reused_tokens; i < prompt.size(); i += batch) {
             if (!decode(prompt.data() + i, static_cast<int>(std::min(batch, prompt.size() - i)))) return;
+        }
+        // A truncated history can leave an oversized tokenizer scratch allocation.
+        if (prompt.capacity() * sizeof(llama_token) <= 64 * 1024 && cacheable()) {
+            cached_prompt = std::move(prompt);
+            cached_limit = limit;
+        } else {
+            cached_prompt.clear();
         }
 
         sampler.reset(llama_sampler_chain_init(llama_sampler_chain_default_params()));
@@ -219,6 +289,7 @@ struct Runtime {
             previous = llama_sampler_sample(sampler.get(), ctx.get(), -1);
             if (llama_vocab_is_eog(vocab, previous)) break;
             --remaining;
+            ++generated_tokens;
             char small[128];
             char *piece = small;
             std::vector<char> large;
@@ -272,11 +343,21 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(cancel)(JNIEnv *, jobject, jlong ha
     runtime(handle)->cancelled = true;
 }
 
-extern "C" JNIEXPORT void JNICALL JNI_METHOD(finish)(JNIEnv *, jobject, jlong handle) {
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(finish)(
+        JNIEnv *env, jobject, jlong handle, jboolean completed, jintArray counts) {
     auto *rt = runtime(handle);
     rt->sampler.reset();
-    rt->ctx.reset();
+    rt->previous = LLAMA_TOKEN_NULL;
+    rt->remaining = 0;
     rt->cancelled = false;
+    // No generated suffix or partially decoded request can become the next prompt.
+    if (!completed || rt->cached_prompt.empty() || !rt->trim_to(rt->prompt_tokens)) {
+        rt->discard_context();
+    }
+    if (completed) {
+        const jint values[] = {rt->prompt_tokens, rt->reused_tokens, rt->generated_tokens};
+        env->SetIntArrayRegion(counts, 0, 3, values);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(destroy)(JNIEnv *, jobject, jlong handle) {

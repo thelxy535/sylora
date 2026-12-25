@@ -9,6 +9,7 @@ import com.companion.cc.data.local.dao.LocalModelDao
 import com.companion.cc.data.local.entity.LocalModelEntity
 import com.companion.cc.data.local.entity.managedFile
 import com.companion.cc.domain.model.LocalModel
+import com.companion.cc.domain.model.localContextSizes
 import com.companion.cc.domain.repository.LocalModelException
 import com.companion.cc.domain.repository.LocalModelRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -64,6 +65,7 @@ class RoomLocalModelRepository @Inject constructor(
                         ?.trim()?.take(255)?.takeIf { it.isNotEmpty() }
                 }
             }
+            displayName?.let { rejectSplitFileName(it) }
             val directory = File(context.filesDir, "models")
             if (!directory.isDirectory && !directory.mkdirs()) throw LocalModelException("无法创建模型目录。")
             // No other import is running. Reclaim copies left by a killed process.
@@ -114,6 +116,13 @@ class RoomLocalModelRepository @Inject constructor(
         }
     }
 
+    override suspend fun setContextSize(id: String, contextSize: Int) {
+        if (contextSize !in localContextSizes) throw LocalModelException("请选择列表中的上下文长度。")
+        writes.withLock {
+            if (dao.setContextSize(id, contextSize) == 0) throw LocalModelException("模型已移除，请重新导入。")
+        }
+    }
+
     override suspend fun deleteModel(id: String) = withContext(Dispatchers.IO) {
         writes.withLock {
             settings.withInactiveLocalModel(id) {
@@ -136,8 +145,14 @@ private const val GGUF_MAGIC = 0x46554747
 private const val MIB = 1024L * 1024
 private const val STORAGE_RESERVE = 64 * MIB
 
+private data class GgufHeader(val tensors: Long, val metadata: Int) {
+    // At least one name byte, dimension and data byte per tensor, and a key, type and value per field.
+    val minimumTensorBytes = tensors * 34L
+    val minimumSize = HEADER_SIZE + minimumTensorBytes + metadata * 14L
+}
+
 /** Validate the v2/v3 fixed header before writing anything. llama.cpp validates the tensors at load. */
-private fun minimumModelSize(header: ByteArray): Long {
+private fun parseHeader(header: ByteArray): GgufHeader {
     val fields = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
     if (fields.int != GGUF_MAGIC) throw LocalModelException("请选择 GGUF 模型文件。")
     if (fields.int !in 2..3) throw LocalModelException("仅支持小端 GGUF v2、v3 模型。")
@@ -147,9 +162,7 @@ private fun minimumModelSize(header: ByteArray): Long {
     if (tensors !in 1..Int.MAX_VALUE.toLong() || metadata !in 1..Int.MAX_VALUE.toLong()) {
         throw LocalModelException("GGUF 文件头无效，缺少模型权重或元数据。")
     }
-    // Include each descriptor's nonempty name, a dimension and at least one byte of
-    // tensor data, plus the metadata key length, key, type and smallest value.
-    return HEADER_SIZE + tensors * 34L + metadata * 14L
+    return GgufHeader(tensors, metadata.toInt())
 }
 
 private fun File.requireSpace(bytes: Long) {
@@ -170,11 +183,12 @@ private suspend fun copyModel(
     } catch (_: EOFException) {
         throw LocalModelException("文件过小，GGUF 文件头不完整。")
     }
-    val minimum = minimumModelSize(header)
-    if (total != null && total < minimum) throw LocalModelException("文件大小与 GGUF 文件头不符。")
+    val fields = parseHeader(header)
+    if (total != null && total < fields.minimumSize) throw LocalModelException("文件大小与 GGUF 文件头不符。")
     val directory = checkNotNull(temporary.parentFile)
-    if (total == null) directory.requireSpace(minimum)
-    coroutineContext.ensureActive()
+    if (total == null) directory.requireSpace(fields.minimumSize)
+    val jobContext = coroutineContext
+    jobContext.ensureActive()
     onProgress(0, total)
     val digest = MessageDigest.getInstance("SHA-256")
     var copied = HEADER_SIZE.toLong()
@@ -184,11 +198,11 @@ private suspend fun copyModel(
         val buffer = ByteArray(256 * 1024)
         var nextCheck = if (total == null) copied else 8 * MIB
         var lastProgress = 0L
-        while (true) {
-            coroutineContext.ensureActive()
+        fun copyChunk(): Int {
+            jobContext.ensureActive()
             val count = input.read(buffer)
-            if (count < 0) break
-            coroutineContext.ensureActive()
+            if (count < 0) return count
+            jobContext.ensureActive()
             if (total != null && count > total - copied) throw LocalModelException("文件超过声明大小，请检查原文件。")
             if (copied >= nextCheck) {
                 directory.requireSpace(total?.minus(copied) ?: (8 * MIB))
@@ -201,8 +215,14 @@ private suspend fun copyModel(
                 onProgress(copied, total)
                 lastProgress = copied
             }
+            return count
         }
-        if (copied < minimum || total != null && copied != total) {
+        // Inspect metadata as we copy, including on non-seekable providers. No second pass over the file.
+        val metadataBytes = GgufMetadataReader(buffer, ::copyChunk).inspect(fields.metadata, fields.tensors)
+        while (copyChunk() >= 0) {
+            // Remaining tensor data is copied verbatim; the native loader checks its layout.
+        }
+        if (copied - HEADER_SIZE - metadataBytes < fields.minimumTensorBytes || total != null && copied != total) {
             throw LocalModelException("模型文件不完整，请检查原文件后重新导入。")
         }
         if (lastProgress != copied) onProgress(copied, total)

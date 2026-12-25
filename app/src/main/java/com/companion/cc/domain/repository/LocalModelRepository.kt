@@ -14,5 +14,6 @@ interface LocalModelRepository {
         uri: Uri,
         onProgress: (copiedBytes: Long, totalBytes: Long?) -> Unit = { _, _ -> }
     ): LocalModel
+    suspend fun setContextSize(id: String, contextSize: Int)
     suspend fun deleteModel(id: String)
 }

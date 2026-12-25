@@ -48,8 +48,12 @@ jobs:
           for abi in arm64-v8a x86_64 armeabi-v7a x86; do
             grep -Fx "lib/$abi/libsylora_llama.so" "$RUNNER_TEMP/apk-files"
           done
+          for abi in arm64-v8a x86_64; do
+            grep -Fx "lib/$abi/libsylora_avatar.so" "$RUNNER_TEMP/apk-files"
+          done
           grep -Fx 'assets/licenses/llama.cpp.txt' "$RUNNER_TEMP/apk-files"
-          if grep -Ei '\.gguf$' "$RUNNER_TEMP/apk-files"; then exit 1; fi
+          grep -Fx 'assets/licenses/Mochi2D-Native.txt' "$RUNNER_TEMP/apk-files"
+          if grep -Ei '\.(gguf|moc3|model3\.json)$' "$RUNNER_TEMP/apk-files"; then exit 1; fi
           sha256sum "$apk"
 
       - name: Upload test and lint reports
@@ -97,6 +101,11 @@ jobs:
           fixture=app/src/androidTest/assets/stories260K.gguf
           curl --fail --location --retry 2 -o "$fixture" https://huggingface.co/ggml-org/models-moved/resolve/96f460f9c1e2ca43d0adc1c682b832525a2c0ea3/tinyllamas/stories260K.gguf
           echo "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d  $fixture" | sha256sum -c -
+          # Synthetic mesh only, from the SHA-verified CMake dependency. Never included in app-debug.
+          mesh=$(find app/.cxx -type d -path '*/mochi2d_native-src/tests/fixtures/render/models/render00-v1' -print -quit)
+          test -n "$mesh"
+          mkdir -p app/src/androidTest/assets/mesh
+          cp "$mesh"/*.moc3 "$mesh"/*.png app/src/androidTest/assets/mesh/
           ./gradlew :app:assembleDebugAndroidTest --stacktrace
           ./gradlew --stop
 

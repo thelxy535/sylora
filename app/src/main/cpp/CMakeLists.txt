@@ -6,6 +6,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     return()
 endif()
 
+add_subdirectory(avatar)
+
 # One self-contained JNI library. Use the target ABI baseline, not the build host's CPU
 # features, and ggml's own thread pool (no extra OpenMP or dynamically loaded backends).
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

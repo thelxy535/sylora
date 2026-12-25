@@ -2,6 +2,7 @@ package com.companion.cc.data.theme
 
 import android.content.ContentResolver
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -50,7 +51,9 @@ internal data class PortraitOwner(val userId: String, val characterId: String) {
 internal data class PortraitAlbum(
     val files: Map<PortraitSlot, File>,
     val visible: Boolean,
-    val revision: Long
+    val revision: Long,
+    val avatar: File? = null,
+    val useAvatar: Boolean = false
 )
 
 /** Private, non-backed-up copies. No picker grant, original URI or chat attachment is retained. */
@@ -79,14 +82,23 @@ class CharacterPortraitStore @Inject constructor(
                         }
                     }
                 }
-                PortraitAlbum(files, PortraitSlot.NEUTRAL in files && !File(dir, HIDDEN).exists(), revision.value)
+                val avatar = File(dir, AVATAR).takeIf { it.isFile }
+                val hasImage = PortraitSlot.NEUTRAL in files
+                PortraitAlbum(files, (hasImage || avatar != null) && !File(dir, HIDDEN).exists(), revision.value,
+                    avatar, avatar != null && (!hasImage || !File(dir, STATIC).exists()))
             }
         }
     }
 
-    internal suspend fun replace(owner: PortraitOwner, slot: PortraitSlot, source: Uri) = change(owner) { dir ->
-        requireImage(source.scheme == ContentResolver.SCHEME_CONTENT) { "请从本机选择图片" }
-        requireImage(slot == PortraitSlot.NEUTRAL || File(dir, PortraitSlot.NEUTRAL.name).isFile) { "请先添加日常立绘" }
+    internal suspend fun replace(owner: PortraitOwner, slot: PortraitSlot, source: Uri) =
+        importFile(owner, source, slot)
+
+    internal suspend fun importAvatar(owner: PortraitOwner, source: Uri) = importFile(owner, source, null)
+
+    private suspend fun importFile(owner: PortraitOwner, source: Uri, slot: PortraitSlot?) = change(owner) { dir ->
+        requireImage(source.scheme == ContentResolver.SCHEME_CONTENT) { "请从本机选择文件" }
+        requireImage(slot == null || slot == PortraitSlot.NEUTRAL || File(dir, PortraitSlot.NEUTRAL.name).isFile) { "请先添加日常立绘" }
+        val limit = if (slot == null) AvatarSession.MAX_BYTES else MAX_BYTES
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Cannot create portrait directory")
         val pending = File(dir, PENDING)
         try {
@@ -101,19 +113,28 @@ class CharacterPortraitStore @Inject constructor(
                         if (count < 0) break
                         if (count == 0) throw IOException("Cannot read image data")
                         total += count
-                        requireImage(total <= MAX_BYTES) { "每张立绘不能超过 12 MiB" }
+                        requireImage(total <= limit) { if (slot == null) "模型包不能超过 64 MiB" else "每张立绘不能超过 12 MiB" }
                         output.write(buffer, 0, count)
                     }
                 }
             }
-            validate(pending)
+            if (slot != null) validate(pending) else {
+                AvatarSession.open(pending).use { session ->
+                    val preview = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+                    try {
+                        session.draw(preview, 1.0 / 30, PortraitSlot.NEUTRAL)
+                    } finally {
+                        preview.recycle()
+                    }
+                }
+            }
             // Recheck after decoding: the picker can outlive the account or character. Under
             // the same lock as cleanup, a deleted character cannot resurrect a late import.
             val character = catalog.getCharacter(owner.characterId)
             requireImage(character != null && (character !is ChatCharacter.Custom || character.userId == owner.userId) &&
                 users.requireUserId() == owner.userId) { "当前角色已不可用" }
             currentCoroutineContext().ensureActive()
-            Files.move(pending.toPath(), File(dir, slot.name).toPath(),
+            Files.move(pending.toPath(), File(dir, slot?.name ?: AVATAR).toPath(),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             pending.delete()
@@ -121,10 +142,27 @@ class CharacterPortraitStore @Inject constructor(
     }
 
     internal suspend fun setVisible(owner: PortraitOwner, visible: Boolean) = change(owner) { dir ->
-        if (File(dir, PortraitSlot.NEUTRAL.name).isFile) {
+        if (File(dir, PortraitSlot.NEUTRAL.name).isFile || File(dir, AVATAR).isFile) {
             val hidden = File(dir, HIDDEN)
             if (visible) Files.deleteIfExists(hidden.toPath()) else hidden.createNewFile()
         }
+    }
+
+    internal suspend fun useAvatar(owner: PortraitOwner, enabled: Boolean) = change(owner) { dir ->
+        if (File(dir, AVATAR).isFile && File(dir, PortraitSlot.NEUTRAL.name).isFile) {
+            val marker = File(dir, STATIC)
+            if (enabled) Files.deleteIfExists(marker.toPath()) else marker.createNewFile()
+        }
+    }
+
+    internal suspend fun removeAvatar(owner: PortraitOwner) = change(owner) { dir ->
+        Files.deleteIfExists(File(dir, AVATAR).toPath())
+        Files.deleteIfExists(File(dir, STATIC).toPath())
+    }
+
+    internal suspend fun clearImages(owner: PortraitOwner) = change(owner) { dir ->
+        for (slot in PortraitSlot.entries) Files.deleteIfExists(File(dir, slot.name).toPath())
+        Files.deleteIfExists(File(dir, STATIC).toPath())
     }
 
     internal suspend fun removeExpression(owner: PortraitOwner, slot: PortraitSlot) = change(owner) { dir ->
@@ -171,6 +209,8 @@ class CharacterPortraitStore @Inject constructor(
     internal companion object {
         const val MAX_BYTES = 12L * 1024 * 1024
         val MIME_TYPES = listOf("image/png", "image/webp", "image/jpeg")
+        private const val AVATAR = "avatar.zip"
+        private const val STATIC = ".static"
         private const val HIDDEN = ".hidden"
         private const val PENDING = ".pending"
     }

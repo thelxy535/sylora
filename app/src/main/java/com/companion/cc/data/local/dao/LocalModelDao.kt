@@ -21,6 +21,9 @@ interface LocalModelDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(model: LocalModelEntity)
 
+    @Query("UPDATE local_models SET contextSize = :contextSize WHERE id = :id")
+    suspend fun setContextSize(id: String, contextSize: Int): Int
+
     @Query("DELETE FROM local_models WHERE id = :id")
     suspend fun delete(id: String): Int
 }

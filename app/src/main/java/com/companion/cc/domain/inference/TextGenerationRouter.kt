@@ -8,6 +8,7 @@ import com.companion.cc.domain.manager.ApiParameters
 import com.companion.cc.domain.manager.normalizeApiBaseUrl
 import com.companion.cc.domain.model.StreamHttpException
 import com.companion.cc.domain.model.StreamRetryPolicy
+import com.companion.cc.domain.model.localReplyLimit
 import com.companion.cc.domain.repository.LocalModelRepository
 import com.companion.cc.domain.usage.UsageCostCalculator
 import com.companion.cc.domain.usage.UsageRecord
@@ -109,7 +110,7 @@ class TextGenerationRouter @Inject constructor(
         val model = models.getModel(id) ?: error("找不到已选本机模型，请在设置中重新导入或选择模型")
         return engine.stream(model.filePath, messages, LocalGenerationOptions(
             contextSize = model.contextSize,
-            maxTokens = params.maxTokens,
+            maxTokens = minOf(params.maxTokens, localReplyLimit(model.contextSize)),
             temperature = params.temperature.toFloat(),
             topP = params.topP.toFloat(),
             frequencyPenalty = params.frequencyPenalty.toFloat(),

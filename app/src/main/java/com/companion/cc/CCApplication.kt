@@ -1,6 +1,7 @@
 package com.companion.cc
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.BackoffPolicy
 import androidx.work.Configuration
@@ -14,10 +15,12 @@ import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.domain.character.CharacterCleanupProcessor
 import com.companion.cc.domain.character.CharacterCleanupWorker
 import com.companion.cc.domain.identity.CurrentUserProvider
+import com.companion.cc.domain.inference.LocalInferenceEngine
 import com.companion.cc.domain.message.ProactiveMessageWorker
 import com.companion.cc.domain.memory.NarrativeEvolutionWorker
 import com.companion.cc.domain.memory.ReflectionWorker
 import com.companion.cc.util.NotificationHelper
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +35,7 @@ class CCApplication : Application(), Configuration.Provider {
     @Inject lateinit var settingsManager: SettingsManager
     @Inject lateinit var cleanupProcessor: CharacterCleanupProcessor
     @Inject lateinit var workerFactory: HiltWorkerFactory
+    @Inject lateinit var localInference: Lazy<LocalInferenceEngine>
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -55,6 +59,22 @@ class CCApplication : Application(), Configuration.Provider {
                 .getOrNull()
                 ?.let { userId -> cleanupProcessor.processPending(userId) }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Includes RUNNING_CRITICAL, UI_HIDDEN and all background pressure levels.
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) releaseLocalModel()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        releaseLocalModel()
+    }
+
+    private fun releaseLocalModel() {
+        // Off the main thread; unload waits for any in-flight generation to finish.
+        applicationScope.launch { localInference.get().unload() }
     }
 
     private fun enqueueCleanupWork() {

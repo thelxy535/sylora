@@ -1,6 +1,7 @@
 package com.companion.cc.ui.chat
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,7 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +40,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import com.companion.cc.ui.designsystem.AuroraDuration
 import com.companion.cc.ui.designsystem.AuroraCurves
 import com.companion.cc.ui.designsystem.smoothCorner
@@ -52,10 +54,15 @@ import com.companion.cc.ui.designsystem.auroraGlassV3
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.domain.model.EmotionalState
+import com.companion.cc.domain.model.ResolvedCharacterAvatar
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.domain.model.companions
@@ -76,6 +83,7 @@ import com.companion.cc.ui.theme.GlassBottomDock
 import com.companion.cc.ui.theme.GlassSurface
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.util.NetworkState
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -125,7 +133,12 @@ fun NaturalChatScreen(
     val customCharacterName by viewModel.customCharacterName.collectAsState()
     val characterMissing by viewModel.characterMissing.collectAsState()
     val currentCharacter by viewModel.currentCharacter.collectAsState()
-    val portrait = rememberPortraitPanel(currentCharacter?.takeIf { it.id == companionId && !characterMissing })
+    val portraitViewModel: PortraitViewModel = hiltViewModel()
+    val userId by portraitViewModel.userId.collectAsStateWithLifecycle()
+    val character = currentCharacter?.takeIf {
+        it.id == companionId && !characterMissing && (it !is ChatCharacter.Custom || it.userId == userId)
+    }
+    val portrait = rememberPortraitPanel(character, portraitViewModel)
 
     // 头像状态
     val userAvatar by viewModel.userAvatar.collectAsState()
@@ -150,16 +163,6 @@ fun NaturalChatScreen(
 
     // 发送/回复状态是唯一的 typing 来源，避免依赖不会更新的时间戳变量
     val shouldShowTyping = sendState is ChatSendState.Sending || sendState is ChatSendState.Streaming
-    val listState = rememberLazyListState()
-    var lastMessageCount by remember(companionId) { mutableIntStateOf(0) }
-    val latestMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(latestMessageId, activeStream?.sequence, shouldShowTyping) {
-        if (messages.isNotEmpty()) {
-            listState.scrollToItem(0)
-            lastMessageCount = messages.size
-        }
-    }
-
 
     // 新功能状态
     // V9PM 状态本地化：emotionalState 由 EmoMiniBar 内部收集（重组局部化）
@@ -196,38 +199,7 @@ fun NaturalChatScreen(
         companions.find { it.id == companionId } ?: companions[0]
     }
 
-    // 消息初始化由 ChatViewModel.setCharacter 统一负责；Room Flow 只做后续校正
-    // 自动滚动到底部
-    // V7 回底：新消息/首进都无动画直跳（animate 在长列表会“从上面滚下来”）
-    // V7 键盘呼出/收起回底：WindowInsets 响应式读取
-    // V9PM：退出前先收键盘（键盘开着直接 pop 会让 Dock 在转场期间跳动闪现）
-    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    val exitScope = rememberCoroutineScope()
-    val exitDensity = androidx.compose.ui.platform.LocalDensity.current
-    val exitImeInsets = androidx.compose.foundation.layout.WindowInsets.ime
-    var isExiting by remember { mutableStateOf(false) }
-    var navBarFrozen by remember { mutableStateOf(0.dp) }
-    val navBarPadNow = androidx.compose.foundation.layout.WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    androidx.compose.runtime.SideEffect { if (!isExiting) navBarFrozen = navBarPadNow }
-    val exitFocus = androidx.compose.ui.platform.LocalFocusManager.current
-    val exitChat = {
-        if (!isExiting) {
-            isExiting = true
-            exitFocus.clearFocus() // 清残留焦点：输入框销毁时焦点释放会触发键盘短暂重启闪现
-            if (exitImeInsets.getBottom(exitDensity) > 0) {
-                keyboard?.hide()
-                exitScope.launch {
-                    kotlinx.coroutines.delay(160)
-                    onNavigateBack()
-                }
-            } else {
-                onNavigateBack()
-            }
-        }
-    }
-    // 系统返回手势/返回键与顶栏返回钮统一走同一退出保护路径
-    androidx.activity.compose.BackHandler(enabled = !isExiting) { exitChat() }
-
+    val avatar = remember(companionAvatar, companion) { ResolvedCharacterAvatar(companionAvatar, companion.emoji) }
 
     // 错误提示（可重试的错误带重试按钮）
     LaunchedEffect(error) {
@@ -245,39 +217,34 @@ fun NaturalChatScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            Column {
-                ChatTopBar(
-                    companion = companion,
-                    customCharacterName = customCharacterName,
-                    onNavigateBack = { exitChat() },
-                    onMenuClick = { showMenu = true },
-                    onAvatarLongPress = onNavigateToCompanionDetail,  // 长按名字打开角色详情页
-                    isLoading = isLoading,
-                    shouldShowTyping = shouldShowTyping,
-                    isOffline = isOffline,
-                    isLocalModel = isLocalModel,
-                    portrait = portrait,
-                    messages = messages
-                )
-                // V9PM emo-mini：六段彩条（点击展开情绪面板）
-                EmoMiniBar(
-                    stateFlow = viewModel.emotionalState,
-                    onClick = {
-                        scope.launch {
-                            timelineData = viewModel.getEmotionalTimeline(companionId)
-                            showTimelineDialog = true
-                        }
-                    }
-                )
+    ChatConversation(
+        userId = userId,
+        companionId = companionId,
+        name = character?.name ?: customCharacterName ?: companion.name,
+        character = character,
+        avatar = avatar,
+        userAvatar = userAvatar,
+        portrait = portrait,
+        emotion = viewModel.emotionalState,
+        messages = messages,
+        activeStream = activeStream,
+        latestStreamingMessageId = latestStreamingMessageId,
+        isLoading = isLoading,
+        shouldShowTyping = shouldShowTyping,
+        isOffline = isOffline,
+        isLocalModel = isLocalModel,
+        onNavigateBack = onNavigateBack,
+        onMenuClick = { showMenu = true },
+        onAvatarLongPress = onNavigateToCompanionDetail,
+        onEmotionsClick = {
+            scope.launch {
+                timelineData = viewModel.getEmotionalTimeline(companionId)
+                showTimelineDialog = true
             }
         },
-        bottomBar = {
-            Column(
-                modifier = Modifier
-                    .padding(bottom = navBarFrozen + if (isExiting) 0.dp else exitImeInsets.asPaddingValues().calculateBottomPadding())
-            ) {
+        onMessageLongPress = { selectedMessage = it },
+        snackbarHostState = snackbarHostState,
+        composer = {
                 // 语音输入指示器
                 if (isListening) {
                     VoiceListeningIndicator()
@@ -344,135 +311,8 @@ fun NaturalChatScreen(
                     enabled = !characterMissing,
                     showVoiceButton = true
                 )
-            }
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-                // 离线提示横幅
-                AnimatedVisibility(
-                    visible = isOffline,
-                    enter = slideInVertically() + fadeIn(),
-                    exit = slideOutVertically() + fadeOut()
-                ) {
-                    CompactGlassSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        tonalElevation = 2.dp
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CloudOff,
-                                contentDescription = "离线",
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "当前离线，仅可查看历史消息",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
-                    }
-                }
-
-                if (portrait != null) {
-                    PortraitStage(portrait, viewModel.emotionalState, shouldShowTyping)
-                }
-                // 主聊天区域
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        // V9PM：点空白收键盘（点气泡/按钮由子元素消费，不冲突）
-                        .pointerInput(Unit) {
-                            detectTapGestures {
-                                keyboard?.hide()
-                                exitFocus.clearFocus()
-                            }
-                        },
-                    contentPadding = PaddingValues(vertical = 8.dp),
-                    reverseLayout = true, // V9PM：反转列表——首帧即底部，天然钉底零跳变（市面聊天标准架构）
-                ) {
-                    // V8 ② 连发气泡 60ms 递进（同回合同角色）；入场仅播新到消息
-                    // 打字指示器（reverseLayout：首个 item=视口底部=最新消息下方）
-                    if (shouldShowTyping) {
-                        item {
-                            TypingIndicator(companionEmoji = companion.emoji, companionAvatar = companionAvatar)
-                        }
-                    }
-                        itemsIndexed(
-                        // Room/缓存到达后直接显示历史快照，不再等待两帧
-                        items = messages.asReversed(),
-                        key = { _, m -> m.id }
-                    ) { index, message ->
-                        // 流式期间的占位气泡内容为空：跳过渲染，打字指示器已代表"正在回复"，
-                        // 避免出现一闪而过的小气泡
-                        val isStreamingPlaceholder = message.role == MessageRole.ASSISTANT &&
-                            message.id == latestStreamingMessageId &&
-                            message.content.isBlank()
-                        if (isStreamingPlaceholder) {
-                            return@itemsIndexed
-                        }
-                        // 历史快照不播放气泡入场；新消息由发送状态独立驱动
-                        // 不在 Lazy item 内计算 burstIndex，避免反转列表与原序索引错位
-                        // V9PM：相邻消息间隔 >2h 插入居中时间胶囊
-                        val showTimeDivider =
-                            index == messages.size - 1 ||
-                                (message.timestamp - messages[messages.size - index - 2].timestamp) > 2L * 3_600_000L
-                        Column {
-                            if (showTimeDivider) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = formatTime(message.timestamp),
-                                        fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(
-                                                if (com.companion.cc.ui.theme.LocalVisualTheme.current.tokens.backdrop.isDark) Color.White.copy(alpha = 0.08f)
-                                                else Color.White.copy(alpha = 0.5f)
-                                            )
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                            MessageBubble(
-                                message = message,
-                                companionEmoji = companion.emoji,
-                                companionAvatar = companionAvatar,
-                                userAvatar = userAvatar,
-                                onLongPress = { selectedMessage = message },
-                                shouldStream = message.id == latestStreamingMessageId,
-                                streamText = activeStream?.takeIf { it.assistantMessageId == message.id }?.text,
-                                // 历史消息不播入场；新消息由流式状态和列表结构事件驱动
-                                entranceDelayMs = -1
-                            )
-                        }
-                    }
-
-                }
-            }
-// V9PM 加载模式重构：进页不再有任何阻塞式加载层——页面框架（顶栏/输入框/极光）常驻，
-// 消息数据后台加载、到达即渐进填充。短暂空窗是暂态，不显示转圈（此前全屏白底 Loading 是"加载中闪一下"的元凶）。
-// isInitialLoad 保留供埋点/调试。
         }
-    }
+    )
 
     // 消息操作菜单
     selectedMessage?.let { message ->
@@ -660,14 +500,220 @@ fun NaturalChatScreen(
     }
 }
 
+/** Both modes share the same composer, navigation guard and message source. */
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+internal fun ChatConversation(
+    userId: String?,
+    companionId: String,
+    name: String,
+    character: ChatCharacter?,
+    avatar: ResolvedCharacterAvatar,
+    userAvatar: String?,
+    portrait: PortraitPanel?,
+    emotion: StateFlow<EmotionalState>,
+    messages: List<Message>,
+    activeStream: ActiveStreamState?,
+    latestStreamingMessageId: String?,
+    isLoading: Boolean,
+    shouldShowTyping: Boolean,
+    isOffline: Boolean,
+    isLocalModel: Boolean,
+    onNavigateBack: () -> Unit,
+    onMenuClick: () -> Unit,
+    onAvatarLongPress: () -> Unit,
+    onEmotionsClick: () -> Unit,
+    onMessageLongPress: (Message) -> Unit,
+    snackbarHostState: SnackbarHostState,
+    composer: @Composable ColumnScope.() -> Unit
+) {
+    // Key the choice to the account and character, not to an asynchronously loaded album.
+    var immersive by key(userId, companionId) { rememberSaveable { mutableStateOf(false) } }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val exitScope = rememberCoroutineScope()
+    var isExiting by remember { mutableStateOf(false) }
+    var frozenPadding by remember { mutableStateOf(0.dp) }
+    SideEffect { if (!isExiting) frozenPadding = navBarPadding }
+    val onBack: () -> Unit = {
+        if (immersive) {
+            immersive = false
+        } else if (!isExiting) {
+            isExiting = true
+            focus.clearFocus()
+            if (ime.getBottom(density) > 0) {
+                keyboard?.hide()
+                exitScope.launch {
+                    kotlinx.coroutines.delay(160)
+                    onNavigateBack()
+                }
+            } else {
+                onNavigateBack()
+            }
+        }
+    }
+    BackHandler(enabled = !isExiting, onBack = onBack)
+
+    // Keep the reverse-list anchor when returning from the stage unless a new turn arrived.
+    val listState = key(userId, companionId) { rememberLazyListState() }
+    val latest = messages.lastOrNull()
+    val latestId = latest?.id
+    var lastListId by remember(userId, companionId) { mutableStateOf(latestId) }
+    val stream = activeStream?.takeIf { it.companionId == companionId }
+    LaunchedEffect(immersive, latestId, stream?.sequence, shouldShowTyping) {
+        if (!immersive && latestId != null && (latestId != lastListId || shouldShowTyping)) {
+            listState.scrollToItem(0)
+            lastListId = latestId
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            Column {
+                ChatTopBar(
+                    name = name,
+                    immersive = immersive,
+                    onToggleMode = { immersive = !immersive },
+                    onNavigateBack = onBack,
+                    onMenuClick = onMenuClick,
+                    onAvatarLongPress = onAvatarLongPress,
+                    isLoading = isLoading && stream?.text.isNullOrBlank(),
+                    shouldShowTyping = shouldShowTyping,
+                    isOffline = isOffline,
+                    isLocalModel = isLocalModel,
+                    portrait = portrait,
+                    messages = messages
+                )
+                EmoMiniBar(stateFlow = emotion, onClick = onEmotionsClick)
+            }
+        },
+        bottomBar = {
+            // IME and navigation bar insets overlap on edge-to-edge windows.
+            val bottom = if (isExiting) frozenPadding else maxOf(navBarPadding, ime.asPaddingValues().calculateBottomPadding())
+            Column(Modifier.padding(bottom = bottom), content = composer)
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            AnimatedVisibility(
+                visible = isOffline,
+                enter = slideInVertically() + fadeIn(),
+                exit = slideOutVertically() + fadeOut()
+            ) {
+                CompactGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    tonalElevation = 2.dp
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudOff,
+                            contentDescription = "离线",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "当前离线，仅可查看历史消息",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            val conversationArea = Modifier.fillMaxWidth().weight(1f).pointerInput(keyboard, focus) {
+                detectTapGestures {
+                    keyboard?.hide()
+                    focus.clearFocus()
+                }
+            }
+            if (immersive) {
+                val currentTurn = latest?.takeIf { it.companionId == companionId && it.userId == userId }
+                ImmersiveChat(
+                    name = name,
+                    character = character,
+                    avatar = avatar,
+                    panel = portrait,
+                    emotion = emotion,
+                    replying = shouldShowTyping,
+                    latest = currentTurn,
+                    stream = stream?.takeIf { userId != null && (latest == null || currentTurn != null) },
+                    onHistory = { immersive = false },
+                    modifier = conversationArea
+                )
+            } else {
+                if (portrait != null) PortraitStage(portrait, emotion, shouldShowTyping)
+                LazyColumn(
+                    state = listState,
+                    modifier = conversationArea,
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    reverseLayout = true
+                ) {
+                    if (shouldShowTyping) {
+                        item { TypingIndicator(companionEmoji = avatar.emoji, companionAvatar = avatar.avatarUrl) }
+                    }
+                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id }) { index, message ->
+                        // A Room placeholder stays blank even after the first stream chunk arrives.
+                        val streamText = stream?.takeIf { it.assistantMessageId == message.id }?.text
+                        if (message.role == MessageRole.ASSISTANT && message.id == latestStreamingMessageId &&
+                            message.content.isBlank() && streamText.isNullOrBlank()
+                        ) return@itemsIndexed
+
+                        val showTimeDivider = index == messages.size - 1 ||
+                            message.timestamp - messages[messages.size - index - 2].timestamp > 2L * 3_600_000L
+                        Column {
+                            if (showTimeDivider) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val night = LocalVisualTheme.current.tokens.backdrop.isDark
+                                    Text(
+                                        text = formatTime(message.timestamp),
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.White.copy(alpha = if (night) 0.08f else 0.5f))
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            MessageBubble(
+                                message = message,
+                                companionEmoji = avatar.emoji,
+                                companionAvatar = avatar.avatarUrl,
+                                userAvatar = userAvatar,
+                                onLongPress = { onMessageLongPress(message) },
+                                shouldStream = message.id == latestStreamingMessageId,
+                                streamText = streamText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * 聊天顶部栏：头像 + 名字 + 动态状态
  */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun ChatTopBar(
-    companion: com.companion.cc.domain.model.Companion,
-    customCharacterName: String? = null,
+    name: String,
+    immersive: Boolean,
+    onToggleMode: () -> Unit,
     onNavigateBack: () -> Unit,
     onMenuClick: () -> Unit,
     onAvatarLongPress: () -> Unit = {},
@@ -712,14 +758,14 @@ private fun ChatTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 62.dp, start = 12.dp, end = 12.dp)
-            .height(56.dp),
+            .heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         V9PMIconButton(
             icon = Icons.Default.ArrowBack,
-            contentDescription = "返回",
+            contentDescription = if (immersive) "返回消息列表" else "返回",
             onClick = onNavigateBack,
-            size = 42.dp,
+            size = 48.dp,
             iconSize = 20.dp,
             shape = CircleShape,
             tint = colors.ink
@@ -729,11 +775,17 @@ private fun ChatTopBar(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .combinedClickable(onClick = {}, onLongClick = onAvatarLongPress),
+                .combinedClickable(
+                    onClickLabel = "角色详情",
+                    onClick = onAvatarLongPress,
+                    onLongClick = onAvatarLongPress
+                ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = customCharacterName ?: companion.name,
+                text = name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 21.sp,
@@ -748,10 +800,17 @@ private fun ChatTopBar(
             }
         }
         Spacer(Modifier.width(6.dp))
+        V9PMIconButton(
+            icon = if (immersive) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+            contentDescription = if (immersive) "退出沉浸模式" else "进入沉浸模式",
+            onClick = onToggleMode,
+            selected = immersive,
+            tint = colors.ink
+        )
         if (portrait != null) {
             V9PMIconButton(
                 icon = Icons.Default.Portrait,
-                contentDescription = "角色立绘设置",
+                contentDescription = "角色形象",
                 onClick = portrait.open,
                 selected = portrait.album.visible,
                 tint = colors.ink
@@ -761,7 +820,7 @@ private fun ChatTopBar(
             icon = Icons.Default.MoreVert,
             contentDescription = "菜单",
             onClick = onMenuClick,
-            size = 42.dp,
+            size = 48.dp,
             iconSize = 20.dp,
             shape = CircleShape,
             tint = colors.ink
@@ -782,6 +841,8 @@ private fun StatusDot(color: Color) {
 private fun StatusText(text: String) {
     Text(
         text = text,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -1121,7 +1182,7 @@ private fun TypingDot(delay: Int) {
  * 底部输入栏：图片按钮 + 语音按钮 + 输入框 + 发送按钮
  */
 @Composable
-private fun ChatInputBar(
+internal fun ChatInputBar(
     message: String,
     onMessageChange: (String) -> Unit,
     onSend: () -> Unit,
@@ -1235,7 +1296,7 @@ private fun ChatInputBar(
                     size = 48.dp,
                     iconSize = 20.dp,
                     shape = smoothCorner(18.dp),
-                    tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

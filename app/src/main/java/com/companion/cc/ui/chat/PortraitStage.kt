@@ -105,8 +105,12 @@ private fun rememberLoadedPortraitPanel(
     // Separate launcher from chat attachments. Restore only the target slot, never the URI.
     val picker = rememberLauncherForActivityResult(LocalPortraitPicker) { uri ->
         val slot = PortraitSlot.entries.firstOrNull { pending == "${owner.directoryName}:${it.name}" }
+        val avatar = pending == "${owner.directoryName}:zip"
         pending = null
-        if (slot != null && uri != null) viewModel.replace(owner, slot, uri)
+        if (uri != null) {
+            if (avatar) viewModel.importAvatar(owner, uri)
+            else if (slot != null) viewModel.replace(owner, slot, uri)
+        }
     }
     val edit by viewModel.edit.collectAsStateWithLifecycle()
     val status = edit?.takeIf { it.owner == owner }
@@ -122,9 +126,10 @@ private fun rememberLoadedPortraitPanel(
             },
             onPick = { slot ->
                 pickerError = null
-                pending = "${owner.directoryName}:${slot.name}"
+                pending = "${owner.directoryName}:${slot?.name ?: "zip"}"
                 try {
-                    picker.launch(CharacterPortraitStore.MIME_TYPES.toTypedArray())
+                    picker.launch(if (slot == null) arrayOf("application/zip", "application/x-zip-compressed")
+                        else CharacterPortraitStore.MIME_TYPES.toTypedArray())
                 } catch (_: ActivityNotFoundException) {
                     pending = null
                     pickerError = "未找到可用的本地文件选择器"
@@ -134,6 +139,8 @@ private fun rememberLoadedPortraitPanel(
                 }
             },
             onVisible = { viewModel.setVisible(owner, it) },
+            onUseAvatar = { viewModel.useAvatar(owner, it) },
+            onRemoveAvatar = { viewModel.removeAvatar(owner) },
             onRemove = { viewModel.remove(owner, it) },
             onClear = { viewModel.clear(owner) }
         )
@@ -147,41 +154,47 @@ private fun rememberLoadedPortraitPanel(
 @Composable
 internal fun PortraitStage(panel: PortraitPanel, emotion: StateFlow<EmotionalState>, replying: Boolean) {
     if (!panel.album.visible) return
-    key(panel.owner, panel.album.revision) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxHeight < 288.dp) return@BoxWithConstraints
-            val state by emotion.collectAsStateWithLifecycle()
-            val files = panel.album.files
-            val expression = selectPortrait(state.mood, replying, files.keys) ?: return@BoxWithConstraints
-            var failed by remember(expression) { mutableStateOf(false) }
-            val shown = if (failed) PortraitSlot.NEUTRAL else expression
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxHeight >= 288.dp) {
             val tint = MaterialTheme.colorScheme.primary
             val glow = remember(tint) { Brush.radialGradient(listOf(tint.copy(alpha = 0.16f), Color.Transparent)) }
-            Box(
-                Modifier.fillMaxWidth().height(minOf(maxHeight * 0.34f, 260.dp)).background(glow),
-                contentAlignment = Alignment.Center
-            ) {
+            ImmersivePortrait(panel, emotion, replying,
+                Modifier.fillMaxWidth().height(minOf(maxHeight * 0.34f, 260.dp)).background(glow))
+        }
+    }
+}
+
+private val avatarExpressions = PortraitSlot.entries.toSet()
+
+@Composable
+internal fun ImmersivePortrait(panel: PortraitPanel, emotion: StateFlow<EmotionalState>, replying: Boolean, modifier: Modifier) {
+    if (!panel.album.visible) return
+    val state by emotion.collectAsStateWithLifecycle()
+    val files = panel.album.files
+    val avatar = panel.album.avatar.takeIf { panel.album.useAvatar }
+    val expression = selectPortrait(state.mood, replying, if (avatar != null) avatarExpressions else files.keys) ?: return
+    key(panel.owner, panel.album.revision) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            if (avatar != null) {
+                AnimatedPortrait(avatar, expression, panel.open)
+            } else {
+                var failed by remember(expression) { mutableStateOf(false) }
                 Crossfade(
-                    targetState = shown,
-                    modifier = Modifier.fillMaxHeight().fillMaxWidth(0.68f)
-                        .clickable(role = Role.Button, onClickLabel = "管理角色立绘", onClick = panel.open),
+                    targetState = if (failed) PortraitSlot.NEUTRAL else expression,
+                    modifier = Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "管理角色形象", onClick = panel.open),
                     animationSpec = tween(AuroraDuration.BubbleIn),
                     label = "portraitExpression"
                 ) { slot ->
-                    PortraitImage(
-                        file = files.getValue(slot),
-                        description = "角色立绘 · ${slot.label}",
-                        modifier = Modifier.fillMaxSize(),
-                        onError = { if (slot == expression) failed = true }
-                    )
+                    PortraitImage(files.getValue(slot), "角色立绘 · ${slot.label}", Modifier.fillMaxSize(),
+                        onError = { if (slot == expression) failed = true })
                 }
-                V9PMIconButton(
-                    icon = Icons.Default.VisibilityOff,
-                    contentDescription = "隐藏角色立绘",
-                    onClick = panel.hide,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp)
-                )
             }
+            V9PMIconButton(
+                icon = Icons.Default.VisibilityOff,
+                contentDescription = if (avatar == null) "隐藏角色立绘" else "隐藏动态形象",
+                onClick = panel.hide,
+                modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp)
+            )
         }
     }
 }
@@ -212,7 +225,9 @@ private fun PortraitDialog(
     busy: Boolean,
     error: String?,
     onDismiss: () -> Unit,
-    onPick: (PortraitSlot) -> Unit,
+    onPick: (PortraitSlot?) -> Unit,
+    onUseAvatar: (Boolean) -> Unit,
+    onRemoveAvatar: () -> Unit,
     onVisible: (Boolean) -> Unit,
     onRemove: (PortraitSlot) -> Unit,
     onClear: () -> Unit
@@ -220,15 +235,16 @@ private fun PortraitDialog(
     val colors = MaterialTheme.colorScheme
     val hasNeutral = PortraitSlot.NEUTRAL in album.files
     var confirmClear by rememberSaveable { mutableStateOf(false) }
+    var confirmRemoveAvatar by rememberSaveable { mutableStateOf(false) }
     V9PMDialogSurface(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("角色立绘", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                Text("角色形象", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f))
-                V9PMIconButton(Icons.Default.Close, "关闭立绘设置", onDismiss)
+                V9PMIconButton(Icons.Default.Close, "关闭形象设置", onDismiss)
             }
             Text(
-                "选择本机 PNG、WebP 或 JPEG，每张不超过 12 MiB。仅保存在本机，不随消息发送。",
+                "形象按角色保存在本机，不随消息发送。请使用可信、有权使用的素材。",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
             )
             if (error != null || busy) {
@@ -239,18 +255,39 @@ private fun PortraitDialog(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            if (hasNeutral) {
+            if (hasNeutral || album.avatar != null) {
                 Row(
                     Modifier.fillMaxWidth().toggleable(album.visible, enabled = !busy, role = Role.Switch,
                         onValueChange = onVisible),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("聊天时显示立绘", modifier = Modifier.weight(1f))
+                    Text("聊天时显示形象", modifier = Modifier.weight(1f))
                     Switch(checked = album.visible, onCheckedChange = null, enabled = !busy)
                 }
             }
+            Text("Live2D 动态形象", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
+            val supported = android.os.Process.is64Bit()
+            Text(if (supported) "导入含一个 .model3.json、.moc3 和 PNG 贴图的 ZIP，最大 64 MiB。动作与表情取决于模型。"
+                else "动态形象需要 64 位应用环境，当前可使用静态立绘。",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            if (album.avatar != null && hasNeutral) {
+                Row(Modifier.fillMaxWidth().toggleable(album.useAvatar, enabled = !busy && supported,
+                    role = Role.Switch, onValueChange = onUseAvatar), verticalAlignment = Alignment.CenterVertically) {
+                    Text("使用动态形象代替立绘", Modifier.weight(1f))
+                    Switch(album.useAvatar, onCheckedChange = null, enabled = !busy && supported)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (supported) OutlinedButton(onClick = { onPick(null) }, enabled = !busy) {
+                    Text(if (album.avatar == null) "导入 Live2D ZIP" else "替换动态形象")
+                }
+                if (album.avatar != null) TextButton(onClick = { confirmRemoveAvatar = true }, enabled = !busy) {
+                    Text("移除", color = colors.error)
+                }
+            }
+            Text("静态立绘", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
             Text(
-                if (hasNeutral) "表情会随心情和回复状态切换，未设置时沿用日常。空间不足时会自动收起。"
+                "PNG、WebP 或 JPEG，每张最多 12 MiB。" + if (hasNeutral) "表情随心情和回复状态切换，未设置时沿用日常。"
                 else "先添加日常立绘，再按需添加不同表情。推荐透明背景的竖图。",
                 modifier = Modifier.padding(vertical = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
@@ -288,6 +325,17 @@ private fun PortraitDialog(
                 }
             }
         }
+    }
+    if (confirmRemoveAvatar) {
+        com.companion.cc.ui.theme.GlassAlertDialog(
+            onDismissRequest = { confirmRemoveAvatar = false },
+            title = { Text("移除动态形象？", style = MaterialTheme.typography.titleMedium) },
+            text = { Text("只移除本机的模型副本，保留静态立绘和原始 ZIP。") },
+            confirmButton = {
+                TextButton(onClick = { confirmRemoveAvatar = false; onRemoveAvatar() }) { Text("移除", color = colors.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveAvatar = false }) { Text("取消") } }
+        )
     }
     if (confirmClear) {
         com.companion.cc.ui.theme.GlassAlertDialog(

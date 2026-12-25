@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.companion.cc.data.theme.PortraitAlbum
 import com.companion.cc.data.theme.PortraitOwner
 import com.companion.cc.data.theme.PortraitSlot
+import com.companion.cc.data.theme.avatarFixture
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.model.Mood
@@ -39,13 +40,17 @@ class LocalCompanionUiTest {
 
     @Test fun currentModelIsProtectedAndCloudRequiresConsent() {
         val selected = mutableStateOf<String?>("model")
-        val model = LocalModel("model", "stories260K.gguf", "model.gguf", 1185376, "270cba1b", 4096, 1)
+        val model = mutableStateOf(LocalModel("model", "stories260K.gguf", "model.gguf", 1185376, "270cba1b", 4096, 1))
         compose.setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        ModelLibrarySection(ModelLibrary(selected.value, listOf(model)), null,
-                            onImport = {}, onCancel = {}, onSelect = { selected.value = it }, onDelete = {})
+                        ModelLibrarySection(ModelLibrary(selected.value, listOf(model.value)), null,
+                            onImport = {}, onCancel = {}, onSelect = { selected.value = it }, onDelete = {},
+                            onContextSizeChange = { id, size ->
+                                assertEquals(model.value.id, id)
+                                model.value = model.value.copy(contextSize = size)
+                            })
                     }
                 }
             }
@@ -53,7 +58,10 @@ class LocalCompanionUiTest {
         compose.onNodeWithText("导入 GGUF").assertIsDisplayed()
         compose.onNodeWithContentDescription("删除 stories260K.gguf").assertDoesNotExist()
         capture("library")
-        compose.onNodeWithText("云端服务").performClick()
+        compose.onNodeWithText("上下文 · 4096 词元").performScrollTo().performClick()
+        compose.onNodeWithText("2048 词元").performClick()
+        compose.onNodeWithText("上下文 · 2048 词元").assertExists()
+        compose.onNodeWithText("云端服务").performScrollTo().performClick()
         compose.onNodeWithText("切换到云端？").assertIsDisplayed()
         compose.onNodeWithText("取消").performClick()
         compose.runOnIdle { assertEquals("model", selected.value) }
@@ -94,6 +102,32 @@ class LocalCompanionUiTest {
         } finally {
             neutral.delete()
             reply.delete()
+        }
+    }
+
+    @Test fun liveAvatarRendersInsideStageAndCanBeHidden() {
+        val zip = File.createTempFile("dynamic", ".zip", context.cacheDir)
+        try {
+            avatarFixture(zip)
+            val visible = mutableStateOf(true)
+            val emotion = MutableStateFlow(EmotionalState(Mood.CALM, 1f, 0.5f, 0f))
+            compose.setContent {
+                MaterialTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        val panel = PortraitPanel(PortraitOwner("test", "mesh"),
+                            PortraitAlbum(emptyMap(), visible.value, 1L, zip, true), {}, { visible.value = false })
+                        ImmersivePortrait(panel, emotion, false, Modifier.fillMaxSize())
+                    }
+                }
+            }
+            val avatar = hasContentDescription("Live2D 动态形象")
+            compose.waitUntil(10000) { compose.onAllNodes(avatar).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(avatar).assertIsDisplayed().performClick()
+            capture("dynamic")
+            compose.onNodeWithContentDescription("隐藏动态形象").performClick()
+            compose.onNode(avatar).assertDoesNotExist()
+        } finally {
+            zip.delete()
         }
     }
 

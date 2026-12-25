@@ -188,7 +188,8 @@ fun SettingsScreen(
                             },
                             onCancel = viewModel::cancelModelImport,
                             onSelect = viewModel::selectLocalModel,
-                            onDelete = viewModel::deleteLocalModel
+                            onDelete = viewModel::deleteLocalModel,
+                            onContextSizeChange = viewModel::setLocalContextSize
                         )
                     }
                     if (cloud) {

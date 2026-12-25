@@ -19,8 +19,8 @@ android {
         applicationId = "com.companion.cc"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "0.0.87-beta.1"
+        versionCode = 24
+        versionName = "0.0.90-beta.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(

@@ -1,6 +1,7 @@
 package com.companion.cc.ui.settings
 
 import android.app.ActivityManager
+import android.os.Process
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,20 +9,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,9 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.companion.cc.domain.model.LocalModel
+import com.companion.cc.domain.model.localContextSizes
+import com.companion.cc.domain.model.localReplyLimit
 import com.companion.cc.ui.components.UtilitySection
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMChoiceRow
@@ -45,16 +55,19 @@ internal fun ModelLibrarySection(
     onImport: () -> Unit,
     onCancel: () -> Unit,
     onSelect: (String?) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onContextSizeChange: (String, Int) -> Unit
 ) {
     val context = LocalContext.current
     val busy = task is LibraryTask.Copying || task is LibraryTask.Saving
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmCloud by rememberSaveable { mutableStateOf(false) }
-    val memory = remember(context) {
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val memory = remember(context, busy, editingId, refresh) {
         val info = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
-        if (info.totalMem > 0) "设备内存 ${Formatter.formatShortFileSize(context, info.totalMem)}。" else ""
+        LocalModelMemory(info.totalMem, info.availMem, info.threshold, info.lowMemory, Process.is64Bit())
     }
     UtilitySection(title = "对话模型", icon = Icons.Default.Memory) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -71,21 +84,17 @@ internal fun ModelLibrarySection(
                 trailing = { RadioButton(selected = library.cloud, onClick = null) }
             )
             Text("本地模型", style = MaterialTheme.typography.titleSmall)
-            Text("在设备上生成文字，无需 API Key，不支持图片。加载失败时不会自动切换到云端。")
-            Text(
-                "${memory}建议先试 1–3B 的 Q4 量化对话模型。运行内存需大于文件大小，并为系统和 4096 词元上下文留出余量。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("仅在设备上生成文字，无需 API Key。加载失败时不会自动切换到云端。")
+            MemorySummary(memory) { refresh++ }
             if (!library.cloud && library.active == null) {
                 Text("当前本地模型不可用，请导入并选择其他模型。", color = MaterialTheme.colorScheme.error)
             }
             if (task is LibraryTask.Copying) {
                 ImportProgress(task, onCancel)
             } else {
-                V9PMActionButton(label = "导入 GGUF", onClick = onImport, icon = Icons.Default.FileOpen, enabled = !busy)
+                V9PMActionButton(label = "导入 GGUF", onClick = onImport, icon = Icons.Default.FileOpen, enabled = !busy && memory.is64Bit)
                 Text(
-                    "选择可信来源的单文件模型。导入会在应用内保存副本，不会更改对话模式。",
+                    "请选择可信的单文件对话模型，不支持分片。导入只保存副本，不改变对话模式。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -103,20 +112,32 @@ internal fun ModelLibrarySection(
                 key(model.id) {
                     val active = model.id == library.activeId
                     val size = remember(context, model.sizeBytes) { Formatter.formatShortFileSize(context, model.sizeBytes) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column {
                         V9PMChoiceRow(
                             title = model.displayName,
-                            subtitle = "$size · ${model.contextSize} 词元 · ${model.sha256.take(8)}",
-                            modifier = Modifier.weight(1f),
+                            subtitle = "$size · SHA-256 ${model.sha256.take(8)}…",
                             onClick = { if (!active) onSelect(model.id) },
                             selected = active,
-                            enabled = !busy,
+                            enabled = !busy && memory.is64Bit,
                             trailing = { RadioButton(selected = active, onClick = null) }
                         )
-                        if (!active) {
-                            IconButton(onClick = { deleteId = model.id }, enabled = !busy) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除 ${model.displayName}")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = { editingId = model.id },
+                                enabled = !busy && memory.is64Bit,
+                                modifier = Modifier.weight(1f).semantics { contentDescription = "调整 ${model.displayName} 的上下文" }
+                            ) {
+                                Text("上下文 · ${model.contextSize} 词元", Modifier.weight(1f, fill = false))
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                             }
+                            if (!active) {
+                                IconButton(onClick = { deleteId = model.id }, enabled = !busy) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "删除 ${model.displayName}")
+                                }
+                            }
+                        }
+                        memory.warning(model.sizeBytes, model.contextSize)?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -127,6 +148,14 @@ internal fun ModelLibrarySection(
         }
     }
     if (library == null || busy) return
+    val editing = library.models.find { it.id == editingId }
+    if (editing != null && memory.is64Bit) {
+        ContextSizeDialog(editing, memory, onDismiss = { editingId = null }) { size ->
+            editingId = null
+            if (size != editing.contextSize) onContextSizeChange(editing.id, size)
+        }
+        return
+    }
     val removing = library.models.find { it.id == deleteId && it.id != library.activeId }
     if (removing != null || confirmCloud && !library.cloud) {
         val dismiss = { confirmCloud = false; deleteId = null }
@@ -150,6 +179,64 @@ internal fun ModelLibrarySection(
                 )
                 V9PMActionButton(label = "取消", onClick = dismiss)
             }
+        }
+    }
+}
+
+@Composable
+private fun MemorySummary(memory: LocalModelMemory, onRefresh: () -> Unit) {
+    val context = LocalContext.current
+    Column {
+        if (memory.is64Bit) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val summary = remember(context, memory) {
+                    fun size(bytes: Long) = Formatter.formatShortFileSize(context, bytes)
+                    memory.budgetBytes?.let {
+                        "可用 ${size(memory.availableBytes)} / 总内存 ${size(memory.totalBytes)}\n推理预算约 ${size(it)}（已预留系统空间）"
+                    } ?: "未读取到设备内存"
+                }
+                Text(summary, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "刷新可用内存") }
+            }
+        }
+        Text(
+            memory.recommendation(),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (!memory.is64Bit || memory.budgetBytes == 0L) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ContextSizeDialog(model: LocalModel, memory: LocalModelMemory, onDismiss: () -> Unit, onChoose: (Int) -> Unit) {
+    val context = LocalContext.current
+    V9PMDialogSurface(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("上下文长度", style = MaterialTheme.typography.titleLarge)
+            Text(model.displayName, style = MaterialTheme.typography.titleSmall)
+            Text("角色设定、对话和回复共用上下文，实际长度受模型训练上限限制。越长越占内存。选择后下次请求生效。")
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                localContextSizes.forEach { size ->
+                    val budget = memory.fileBudget(size)
+                    val reply = "回复至多 ${localReplyLimit(size)} 词元"
+                    val detail = when {
+                        budget == null -> reply
+                        model.sizeBytes > budget -> "$reply · 预计超出内存预算"
+                        else -> "$reply · 建议文件不超过 ${Formatter.formatShortFileSize(context, budget)}"
+                    }
+                    SettingsSelectionRow(
+                        title = "$size 词元",
+                        description = detail,
+                        selected = model.contextSize == size,
+                        onClick = { onChoose(size) }
+                    )
+                }
+            }
+            V9PMActionButton(label = "取消", onClick = onDismiss)
         }
     }
 }

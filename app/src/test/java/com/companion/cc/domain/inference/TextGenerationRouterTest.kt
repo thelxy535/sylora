@@ -49,6 +49,17 @@ class TextGenerationRouterTest {
         verifyNoInteractions(remote, api)
     }
 
+    @Test fun nextRequestUsesUpdatedContextAndReservesRoomForThePrompt() = runTest {
+        whenever(models.getModel("local")).thenReturn(model.copy(contextSize = 1024), model.copy(contextSize = 8192))
+        whenever(engine.stream(any(), any(), any())).thenReturn(flowOf("好"))
+        val longReply = params.copy(maxTokens = 2000)
+        assertEquals(listOf("好"), router.stream(messages, longReply, null, null).toList())
+        assertEquals("好", router.complete(messages, longReply))
+        verify(engine).stream(eq(model.filePath), eq(messages), argThat { contextSize == 1024 && maxTokens == 256 })
+        verify(engine).stream(eq(model.filePath), eq(messages), argThat { contextSize == 8192 && maxTokens == 2000 })
+        verifyNoInteractions(remote, api)
+    }
+
     @Test fun missingBrokenAndEmptyModelsFailClosed() = runTest {
         assertTrue(runCatching { router.complete(messages, params) }.exceptionOrNull()?.message.orEmpty().contains("找不到"))
         whenever(models.getModel("local")).thenReturn(model)

@@ -22,10 +22,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** One cached model, with a fresh context and sampler for every collection. */
+/** One model and at most one bounded prompt cache. Each collection gets a new sampler. */
 class LlamaCppInferenceEngine @Inject constructor() : LocalInferenceEngine {
     private val operationMutex = Mutex()
     private var handle = 0L
+    private val tokenCounts = IntArray(3)
+
+    // Native token counts, not the number of UTF-8 chunks delivered downstream.
+    internal data class TokenCounts(val prompt: Int, val reused: Int, val generated: Int)
+
+    internal suspend fun lastTokenCounts() = operationMutex.withLock {
+        TokenCounts(tokenCounts[0], tokenCounts[1], tokenCounts[2])
+    }
 
     override fun stream(
         modelPath: String,
@@ -47,6 +55,7 @@ class LlamaCppInferenceEngine @Inject constructor() : LocalInferenceEngine {
                     throw IllegalStateException("无法加载本地推理库，请安装适合此设备的完整应用或切换到在线模式。", e)
                 }
             }
+            var completed = false
             try {
                 coroutineScope {
                     // A sibling can signal llama.cpp even while this thread is inside load/decode.
@@ -76,8 +85,11 @@ class LlamaCppInferenceEngine @Inject constructor() : LocalInferenceEngine {
                         cancellation.cancel()
                     }
                 }
+                // The watcher also signals cancel on normal cleanup. Only a successful,
+                // joined scope can commit its decoded prefix for the next collection.
+                completed = true
             } finally {
-                NativeLlama.finish(handle)
+                NativeLlama.finish(handle, completed, tokenCounts)
             }
         }
     }.flowOn(Dispatchers.IO)
@@ -87,6 +99,7 @@ class LlamaCppInferenceEngine @Inject constructor() : LocalInferenceEngine {
             if (handle != 0L) {
                 NativeLlama.destroy(handle)
                 handle = 0L
+                tokenCounts.fill(0)
             }
         }
     }
@@ -134,6 +147,6 @@ private object NativeLlama {
     )
     external fun next(handle: Long): ByteArray?
     external fun cancel(handle: Long)
-    external fun finish(handle: Long)
+    external fun finish(handle: Long, completed: Boolean, counts: IntArray)
     external fun destroy(handle: Long)
 }

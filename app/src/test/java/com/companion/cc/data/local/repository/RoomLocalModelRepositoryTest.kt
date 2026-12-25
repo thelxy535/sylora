@@ -107,6 +107,87 @@ class RoomLocalModelRepositoryTest {
     }
 
     @Test
+    fun `context is scoped to one model and survives repair without changing routing`() = runTest {
+        provider.file.writeBytes(gguf())
+        val active = repository.importModel(uri)
+        provider.file.writeBytes(gguf(version = 2))
+        val other = repository.importModel(uri)
+        settings.selectLocalModel(active.id)
+        try {
+            repository.setContextSize(other.id, 8192)
+            assertEquals(active, repository.getModel(active.id))
+            repository.setContextSize(active.id, 2048)
+            assertRejected { repository.setContextSize(active.id, 2049) }
+            assertRejected { repository.setContextSize("missing", 4096) }
+            val updated = active.copy(contextSize = 2048)
+            assertEquals(updated, repository.getModel(active.id))
+            assertEquals(other.copy(contextSize = 8192), repository.getModel(other.id))
+            assertTrue(File(active.filePath).delete())
+            provider.file.writeBytes(gguf())
+            assertEquals(updated, repository.importModel(uri))
+            assertEquals(active.id, settings.localModelIdFlow.first())
+        } finally {
+            settings.selectLocalModel(null)
+        }
+    }
+
+    @Test
+    fun `named and renamed shards are rejected even after a large tokenizer array`() = runTest {
+        provider.displayName = "chat-00001-of-00002.GGUF"
+        provider.file.writeBytes(gguf())
+        val named = assertRejected { repository.importModel(uri) { _, _ -> error("copy began") } }
+        assertTrue(named.contains("合并"))
+        provider.displayName = "renamed.gguf"
+        provider.file.writeBytes(gguf(fields = 2, capacity = 300_000) {
+            putString("tokenizer.ggml.tokens")
+            putInt(9).putInt(8).putLong(2)
+            putString("split.count")
+            putLong(265_000)
+            position(position() + 265_000)
+            putString("split.count")
+            putInt(2).putShort(2)
+        })
+        assertTrue(assertRejected { repository.importModel(uri) }.contains("分片"))
+        provider.file.writeBytes(gguf { putString("split.no"); putInt(4).putInt(1) })
+        assertTrue(assertRejected { repository.importModel(uri) }.contains("分片"))
+        assertTrue(directory.listFiles().isNullOrEmpty())
+        assertTrue(repository.observeModels().first().isEmpty())
+        assertNull(settings.localModelIdFlow.first())
+    }
+
+    @Test
+    fun `metadata values resembling split markers do not reject a single file`() = runTest {
+        val bytes = gguf(fields = 3) {
+            putString("general.name")
+            putInt(8)
+            putString("split.count")
+            putString("tokenizer.ggml.scores")
+            putInt(9).putInt(6).putLong(2).putFloat(1f).putFloat(0f)
+            putString("split.count")
+            putInt(2).putShort(1)
+        }
+        provider.file.writeBytes(bytes)
+        assertArrayEquals(bytes, File(repository.importModel(uri).filePath).readBytes())
+    }
+
+    @Test
+    fun `reject auxiliary and corrupt metadata without retaining a model or allocating from lengths`() = runTest {
+        provider.file.writeBytes(gguf { putString("general.type"); putInt(8); putString("adapter") })
+        assertTrue(assertRejected { repository.importModel(uri) }.contains("辅助文件"))
+        for (bytes in listOf(
+            gguf { putLong(-1) },
+            gguf { putString("general.name"); putInt(8).putLong(8000) },
+            gguf { putString("weights"); putInt(9).putInt(12).putLong(Long.MAX_VALUE) },
+            gguf { putString("split.count"); putInt(9) }
+        )) {
+            provider.file.writeBytes(bytes)
+            assertRejected { repository.importModel(uri) }
+        }
+        assertTrue(directory.listFiles().isNullOrEmpty())
+        assertTrue(repository.observeModels().first().isEmpty())
+    }
+
+    @Test
     fun `reject invalid header and impossible advertised sizes before copying`() = runTest {
         val invalid = listOf(
             byteArrayOf(71, 71, 85, 70),
@@ -150,18 +231,30 @@ class RoomLocalModelRepositoryTest {
         assertEquals(provider.file.length(), imported.sizeBytes)
     }
 
-    private suspend fun assertRejected(action: suspend () -> Unit) {
+    private suspend fun assertRejected(action: suspend () -> Unit): String {
         val failure = runCatching { action() }.exceptionOrNull()
         assertTrue("Expected a model error, got $failure", failure is LocalModelException)
+        return failure?.message.orEmpty()
     }
 
-    private fun gguf(version: Int = 3, tensors: Long = 1) = ByteBuffer.allocate(4096)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .put("GGUF".toByteArray()).putInt(version).putLong(tensors).putLong(1).array()
+    private fun ByteBuffer.putString(value: String) {
+        val bytes = value.toByteArray()
+        putLong(bytes.size.toLong()).put(bytes)
+    }
+
+    private fun gguf(
+        version: Int = 3,
+        tensors: Long = 1,
+        fields: Long = 1,
+        capacity: Int = 4096,
+        metadata: ByteBuffer.() -> Unit = { putString("general.architecture"); putInt(8); putString("llama") }
+    ) = ByteBuffer.allocate(capacity).order(ByteOrder.LITTLE_ENDIAN)
+        .put("GGUF".toByteArray()).putInt(version).putLong(tensors).putLong(fields).apply(metadata).array()
 
     class ModelDocumentProvider : ContentProvider() {
         lateinit var file: File
         var size: Long? = null
+        var displayName = "../other.gguf"
 
         override fun onCreate() = true
         override fun getType(uri: Uri) = "application/octet-stream"
@@ -170,7 +263,7 @@ class RoomLocalModelRepositoryTest {
             uri: Uri, projection: Array<out String>?, selection: String?,
             selectionArgs: Array<out String>?, sortOrder: String?
         ) = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
-            addRow(arrayOf("../other.gguf", this@ModelDocumentProvider.size))
+            addRow(arrayOf(displayName, this@ModelDocumentProvider.size))
         }
 
         override fun insert(uri: Uri, values: ContentValues?): Uri = error("read only")
