@@ -22,6 +22,7 @@ class VisualCustomizationCodec @Inject constructor(
         StoredCustomization(
             accentHex = customization.accentHex,
             effectsPreference = customization.effectsPreference.name,
+            dynamicBackground = customization.dynamicBackground,
             glassOpacity = customization.glassOpacity,
             backdrops = customization.backdrops.mapKeys { it.key.name }
                 .mapValues { (_, backdrop) ->
@@ -50,6 +51,7 @@ class VisualCustomizationCodec @Inject constructor(
         return VisualCustomization(
             accentHex = normalizeHex(stored.accentHex),
             effectsPreference = VisualEffectsPreference.fromStoredValue(stored.effectsPreference),
+            dynamicBackground = stored.dynamicBackground ?: true,
             glassOpacity = (stored.glassOpacity ?: VisualCustomization.DEFAULT_GLASS_OPACITY)
                 .coerceIn(0.28f, 0.88f),
             backdrops = backdrops.ifEmpty { VisualCustomization.default().backdrops }
@@ -88,6 +90,7 @@ class VisualCustomizationCodec @Inject constructor(
     private data class StoredCustomization(
         val accentHex: String? = null,
         val effectsPreference: String? = null,
+        val dynamicBackground: Boolean? = null,
         val glassOpacity: Float? = VisualCustomization.DEFAULT_GLASS_OPACITY,
         val backdrops: Map<String, StoredBackdrop>? = null
     )

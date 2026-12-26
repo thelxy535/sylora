@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 
 /** User images take precedence over the default glass marks. */
@@ -62,6 +63,7 @@ fun Avatar(
         avatarUrl?.takeIf { it.isNotBlank() }?.let {
             ImageRequest.Builder(context)
                 .data(it)
+                .networkCachePolicy(CachePolicy.DISABLED)
                 .crossfade(motion)
                 .build()
         }

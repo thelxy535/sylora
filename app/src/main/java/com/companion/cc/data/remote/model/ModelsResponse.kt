@@ -1,21 +1,8 @@
 package com.companion.cc.data.remote.model
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
+import com.google.gson.annotations.SerializedName
 
-/**
- * 模型列表响应
- */
-@Serializable
-data class ModelsResponse(
-    val data: List<ModelInfo>,
-    @SerialName("object") val objectType: String = "list"
-)
+/** Missing or incomplete entries are not proof that the service has a usable model. */
+data class ModelsResponse(@SerializedName("data") val data: List<ModelInfo?>?)
 
-@Serializable
-data class ModelInfo(
-    val id: String,
-    @SerialName("object") val objectType: String = "model",
-    val created: Long? = null,
-    val owned_by: String? = null
-)
+data class ModelInfo(@SerializedName("id") val id: String?)

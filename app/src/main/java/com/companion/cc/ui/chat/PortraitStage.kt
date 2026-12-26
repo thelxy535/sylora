@@ -66,7 +66,7 @@ private val PortraitSlot.label: String
         PortraitSlot.TIRED -> "疲惫"
     }
 
-private object LocalPortraitPicker : ActivityResultContracts.OpenDocument() {
+internal object LocalPortraitPicker : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE)
             .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
@@ -255,6 +255,7 @@ private fun PortraitDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     val hasNeutral = PortraitSlot.NEUTRAL in album.files
+    val wearingOutfit = album.wardrobe.selected != null
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var confirmRemoveAvatar by rememberSaveable { mutableStateOf(false) }
     V9PMDialogSurface(onDismissRequest = onDismiss) {
@@ -276,7 +277,7 @@ private fun PortraitDialog(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            if (hasNeutral || album.avatar != null) {
+            if (hasNeutral || album.avatar != null || wearingOutfit) {
                 Row(
                     Modifier.fillMaxWidth().toggleable(album.visible, enabled = !busy, role = Role.Switch,
                         onValueChange = onVisible),
@@ -285,6 +286,10 @@ private fun PortraitDialog(
                     Text("聊天时显示形象", modifier = Modifier.weight(1f))
                     Switch(checked = album.visible, onCheckedChange = null, enabled = !busy)
                 }
+            }
+            if (wearingOutfit) {
+                Text("当前穿戴了衣橱服装。取消穿戴后，聊天中才会使用这里的立绘或动态形象。",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             Text("Live2D 动态形象", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
             val supported = android.os.Process.is64Bit()

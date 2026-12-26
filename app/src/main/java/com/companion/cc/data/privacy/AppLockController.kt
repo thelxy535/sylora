@@ -1,6 +1,5 @@
 package com.companion.cc.data.privacy
 
-import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
@@ -34,7 +33,7 @@ class AppLockController @Inject constructor(
     fun hasFingerprint(): Boolean {
         val manager = fingerprintManager() ?: return false
         return runCatching {
-                    manager.isHardwareDetected && manager.hasEnrolledFingerprints()
+            manager.isHardwareDetected && manager.hasEnrolledFingerprints()
         }.getOrDefault(false)
     }
 
@@ -57,58 +56,48 @@ class AppLockController @Inject constructor(
         cancellationSignal = null
     }
 
-    fun authenticate(activity: Activity, onResult: (AppLockAuthResult) -> Unit) {
+    fun authenticate(onResult: (AppLockAuthResult) -> Unit) {
         if (!isDeviceSecure()) {
             onResult(AppLockAuthResult.Failed("请先在系统设置中设置锁屏密码或生物识别"))
             return
         }
         val method = usableMethod()
-        if (method == AppLockMethod.BIOMETRIC_OR_DEVICE && hasFingerprint()) {
-            val manager = fingerprintManager()
+        val manager = if (method == AppLockMethod.BIOMETRIC_OR_DEVICE) fingerprintManager() else null
+        if (manager != null) {
             val signal = CancellationSignal()
             cancellationSignal = signal
             val handler = Handler(Looper.getMainLooper())
-            manager?.authenticate(
-                null,
-                signal,
-                0,
-                object : FingerprintManager.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(
-                        result: FingerprintManager.AuthenticationResult?
+            val callback = object : FingerprintManager.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: FingerprintManager.AuthenticationResult?) {
+                    if (cancellationSignal !== signal || signal.isCanceled) return
+                    cancellationSignal = null
+                    onResult(AppLockAuthResult.Authenticated)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    if (cancellationSignal !== signal || signal.isCanceled) return
+                    cancellationSignal = null
+                    if (errorCode == FingerprintManager.FINGERPRINT_ERROR_CANCELED ||
+                        errorCode == FingerprintManager.FINGERPRINT_ERROR_USER_CANCELED
                     ) {
-                        if (cancellationSignal !== signal || signal.isCanceled) return
-                        cancellationSignal = null
-                        onResult(AppLockAuthResult.Authenticated)
+                        onResult(AppLockAuthResult.Failed("已取消解锁"))
+                    } else {
+                        requestDeviceCredential(onResult)
                     }
-
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        if (cancellationSignal !== signal || signal.isCanceled) return
-                        cancellationSignal = null
-                        if (errorCode == FingerprintManager.FINGERPRINT_ERROR_CANCELED ||
-                            errorCode == FingerprintManager.FINGERPRINT_ERROR_USER_CANCELED
-                        ) {
-                            onResult(AppLockAuthResult.Failed("已取消解锁"))
-                            return
-                        }
-                        val intent = deviceCredentialIntent()
-                        if (intent != null) {
-                            onResult(AppLockAuthResult.FallbackToDeviceCredential(intent))
-                        } else {
-                            onResult(AppLockAuthResult.Failed("身份验证不可用，已保持锁定"))
-                        }
-                    }
-
-                    override fun onAuthenticationFailed() {
-                        // Stay locked; the system keeps the sensor open for a retry.
-                    }
-                },
-                handler
-            ) ?: onResult(
-                deviceCredentialIntent()?.let { AppLockAuthResult.FallbackToDeviceCredential(it) }
-                    ?: AppLockAuthResult.Failed("身份验证不可用，已保持锁定")
-            )
-            return
+                }
+            }
+            try {
+                manager.authenticate(null, signal, 0, callback, handler)
+                return
+            } catch (_: SecurityException) {
+                cancel()
+            }
         }
+        requestDeviceCredential(onResult)
+    }
+
+    fun requestDeviceCredential(onResult: (AppLockAuthResult) -> Unit) {
+        cancel()
         val intent = deviceCredentialIntent()
         if (intent != null) {
             onResult(AppLockAuthResult.FallbackToDeviceCredential(intent))

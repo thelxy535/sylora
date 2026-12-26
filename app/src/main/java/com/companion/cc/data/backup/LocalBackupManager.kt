@@ -8,6 +8,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -29,6 +31,7 @@ class LocalBackupManager @Inject constructor(
     private val currentUserProvider: CurrentUserProvider
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val snapshotLock = Mutex()
 
     /** Periodic local snapshot; returns metadata only after a verified write. */
     suspend fun backupNow(): BackupMeta = withContext(Dispatchers.IO) {
@@ -48,6 +51,9 @@ class LocalBackupManager @Inject constructor(
         password: CharArray?,
         useDeviceKey: Boolean
     ): ManualArchive = withContext(Dispatchers.IO) {
+        if (password != null && password.size < BackupFormat.MIN_PASSWORD_LENGTH) {
+            throw BackupException("备份口令至少需要 ${BackupFormat.MIN_PASSWORD_LENGTH} 位")
+        }
         val ownerId = currentUserProvider.requireUserId()
         val exportJson = exportDataUseCase()
         val exportData = decodeExport(exportJson)
@@ -55,7 +61,7 @@ class LocalBackupManager @Inject constructor(
 
         val createdAt = System.currentTimeMillis()
         val protection = when {
-            password != null && password.isNotEmpty() -> BackupFormat.PROTECTION_PASSWORD
+            password != null -> BackupFormat.PROTECTION_PASSWORD
             useDeviceKey -> BackupFormat.PROTECTION_DEVICE
             else -> BackupFormat.PROTECTION_NONE
         }
@@ -90,7 +96,22 @@ class LocalBackupManager @Inject constructor(
         )
     }
 
-    private suspend fun createBackup(kind: String): BackupMeta {
+    // Manual, periodic and pre-update snapshots share the same directory and retention policy.
+    private suspend fun createBackup(kind: String): BackupMeta = snapshotLock.withLock {
+        try {
+            val stored = writeVerifiedSnapshot(kind)
+            preferences.recordBackupResult(stored.createdAt, null)
+            stored
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val message = (error as? BackupException)?.message ?: "无法创建本地备份，请检查数据和存储空间"
+            preferences.recordBackupResult(System.currentTimeMillis(), message)
+            throw error
+        }
+    }
+
+    private suspend fun writeVerifiedSnapshot(kind: String): BackupMeta {
         val ownerId = currentUserProvider.requireUserId()
         val exportJson = exportDataUseCase()
         val exportData = decodeExport(exportJson)
@@ -100,28 +121,20 @@ class LocalBackupManager @Inject constructor(
         val estimatedBytes = exportJson.length.toLong() * 2L + MIN_FREE_RESERVE_BYTES
         val freeBytes = store.freeBytes()
         if (freeBytes in 1 until estimatedBytes) {
-            fail(createdAt, "存储空间不足，无法创建本地备份")
+            throw BackupStorageException("存储空间不足，无法创建本地备份")
         }
 
         val name = BackupPolicy.archiveName(kind, createdAt)
-        val archive = try {
-            codec.seal(
-                exportJson = exportJson,
-                ownerId = ownerId,
-                password = null,
-                useDeviceKey = true,
-                createdAt = createdAt
-            )
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: BackupException) {
-            fail(createdAt, error.message ?: "本机安全密钥不可用，无法创建加密备份")
-        } catch (error: Exception) {
-            fail(createdAt, "创建本地备份失败：${error.message ?: "未知错误"}")
-        }
+        val archive = codec.seal(
+            exportJson = exportJson,
+            ownerId = ownerId,
+            password = null,
+            useDeviceKey = true,
+            createdAt = createdAt
+        )
 
         if (currentUserProvider.requireUserId() != ownerId) {
-            fail(createdAt, "备份期间账户已切换，已取消写入")
+            throw BackupStorageException("备份期间账户已切换，已取消写入")
         }
 
         val meta = BackupMeta(
@@ -134,30 +147,16 @@ class LocalBackupManager @Inject constructor(
             characterCount = exportData.characters.size,
             memoryCapsuleCount = exportData.memoryCapsules.size
         )
-        val stored = try {
-            store.write(name, archive, meta)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: BackupException) {
-            fail(createdAt, error.message ?: "无法写入本地备份")
-        } catch (error: Exception) {
-            fail(createdAt, "无法写入本地备份：${error.message ?: "未知错误"}")
-        }
-
+        val stored = store.write(name, archive, meta)
         try {
             verifyStoredArchive(name, exportJson, ownerId)
             if (currentUserProvider.requireUserId() != ownerId) {
                 throw BackupStorageException("备份期间账户已切换，已删除本次备份")
             }
             store.prune(kind, BackupPolicy.retentionKeep(kind), ownerId)
-            preferences.recordBackupResult(createdAt, null)
-        } catch (error: CancellationException) {
-            store.delete(name)
-            throw error
         } catch (error: Exception) {
             store.delete(name)
-            val message = error.message ?: "备份校验失败"
-            fail(createdAt, message)
+            throw error
         }
         return stored
     }
@@ -194,11 +193,6 @@ class LocalBackupManager @Inject constructor(
             throw BackupStorageException("导出数据版本不受支持，已取消备份")
         }
         return exportData
-    }
-
-    private fun fail(createdAt: Long, message: String): Nothing {
-        preferences.recordBackupResult(createdAt, message)
-        throw BackupStorageException(message)
     }
 
     private companion object {

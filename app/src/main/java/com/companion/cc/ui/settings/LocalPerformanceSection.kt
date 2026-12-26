@@ -36,6 +36,7 @@ import com.companion.cc.ui.components.V9PMActionButton
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,7 +71,8 @@ internal class LocalPerformanceViewModel @Inject constructor(
     fun start(model: LocalModel) {
         if (state == BenchmarkState.Running) return
         state = BenchmarkState.Running
-        test = viewModelScope.launch {
+        // Enter the cancellation handler before the user can dismiss the section or switch models.
+        test = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             state = try {
                 BenchmarkState.Complete(model, engine.benchmark(model))
             } catch (e: CancellationException) {

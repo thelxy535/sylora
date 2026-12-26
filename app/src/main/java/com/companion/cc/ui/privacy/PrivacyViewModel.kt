@@ -1,5 +1,7 @@
 package com.companion.cc.ui.privacy
 
+import androidx.work.await
+import com.companion.cc.data.backup.BackupFormat
 import com.companion.cc.data.backup.BackupMeta
 import com.companion.cc.data.backup.BackupRestoreUseCase
 import com.companion.cc.data.backup.LocalBackupManager
@@ -37,7 +39,6 @@ class PrivacyViewModel @Inject constructor(
     val appLockMethod = preferences.appLockMethod
     val hideNotificationContent = preferences.hideNotificationContent
     val periodicBackupEnabled = preferences.periodicBackupEnabled
-    val lastBackupAt = preferences.lastBackupAt
     val lastBackupError = preferences.lastBackupError
 
     private val _busy = MutableStateFlow(false)
@@ -70,7 +71,8 @@ class PrivacyViewModel @Inject constructor(
                 _message.value = null
                 consumePendingExport()
                 clearPendingRestore()
-                refreshSuspend()
+                // WorkManager and the pre-install snapshot can change the list while settings stays open.
+                preferences.lastBackupAt.collectLatest { refreshSuspend() }
             }
         }
     }
@@ -96,9 +98,23 @@ class PrivacyViewModel @Inject constructor(
     }
 
     fun setPeriodicBackupEnabled(enabled: Boolean) {
+        if (_busy.value || enabled == periodicBackupEnabled.value) return
+        _busy.value = true
         preferences.setPeriodicBackupEnabled(enabled)
-        scheduler.sync()
-        _message.value = if (enabled) "已安排每 24 小时本地加密备份" else "已停止定期本地备份"
+        viewModelScope.launch {
+            try {
+                scheduler.sync().await()
+                _message.value = if (enabled) "已安排每 24 小时本地加密备份" else "已停止定期本地备份"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The worker also checks this flag, so a failed cancellation cannot enable backups.
+                preferences.setPeriodicBackupEnabled(false)
+                _message.value = if (enabled) "无法安排定期备份，请稍后重试" else "已关闭备份，系统任务暂未移除"
+            } finally {
+                _busy.value = false
+            }
+        }
     }
 
     fun backupNow() {
@@ -108,7 +124,13 @@ class PrivacyViewModel @Inject constructor(
         }
     }
 
-    fun exportEncrypted(passphrase: String) = export(passphrase)
+    fun exportEncrypted(passphrase: String) {
+        if (passphrase.length < BackupFormat.MIN_PASSWORD_LENGTH || passphrase.isBlank()) {
+            reportError("口令至少需要 ${BackupFormat.MIN_PASSWORD_LENGTH} 位，不能全为空白")
+            return
+        }
+        export(passphrase)
+    }
 
     fun exportPlain() = export(null)
 
@@ -154,13 +176,14 @@ class PrivacyViewModel @Inject constructor(
 
     fun clearPendingRestore() {
         _pendingRestore.value = null
+        _message.value = null
     }
 
     fun restoreArchive(archiveText: String, passphrase: String?, migrate: Boolean) {
         if (archiveText !== _pendingRestore.value) return
         _pendingRestore.value = null
         val password = passphrase?.takeIf { it.isNotEmpty() }?.toCharArray()
-        launchAction {
+        launchAction(refresh = true) {
             try {
                 val outcome = restoreUseCase.restoreArchive(archiveText, password, allowOwnerRebind = migrate)
                 outcomeMessage(outcome)
@@ -171,21 +194,21 @@ class PrivacyViewModel @Inject constructor(
     }
 
     fun restoreLocalBackup(name: String) {
-        launchAction { outcomeMessage(restoreUseCase.restoreLocalBackup(name)) }
+        launchAction(refresh = true) { outcomeMessage(restoreUseCase.restoreLocalBackup(name)) }
     }
 
     fun restoreTrash(name: String) {
-        launchAction { outcomeMessage(restoreUseCase.restoreTrash(name)) }
+        launchAction(refresh = true) { outcomeMessage(restoreUseCase.restoreTrash(name)) }
     }
 
     fun deleteBackup(name: String) {
-        launchAction {
+        launchAction(refresh = true) {
             if (restoreUseCase.deleteLocalBackup(name)) "本地备份已删除" else "无法删除该备份"
         }
     }
 
     fun deleteTrash(name: String) {
-        launchAction {
+        launchAction(refresh = true) {
             if (restoreUseCase.deleteTrash(name)) "回收站快照已删除" else "无法删除该快照"
         }
     }
@@ -197,6 +220,7 @@ class PrivacyViewModel @Inject constructor(
     fun consumePendingExport() {
         documentRequested = false
         _pendingExport.value = null
+        _message.value = null
     }
 
     fun clearMessage() {
@@ -207,7 +231,7 @@ class PrivacyViewModel @Inject constructor(
         is RestoreOutcome.Success -> buildString {
             append("恢复完成：${outcome.messagesImported} 条消息、${outcome.charactersImported} 个角色")
             if (outcome.memoryCapsulesImported > 0) {
-                append("、${outcome.memoryCapsulesImported} 段记忆")
+                append("、${outcome.memoryCapsulesImported} 个记忆胶囊，新增 ${outcome.memoriesImported} 条记忆")
             }
             if (outcome.skipped > 0) append("；跳过已存在的消息或角色 ").append(outcome.skipped).append(" 条")
             if (outcome.rebound) append("；已迁移到当前本地身份")
@@ -217,9 +241,9 @@ class PrivacyViewModel @Inject constructor(
     }
 
     private var actionOwner: String? = null
-    private fun launchAction(block: suspend () -> String) {
+    private fun launchAction(refresh: Boolean = false, block: suspend () -> String) {
         if (_busy.value) return
-        val owner = account ?: return
+        val owner = account ?: return reportError("正在读取当前账户，请稍后重试")
         actionOwner = owner
         _busy.value = true
         viewModelScope.launch {
@@ -234,7 +258,7 @@ class PrivacyViewModel @Inject constructor(
                 }
                 if (account == owner) {
                     _message.value = result
-                    refreshSuspend()
+                    if (refresh) refreshSuspend()
                 } else {
                     consumePendingExport()
                     clearPendingRestore()

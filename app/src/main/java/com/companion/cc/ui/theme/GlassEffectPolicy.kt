@@ -53,6 +53,10 @@ data class GlassEffectEnvironment(
 object GlassEffectPolicy {
     private const val MIN_IMMERSIVE_GLASS_SDK = 31
 
+    internal fun allowCoreMotion(tier: GlassEffectTier, environment: GlassEffectEnvironment): Boolean =
+        tier != GlassEffectTier.STEADY && environment.areSystemAnimationsEnabled &&
+            !environment.isPowerSaveMode && !environment.isLowRamDevice
+
     fun resolve(
         preference: VisualEffectsPreference,
         environment: GlassEffectEnvironment

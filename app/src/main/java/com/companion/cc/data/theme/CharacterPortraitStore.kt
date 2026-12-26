@@ -120,7 +120,7 @@ class CharacterPortraitStore @Inject constructor(
                     }
                 }
             }
-            if (slot != null) validate(pending) else {
+            if (slot != null) validateLocalImage(pending) else {
                 AvatarSession.open(pending).use { session ->
                     val preview = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
                     try {
@@ -183,31 +183,6 @@ class CharacterPortraitStore @Inject constructor(
         }
     }
 
-    internal fun validate(file: File) {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        val width = bounds.outWidth
-        val height = bounds.outHeight
-        requireImage(bounds.outMimeType in MIME_TYPES && width > 0 && height > 0) { "请选择可读取的 PNG、WebP 或 JPEG 图片" }
-        requireImage(maxOf(width, height) <= 8192 && width.toLong() * height <= 24_000_000L) {
-            "图片过大，请缩小到 2400 万像素以内，长边不超过 8192 像素"
-        }
-        // Bounds alone also succeed on truncated headers. Decode a small sample before replacing.
-        val bitmap = if (Build.VERSION.SDK_INT >= 28) {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.setTargetSampleSize(maxOf(width, height).div(512).coerceAtLeast(1))
-            }
-        } else {
-            bounds.inJustDecodeBounds = false
-            while (maxOf(width, height) / bounds.inSampleSize.coerceAtLeast(1) > 1024) {
-                bounds.inSampleSize = bounds.inSampleSize.coerceAtLeast(1) * 2
-            }
-            requireNotNull(BitmapFactory.decodeFile(file.path, bounds)) { "无法读取图片，请换一张试试" }
-        }
-        bitmap.recycle()
-    }
-
     internal companion object {
         const val MAX_BYTES = 12L * 1024 * 1024
         val MIME_TYPES = listOf("image/png", "image/webp", "image/jpeg")
@@ -216,4 +191,31 @@ class CharacterPortraitStore @Inject constructor(
         private const val HIDDEN = ".hidden"
         private const val PENDING = ".pending"
     }
+}
+
+/** Bounds alone also succeed on truncated headers. Decode a sample before replacing any local image. */
+internal fun validateLocalImage(file: File) {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    requireImage(bounds.outMimeType in CharacterPortraitStore.MIME_TYPES && width > 0 && height > 0) {
+        "请选择可读取的 PNG、WebP 或 JPEG 图片"
+    }
+    requireImage(maxOf(width, height) <= 8192 && width.toLong() * height <= 24_000_000L) {
+        "图片过大，请缩小到 2400 万像素以内，长边不超过 8192 像素"
+    }
+    val bitmap = if (Build.VERSION.SDK_INT >= 28) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSampleSize(maxOf(width, height).div(512).coerceAtLeast(1))
+        }
+    } else {
+        bounds.inJustDecodeBounds = false
+        while (maxOf(width, height) / bounds.inSampleSize.coerceAtLeast(1) > 1024) {
+            bounds.inSampleSize = bounds.inSampleSize.coerceAtLeast(1) * 2
+        }
+        requireNotNull(BitmapFactory.decodeFile(file.path, bounds)) { "无法读取图片，请换一张试试" }
+    }
+    bitmap.recycle()
 }

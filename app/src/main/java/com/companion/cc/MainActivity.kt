@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
             val themeMode by settingsManager.themeModeFlow.collectAsState(initial = "dark")
             val fontSize by settingsManager.fontSizeFlow.collectAsState(initial = "medium")
             val material by settingsManager.materialStyleFlow.collectAsState(initial = "GLASS")
+            val simple by settingsManager.simpleMaterialFlow.collectAsState(initial = false)
             val tactileIntensity by settingsManager.tactileIntensityFlow.collectAsState(
                 initial = com.companion.cc.ui.theme.TactileIntensityPreference.SYSTEM
             )
@@ -108,7 +109,10 @@ class MainActivity : ComponentActivity() {
                     preferences = privacyPreferences
                 ) {
                     androidx.compose.runtime.CompositionLocalProvider(
-                        com.companion.cc.ui.theme.LocalMatteSurfaces provides (material == "MATTE")
+                        com.companion.cc.ui.theme.LocalSimpleMaterial provides simple,
+                        com.companion.cc.ui.theme.LocalSurfaceMaterial provides
+                            (com.companion.cc.ui.designsystem.MaterialStyle.entries.firstOrNull { it.name == material }
+                                ?: com.companion.cc.ui.designsystem.MaterialStyle.GLASS)
                     ) {
                         CCApp(
                             themeMode = themeMode,

@@ -37,7 +37,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -47,10 +46,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import com.companion.cc.ui.designsystem.AuroraDuration
 import com.companion.cc.ui.designsystem.smoothCorner
-import com.companion.cc.ui.designsystem.MaterialStyle
+import com.companion.cc.ui.designsystem.materialBacking
 import com.companion.cc.ui.designsystem.auroraMotionEnabled
 import com.companion.cc.ui.designsystem.bubbleLongPress
-import com.companion.cc.ui.designsystem.materialSurface
 import com.companion.cc.ui.designsystem.pressableV5
 import com.companion.cc.ui.chat.components.EmoMiniBar
 import com.companion.cc.ui.designsystem.AuroraDay
@@ -68,6 +66,7 @@ import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.chat.dialogueBubbles
 import com.companion.cc.ui.theme.FluxImmersiveBackdrop
 import com.companion.cc.domain.model.EmotionalState
+import com.companion.cc.domain.model.CharacterAvatarResolver
 import com.companion.cc.domain.model.ResolvedCharacterAvatar
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
@@ -194,12 +193,9 @@ fun NaturalChatScreen(
     // 新功能状态
     // V9PM 状态本地化：emotionalState 由 EmoMiniBar 内部收集（重组局部化）
     // V9PM 状态本地化：conversationStats 由 EmotionalStatsDialog 内部收集
-    val isListening by viewModel.isListening.collectAsState()
+    val isListening by viewModel.isListening.collectAsStateWithLifecycle()
+    val isSpeaking by viewModel.voiceManager.isSpeaking.collectAsStateWithLifecycle()
     val autoPlay by viewModel.autoPlayTTS.collectAsStateWithLifecycle()
-    val materialName by viewModel.materialStyle.collectAsStateWithLifecycle()
-    val material = remember(materialName) {
-        MaterialStyle.entries.firstOrNull { it.name == materialName } ?: MaterialStyle.GLASS
-    }
 
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember(owner, companionId) { SnackbarHostState() }
@@ -231,7 +227,10 @@ fun NaturalChatScreen(
         companions.find { it.id == companionId } ?: companions[0]
     }
 
-    val avatar = remember(companionAvatar, companion) { ResolvedCharacterAvatar(companionAvatar, companion.emoji) }
+    val avatar = remember(character, companionAvatar, companion) {
+        character?.let { CharacterAvatarResolver.resolve(it, companionAvatar) }
+            ?: ResolvedCharacterAvatar(companionAvatar, companion.emoji)
+    }
 
     // 错误提示（可重试的错误带重试按钮）
     LaunchedEffect(error) {
@@ -263,6 +262,9 @@ fun NaturalChatScreen(
         latestStreamingMessageId = latestStreamingMessageId,
         isLoading = isLoading,
         shouldShowTyping = shouldShowTyping,
+        listening = isListening,
+        speaking = isSpeaking && voice.manager.foreground === voice,
+        drafting = inputText.isNotBlank(),
         isOffline = isOffline,
         isLocalModel = isLocalModel,
         onNavigateBack = onNavigateBack,
@@ -327,7 +329,6 @@ fun NaturalChatScreen(
                     enabled = !characterMissing && character != null,
                     showVoiceButton = true,
                     isListening = isListening,
-                    material = material,
                     immersive = immersive
                 )
         }
@@ -586,6 +587,9 @@ internal fun ChatConversation(
     onMessageLongPress: (Message) -> Unit,
     snackbarHostState: SnackbarHostState,
     onTraceClick: (() -> Unit)? = null,
+    listening: Boolean = false,
+    speaking: Boolean = false,
+    drafting: Boolean = false,
     focusId: String? = null,
     quotes: Map<String, Message> = emptyMap(),
     onLocate: ((String) -> Unit)? = null,
@@ -745,6 +749,9 @@ internal fun ChatConversation(
                     panel = portrait,
                     emotion = emotion,
                     replying = shouldShowTyping,
+                    listening = listening,
+                    speaking = speaking,
+                    drafting = drafting,
                     latest = currentTurn,
                     stream = stream,
                     onMessageLongPress = onMessageLongPress,
@@ -989,8 +996,8 @@ private fun MessageBubble(
         verticalAlignment = Alignment.Bottom
     ) {
         val userBubble = if (isUser) {
-            val fill = visualTheme.tokens.accent.copy(alpha = 0.09f).compositeOver(visualTheme.tokens.glass.compactFill)
-            Modifier.clip(RoundedCornerShape(22.dp, 22.dp, 5.dp, 22.dp)).background(fill)
+            Modifier.clip(RoundedCornerShape(22.dp, 22.dp, 5.dp, 22.dp)).materialBacking()
+                .background(visualTheme.tokens.accent.copy(alpha = .09f))
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         } else Modifier
         val width = if (isUser) LocalConfiguration.current.screenWidthDp.dp * AuroraChatTokens.MessageWidthFraction else 560.dp
@@ -1020,7 +1027,7 @@ private fun MessageBubble(
                 val paragraphs = remember(visibleDialogue) { dialogueBubbles(visibleDialogue) }
                 paragraphs.forEach { paragraph ->
                     Box(Modifier.clip(RoundedCornerShape(5.dp, 20.dp, 20.dp, 20.dp))
-                        .background(visualTheme.tokens.glass.compactFill).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        .materialBacking().padding(horizontal = 14.dp, vertical = 10.dp)) {
                         MarkdownText(text = paragraph, color = colors.onSurface)
                     }
                 }
@@ -1107,7 +1114,6 @@ internal fun ChatInputBar(
     selectedImageUri: Uri? = null,
     onClearImage: () -> Unit = {},
     isListening: Boolean = false,
-    material: MaterialStyle = MaterialStyle.GLASS,
     immersive: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1117,7 +1123,7 @@ internal fun ChatInputBar(
     val canSend = enabled && allowSend && (message.isNotBlank() || selectedImageUri != null)
     var focused by remember { mutableStateOf(false) }
     val lineHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
-    ComposerFrame(material, focused) {
+    ComposerFrame(focused) {
         if (selectedImageUri != null) ImagePreview(imageUri = selectedImageUri, onClear = onClearImage)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             if (showImageButton || showVoiceButton) {
@@ -1188,17 +1194,11 @@ internal fun ChatInputBar(
 }
 
 @Composable
-private fun ComposerFrame(material: MaterialStyle, focused: Boolean, content: @Composable ColumnScope.() -> Unit) {
-    val tokens = LocalVisualTheme.current.tokens
-    val shape = RoundedCornerShape(28.dp)
-    val modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-    if (material == MaterialStyle.GLASS) {
-        GlassSurface(modifier = modifier, shape = shape, contentPadding = PaddingValues(4.dp),
-            borderOverride = if (focused) tokens.accent else null) {
-            Column(content = content)
-        }
-    } else {
-        Column(modifier.materialSurface(material, tokens.backdrop.isDark, shape).padding(4.dp), content = content)
+private fun ComposerFrame(focused: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    GlassSurface(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(28.dp), contentPadding = PaddingValues(4.dp),
+        borderOverride = if (focused) LocalVisualTheme.current.tokens.accent else null) {
+        Column(content = content)
     }
 }
 

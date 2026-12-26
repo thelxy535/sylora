@@ -66,9 +66,9 @@ class BackupFileStore(private val root: File) {
 
     fun delete(name: String): Boolean {
         if (!BackupPolicy.safeArchiveName(name)) return false
-        val deleted = File(root, name).delete()
+        if (!File(root, name).delete()) return false
         metaFile(name).delete()
-        return deleted
+        return true
     }
 
     fun prune(kind: String, keep: Int, ownerId: String) {

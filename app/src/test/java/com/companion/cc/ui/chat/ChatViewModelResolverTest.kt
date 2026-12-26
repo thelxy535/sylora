@@ -96,7 +96,6 @@ class ChatViewModelResolverTest {
         whenever(mockSettingsManager.baseUrlFlow).thenReturn(flowOf("https://example.invalid"))
         wheneverBlocking { settings.isConversationMuted(any(), any()) }.thenReturn(true)
         whenever(mockSettingsManager.localModelIdFlow).thenReturn(localModelId)
-        whenever(mockSettingsManager.materialStyleFlow).thenReturn(flowOf("GLASS"))
         whenever(mockSettingsManager.userAvatarFlow).thenReturn(flowOf(null))
         whenever(mockSettingsManager.getCompanionAvatarFlow(any())).thenReturn(flowOf(null))
 

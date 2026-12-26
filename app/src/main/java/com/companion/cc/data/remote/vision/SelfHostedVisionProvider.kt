@@ -13,6 +13,7 @@ import com.companion.cc.util.Logger
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -46,6 +47,7 @@ class SelfHostedVisionProvider @Inject constructor(
         }
 
     private val httpClient = OkHttpClient.Builder()
+        .followRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .readTimeout(280, TimeUnit.SECONDS)
@@ -73,12 +75,13 @@ class SelfHostedVisionProvider @Inject constructor(
                 .post(requestBody)
                 .build()
 
+            if (settingsManager.localModelIdFlow.first() != null || settingsManager.visionServiceModeFlow.first() != "SELF_HOSTED") {
+                return@withContext Result.failure(VisionError.ApiError("视觉服务已更改，配对码未发送。"))
+            }
             httpClient.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        VisionError.ApiError(pairErrorMessage(response.code), response.code.toString())
-                    )
+                    return@withContext Result.failure(VisionError.ApiError(pairErrorMessage(response.code), response.code.toString()))
                 }
 
                 val token = gson.fromJson(body, PairResponse::class.java)?.deviceToken
@@ -86,17 +89,19 @@ class SelfHostedVisionProvider @Inject constructor(
                     return@withContext Result.failure(VisionError.ApiError("服务器未返回设备令牌"))
                 }
 
+                // Pairing stores credentials only. The user may have selected a different service meanwhile.
                 settingsManager.saveSelfHostedDeviceToken(token)
-                settingsManager.saveVisionServiceMode("SELF_HOSTED")
                 Result.success(Unit)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: VisionError) {
             Result.failure(error)
-        } catch (error: SecurityException) {
-            Logger.e(TAG, "自建视觉服务令牌保存失败", error)
+        } catch (_: SecurityException) {
+            Logger.e(TAG, "自建视觉服务令牌保存失败")
             Result.failure(VisionError.ApiError("无法安全保存设备令牌，请检查设备安全设置后重试"))
-        } catch (error: Exception) {
-            Logger.e(TAG, "自建视觉服务配对失败", error)
+        } catch (_: Exception) {
+            Logger.e(TAG, "自建视觉服务配对失败")
             Result.failure(VisionError.NetworkError("无法连接自建视觉服务"))
         }
     }
@@ -134,6 +139,10 @@ class SelfHostedVisionProvider @Inject constructor(
                 .post(requestBody)
                 .build()
 
+            if (settingsManager.localModelIdFlow.first() != null ||
+                settingsManager.visionServiceModeFlow.first() != "SELF_HOSTED" ||
+                settingsManager.selfHostedDeviceTokenFlow.first() != token
+            ) throw VisionError.ApiError("视觉服务已更改，图片未发送。")
             httpClient.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -150,10 +159,12 @@ class SelfHostedVisionProvider @Inject constructor(
             }
         } catch (error: VisionError) {
             throw error
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: java.net.SocketTimeoutException) {
             throw VisionError.Timeout("自建视觉服务处理超时，请稍后重试")
-        } catch (error: Exception) {
-            Logger.e(TAG, "自建视觉服务分析失败", error)
+        } catch (_: Exception) {
+            Logger.e(TAG, "自建视觉服务分析失败")
             throw VisionError.NetworkError("自建视觉服务暂时不可用")
         }
     }

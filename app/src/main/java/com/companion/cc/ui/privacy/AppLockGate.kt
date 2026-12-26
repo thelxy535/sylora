@@ -1,6 +1,7 @@
 package com.companion.cc.ui.privacy
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.data.privacy.AppLockAuthResult
 import com.companion.cc.data.privacy.AppLockController
 import com.companion.cc.data.privacy.AppLockMethod
+import com.companion.cc.data.privacy.AppLockPolicy
 import com.companion.cc.data.privacy.PrivacyPreferences
 
 private const val LOCKED_CONTENT_STATE_KEY = "privacy_locked_content"
@@ -60,6 +63,7 @@ fun PrivacyLockGate(
     val context = LocalContext.current
     val activity = context as? Activity
     val enabled by preferences.appLockEnabled.collectAsStateWithLifecycle()
+    val method by preferences.appLockMethod.collectAsStateWithLifecycle()
     var locked by remember { mutableStateOf(enabled) }
     var authenticating by remember { mutableStateOf(false) }
     var externalAuthInProgress by remember { mutableStateOf(false) }
@@ -101,8 +105,7 @@ fun PrivacyLockGate(
             if (event == Lifecycle.Event.ON_STOP) {
                 // A credential prompt is a separate activity: do not relock while
                 // waiting for its result, or the result would trigger a second prompt.
-                if (enabled &&
-                    activity?.isChangingConfigurations != true &&
+                if (AppLockPolicy.shouldRelockOnStop(enabled, activity?.isChangingConfigurations == true) &&
                     !externalAuthInProgress
                 ) {
                     controller.cancel()
@@ -140,34 +143,34 @@ fun PrivacyLockGate(
         }
     }
 
-    fun requestUnlock() {
-        val currentActivity = activity ?: return
-        if (authenticating || externalAuthInProgress) return
-        if (controller.usableMethod() == null) {
-            locked = true
-            message = "请先在系统设置中设置锁屏密码或生物识别"
-            return
-        }
-        authenticating = true
-        message = null
-        controller.authenticate(currentActivity) { result ->
-            when (result) {
-                AppLockAuthResult.Authenticated -> {
-                    authenticating = false
-                    locked = false
-                    message = null
-                }
-                is AppLockAuthResult.Failed -> {
-                    authenticating = false
-                    locked = true
-                    message = result.message
-                }
-                is AppLockAuthResult.FallbackToDeviceCredential -> {
-                    externalAuthInProgress = true
+    fun handleAuthentication(result: AppLockAuthResult) {
+        authenticating = false
+        when (result) {
+            AppLockAuthResult.Authenticated -> {
+                locked = false
+                message = null
+            }
+            is AppLockAuthResult.Failed -> message = result.message
+            is AppLockAuthResult.FallbackToDeviceCredential -> {
+                externalAuthInProgress = true
+                try {
                     credentialLauncher.launch(result.intent)
+                } catch (_: ActivityNotFoundException) {
+                    externalAuthInProgress = false
+                    message = "系统锁屏验证不可用，已保持锁定"
+                } catch (_: SecurityException) {
+                    externalAuthInProgress = false
+                    message = "系统未允许锁屏验证，已保持锁定"
                 }
             }
         }
+    }
+
+    fun requestUnlock() {
+        if (authenticating || externalAuthInProgress) return
+        authenticating = true
+        message = null
+        controller.authenticate(::handleAuthentication)
     }
 
     LaunchedEffect(locked, enabled, lifecycleState) {
@@ -211,7 +214,11 @@ fun PrivacyLockGate(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "使用系统生物识别或锁屏密码解锁，应用不会保存你的凭据。",
+                        text = when {
+                            authenticating -> "请触摸指纹传感器，或选择使用锁屏密码。"
+                            method == AppLockMethod.DEVICE_CREDENTIAL -> "请使用锁屏密码解锁。"
+                            else -> "请使用指纹或锁屏密码解锁。"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -226,11 +233,14 @@ fun PrivacyLockGate(
                         )
                     }
                     Spacer(Modifier.height(24.dp))
-                    Button(
-                        onClick = { requestUnlock() },
-                        enabled = !authenticating
-                    ) {
-                        Text(if (authenticating) "验证中…" else "解锁")
+                    if (authenticating) {
+                        TextButton(onClick = { controller.requestDeviceCredential(::handleAuthentication) }) {
+                            Text("使用锁屏密码")
+                        }
+                    } else {
+                        Button(onClick = { requestUnlock() }, enabled = !externalAuthInProgress) {
+                            Text(if (externalAuthInProgress) "验证中…" else "解锁")
+                        }
                     }
                 }
             }

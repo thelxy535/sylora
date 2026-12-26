@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.data.local.repository.MemoryCaptureSettings
 import com.companion.cc.domain.identity.CurrentUserProvider
@@ -35,9 +36,27 @@ class MemoryCaptureViewModel @Inject constructor(
     internal val account = users.userId
     internal fun observe(userId: String, characterId: String) = settings.observe(userId, characterId)
 
-    internal suspend fun save(userId: String, characterId: String, preference: MemoryCapturePreference) {
-        check(users.requireUserId() == userId)
-        settings.save(userId, characterId, preference)
+    internal var saving by mutableStateOf(false)
+        private set
+    internal var failedFor by mutableStateOf<Pair<String, String>?>(null)
+        private set
+
+    internal fun save(userId: String, characterId: String, preference: MemoryCapturePreference) {
+        if (saving) return
+        saving = true
+        failedFor = null
+        // A LazyColumn may dispose the editor immediately after the row collapses.
+        viewModelScope.launch {
+            try {
+                if (users.requireUserId() == userId) settings.save(userId, characterId, preference)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failedFor = userId to characterId
+            } finally {
+                saving = false
+            }
+        }
     }
 }
 
@@ -50,40 +69,16 @@ internal fun MemoryCaptureControl(characterId: String, viewModel: MemoryCaptureV
         val current by flow.collectAsStateWithLifecycle(initialValue = null)
         val preference = current
         if (preference != null) {
-            MemoryCaptureEditor(preference) { choice -> viewModel.save(userId, characterId, choice) }
-        }
-    }
-}
-
-@Composable
-private fun MemoryCaptureEditor(
-    preference: MemoryCapturePreference,
-    save: suspend (MemoryCapturePreference) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var failed by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    val ink = LocalVisualTheme.current.tokens.contentPrimary
-    Divider(color = ink.copy(alpha = 0.09f), thickness = 0.5.dp)
-    MemoryCapturePicker(preference, enabled = !saving) { choice ->
-        if (!saving) {
-            saving = true
-            failed = false
-            scope.launch {
-                try {
-                    save(choice)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    failed = true
-                } finally {
-                    saving = false
-                }
+            val ink = LocalVisualTheme.current.tokens.contentPrimary
+            Divider(color = ink.copy(alpha = 0.09f), thickness = 0.5.dp)
+            MemoryCapturePicker(preference, enabled = !viewModel.saving) { choice ->
+                viewModel.save(userId, characterId, choice)
+            }
+            val failed = viewModel.failedFor
+            if (failed != null && failed.first == userId && failed.second == characterId) {
+                Text("偏好未保存，请重试", color = MaterialTheme.colorScheme.error)
             }
         }
-    }
-    if (failed) {
-        Text("偏好未保存，请重试", color = MaterialTheme.colorScheme.error)
     }
 }
 

@@ -140,17 +140,19 @@ object VisualThemeResolver {
             "muse" -> if (isDark) Color(0xFFB7A7FF) else Color(0xFF6657C8)
             else -> if (isDark) Color(0xFF48B5BD) else Color(0xFF58B6B5)
         }
+        val userBackdrop = customization.backdropFor(target)
         return BackdropSpec(
             baseStart = start,
             baseEnd = end,
             primaryBloom = accent.copy(alpha = if (isDark) 0.17f else 0.14f),
             secondaryBloom = identityBloom.copy(alpha = if (isDark) 0.14f else 0.12f),
-            userBackdrop = customization.backdropFor(target),
+            userBackdrop = userBackdrop,
             isDark = isDark,
-            motionScale = when (effectTier) {
-                GlassEffectTier.IMMERSIVE -> 1f
-                GlassEffectTier.BALANCED -> 0.48f
-                GlassEffectTier.STEADY -> 0f
+            motionScale = when {
+                !customization.dynamicBackground || userBackdrop.managedImageReference != null -> 0f
+                effectTier != GlassEffectTier.IMMERSIVE -> 0f
+                customization.effectsPreference == VisualEffectsPreference.ENHANCED -> 1.28f
+                else -> .9f
             }
         )
     }

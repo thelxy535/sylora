@@ -333,12 +333,6 @@ class ChatViewModel @Inject constructor(
     val activeStream: StateFlow<ActiveStreamState?> = _activeStream.asStateFlow()
 
     // 头像状态
-    // V7 五材质风格（GLASS/MATTE/LIQUID/FABRIC/SANDBLASTED），设置页可切
-    val materialStyle: StateFlow<String> = settingsManager.materialStyleFlow.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        "GLASS"
-    )
     val userAvatar: StateFlow<String?> = settingsManager.userAvatarFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -885,7 +879,7 @@ class ChatViewModel @Inject constructor(
                 timeContextManager.recordInteraction(user, character, "${user}_${character}_${message.timestamp}")
                 if (!settingsManager.isConversationMuted(user, character)) {
                     requireCurrent(request)
-                    NotificationHelper.sendIncomingReplyNotification(appContext, _currentCharacter.value?.name ?: "弦曜", message.content, character)
+                    NotificationHelper.sendIncomingReplyNotification(appContext, settingsManager, _currentCharacter.value?.name ?: "弦曜", message.content, character)
                 }
             } catch (e: Exception) {
                 if (e !is CancellationException) Logger.w("ChatViewModel", "回复已保存，未能完成附加处理", e)

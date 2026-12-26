@@ -21,7 +21,7 @@ class TactileCapabilityMessageTest {
     @Test
     fun `explains when steady visual mode suppresses feedback`() {
         assertEquals(
-            "当前视觉模式会关闭应用触感反馈。",
+            "已开启「减弱动态」，应用触感已暂停。关闭「减弱动态」后将使用所选强度。",
             tactileCapabilityMessage(
                 hasVibrator = true,
                 systemHapticsEnabled = true,

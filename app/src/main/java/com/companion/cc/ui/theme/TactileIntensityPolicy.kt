@@ -11,7 +11,8 @@ enum class TactileIntensityPreference {
 data class TactileIntensityResult(
     val enabled: Boolean,
     val amplitude: Int?,
-    val useSystemDefault: Boolean = false
+    val useSystemDefault: Boolean = false,
+    val clickMillis: Long = 18L
 )
 
 object TactileIntensityPolicy {
@@ -53,7 +54,9 @@ object TactileIntensityPolicy {
         }
         return TactileIntensityResult(
             enabled = true,
-            amplitude = adjusted.takeIf { hasAmplitudeControl }
+            amplitude = adjusted.takeIf { hasAmplitudeControl },
+            // Binary motors ignore amplitude. Vary pulse length instead, including power save.
+            clickMillis = if (hasAmplitudeControl) 18L else 18L * adjusted / 128
         )
     }
 }

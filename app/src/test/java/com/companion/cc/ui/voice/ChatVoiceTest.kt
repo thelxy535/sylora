@@ -11,6 +11,7 @@ import com.companion.cc.domain.manager.VoiceManager
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
+import com.companion.cc.domain.model.VoiceConfig
 import com.companion.cc.ui.chat.ChatViewModel
 import com.companion.cc.ui.chat.ScenePeriod
 import com.companion.cc.ui.chat.stageAvatar
@@ -73,6 +74,23 @@ class ChatVoiceTest {
         c.voice.permission(false)
         assertEquals(VoiceStep.Error, c.voice.step)
         verify(c.recognizer, never()).startListening(any(), any(), anyOrNull())
+    }
+
+    @Test fun mutedSessionSkipsSpeechAndCallPermissionsUntilTheCharacterVoiceIsRestored() = runTest {
+        val c = Call(this)
+        val saved = VoiceConfig(pitch = 1.2f, speed = 0.9f, volume = 0.6f, voiceId = "offline-cn")
+        c.voice.openVoice()
+        c.voice.apply(saved.copy(volume = 0f))
+        c.manager.onReply(c.reply, saved, true)
+        verify(c.tts, never()).play(any(), any(), anyOrNull(), anyOrNull())
+        c.voice.openCall()
+        c.voice.request(device = true)
+        assertEquals(VoiceStep.Error, c.voice.step)
+        verify(c.recognizer, never()).startListening(any(), any(), anyOrNull())
+        c.voice.openVoice()
+        c.voice.apply(null)
+        c.manager.onReply(c.reply, saved, true)
+        verify(c.tts).play(eq(c.reply.content), eq(saved), eq(c.reply), isNull())
     }
 
     @Test fun dictationFillsDraftWithoutSendingAndStaleCallbacksAreIgnored() = runTest {

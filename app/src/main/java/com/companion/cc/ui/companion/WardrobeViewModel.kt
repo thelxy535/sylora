@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.theme.CharacterPortraitStore
+import com.companion.cc.data.theme.validateLocalImage
 import com.companion.cc.data.theme.Outfit
 import com.companion.cc.data.theme.PortraitImportException
 import com.companion.cc.data.theme.PortraitOwner
@@ -41,7 +42,7 @@ internal class WardrobeViewModel @Inject constructor(
         val input = context.contentResolver.openInputStream(source) ?: throw IOException()
         input.use {
             Wardrobe.replace(dir, slot, it) { file ->
-                portraits.validate(file)
+                validateLocalImage(file)
                 checkOwner(owner)
             }
         }

@@ -7,11 +7,13 @@ import androidx.lifecycle.viewModelScope
 import com.companion.cc.MainDispatcherRule
 import com.companion.cc.data.backup.BackupStorageException
 import com.companion.cc.data.backup.UpgradeBackup
+import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.update.GithubUpdates
 import com.companion.cc.data.update.UpdateRejected
 import com.companion.cc.domain.update.AppRelease
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.runCurrent
@@ -32,6 +34,7 @@ import org.robolectric.annotation.Config
 class UpdateViewModelTest {
     @get:Rule val main = MainDispatcherRule()
     private val updates = mock<GithubUpdates>()
+    private val selection = MutableStateFlow<String?>(null)
     private val backup = mock<UpgradeBackup>()
     private val target = AppRelease("v9.0.0", "", 512, "a".repeat(64))
     private val installer = Intent(Intent.ACTION_VIEW)
@@ -49,7 +52,8 @@ class UpdateViewModelTest {
             on { packageManager } doReturn pm
             on { packageName } doReturn "com.companion.cc"
         }
-        model = UpdateViewModel(context, updates) { backup }
+        val settings = mock<SettingsManager> { on { localModelIdFlow } doReturn selection }
+        model = UpdateViewModel(context, updates, settings) { backup }
     }
 
     private suspend fun complete() = model.viewModelScope.coroutineContext.job.children.toList().joinAll()
@@ -86,6 +90,39 @@ class UpdateViewModelTest {
         model.setChannel(!model.previews)
         assertFalse(model.downloaded)
         assertNull(model.release)
+    }
+
+    @Test fun localModePausesAutomaticChecksWithoutConsumingTheNextCloudCheck() = runTest(main.dispatcher) {
+        model.setAuto(true)
+        selection.value = "offline"
+        model.check(true)
+        complete()
+        verifyNoInteractions(updates)
+        selection.value = null
+        whenever(updates.latest(any())).thenReturn(target)
+        model.check(true)
+        complete()
+        assertTrue(model.notice)
+    }
+
+    @Test fun switchingToLocalCancelsAutomaticCheckButAllowsAnExplicitCheck() = runTest(main.dispatcher) {
+        model.setAuto(true)
+        var cancelled = false
+        whenever(updates.latest(any())).doSuspendableAnswer {
+            try { awaitCancellation() } finally { cancelled = true }
+        }
+        model.check(true)
+        runCurrent()
+        selection.value = "offline"
+        runCurrent()
+        assertTrue(cancelled)
+        assertFalse(model.notice)
+        assertFalse(model.busy)
+        doReturn(target).whenever(updates).latest(any())
+        model.check(false)
+        complete()
+        assertEquals(target, model.release)
+        assertFalse(model.notice)
     }
 
     @Test fun cancelledDownloadNeverEnablesInstallation() = runTest(main.dispatcher) {

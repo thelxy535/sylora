@@ -192,10 +192,9 @@ class ProactiveMessageWorker @AssistedInject constructor(
             .putString("$key:proactive_date", today)
             .putInt("$key:proactive_count_today", sentToday + 1)
             .apply()
-        if (activeUser() == userId && settingsManager.isNotificationEnabled() &&
-            !settingsManager.isConversationMuted(userId, companionId)) {
+        if (activeUser() == userId && !settingsManager.isConversationMuted(userId, companionId)) {
             val preview = if (occasion != null || custom != null) "给你留了一条消息" else dialogue
-            NotificationHelper.sendProactiveMessageNotification(applicationContext, config.name, preview, companionId)
+            NotificationHelper.sendProactiveMessageNotification(applicationContext, settingsManager, config.name, preview, companionId)
         }
         return Result.success()
     }

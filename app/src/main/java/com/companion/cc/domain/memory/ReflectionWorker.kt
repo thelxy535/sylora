@@ -113,6 +113,7 @@ class ReflectionWorker @AssistedInject constructor(
         if (!MemoryScopeKey.belongsToUser(scopeKey, userId) || settings.isConversationMuted(userId, companionId)) return
         NotificationHelper.sendMemoryInboxNotification(
             context = applicationContext,
+            settings = settings,
             scopeKey = scopeKey,
             pendingCount = memoryRepository.countPending(scopeKey),
             threshold = preference.notificationThreshold,

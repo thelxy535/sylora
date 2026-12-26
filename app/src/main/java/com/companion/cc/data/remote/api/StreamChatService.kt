@@ -20,9 +20,10 @@ class StreamChatService @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val gson: Gson
 ) {
-    fun streamChat(endpoint: String, request: ChatRequest): Flow<String> = callbackFlow {
+    fun streamChat(endpoint: String, authorization: String, request: ChatRequest): Flow<String> = callbackFlow {
         val call = okHttpClient.newCall(Request.Builder()
             .url(endpoint)
+            .header("Authorization", authorization)
             .post(gson.toJson(request).toRequestBody("application/json".toMediaType()))
             .build())
         // awaitClose runs even when the reader is blocked waiting for the next network byte.

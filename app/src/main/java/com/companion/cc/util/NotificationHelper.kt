@@ -4,19 +4,25 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
-import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import android.annotation.SuppressLint
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.companion.cc.MainActivity
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.privacy.NotificationContentPolicy
+import com.companion.cc.data.privacy.NotificationText
 import com.companion.cc.data.privacy.PrivacyPreferences
 import com.companion.cc.domain.memory.MemoryInboxNotificationPolicy
+import com.companion.cc.domain.message.ProactiveEngine
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * 通知管理器
@@ -68,215 +74,145 @@ object NotificationHelper {
         )
     }
 
-    /**
-     * V9PM 主动消息通知（文案=消息内容本身，像微信）
-     */
-    @SuppressLint("NotificationPermission")
-    fun sendProactiveMessageNotification(
+    suspend fun sendProactiveMessageNotification(
         context: Context,
-        companionName: String,
-        content: String,
-        companionId: String? = null
-    ) {
-        if (!SettingsManager.isNotificationPrefEnabled()) return
-        if (isAppInForeground(context)) return
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            companionId?.takeIf { it.isNotBlank() }?.let { putExtra("open_companion_id", it) }
-        }
-        val notificationId = notificationIdFor(PROACTIVE_ID_BASE, companionId)
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val text = NotificationContentPolicy.proactive(
-            companionName = companionName,
-            content = content,
-            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
-        )
-        val builder = NotificationCompat.Builder(context, PROACTIVE_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(text.title)
-            .setContentText(text.text)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setSilent(true)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setVisibility(
-                if (text.hideSensitive) {
-                    NotificationCompat.VISIBILITY_SECRET
-                } else {
-                    NotificationCompat.VISIBILITY_PRIVATE
-                }
-            )
-        if (!text.hideSensitive) {
-            builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.text))
-        }
-        val notification = builder.build()
-        if (!canPostNotifications(context)) return
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(notificationId, notification)
-    }
-
-    /** Shows a completed reply only when the user has left the app. */
-    @SuppressLint("NotificationPermission")
-    fun sendIncomingReplyNotification(
-        context: Context,
+        settings: SettingsManager,
         companionName: String,
         content: String,
         companionId: String
     ) {
-        if (!SettingsManager.isNotificationPrefEnabled()) return
-        if (isAppInForeground(context) || !canPostNotifications(context)) return
-
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            putExtra("open_companion_id", companionId)
+        if (isAppInForeground(context)) return
+        post(context, settings, notificationIdFor(PROACTIVE_ID_BASE, companionId), PROACTIVE_CHANNEL_ID,
+            "open_companion_id", companionId) { hidden ->
+            NotificationContentPolicy.proactive(companionName, content, hidden)
         }
-        val notificationId = notificationIdFor(REPLY_ID_BASE, companionId)
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val text = NotificationContentPolicy.incomingReply(
-            companionName = companionName,
-            content = content,
-            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
-        )
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(text.title)
-            .setContentText(text.text)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setVisibility(
-                if (text.hideSensitive) {
-                    NotificationCompat.VISIBILITY_SECRET
-                } else {
-                    NotificationCompat.VISIBILITY_PRIVATE
-                }
-            )
-        if (!text.hideSensitive) {
-            builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.text))
-        }
-        val notification = builder.build()
-
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
-            ?.notify(notificationId, notification)
     }
 
-    /**
-     * 发送记忆回顾通知
-     */
-    @SuppressLint("NotificationPermission")
-    fun sendMemoryReviewNotification(context: Context, memoryCount: Int, daysAgo: Int) {
-        // V7 设置页通知开关门控
-        if (!SettingsManager.isNotificationPrefEnabled()) return
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val text = NotificationContentPolicy.memoryReview(
-            memoryCount = memoryCount,
-            daysAgo = daysAgo,
-            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
-        )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(text.title)
-            .setContentText(text.text)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setVisibility(
-                if (text.hideSensitive) {
-                    NotificationCompat.VISIBILITY_SECRET
-                } else {
-                    NotificationCompat.VISIBILITY_PRIVATE
-                }
-            )
-            .build()
-
-        if (!canPostNotifications(context)) return
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(1002, notification)
-    }
-
-    /** Summarizes the inbox without exposing candidate text or evidence in a notification. */
-    @SuppressLint("NotificationPermission")
-    fun sendMemoryInboxNotification(
+    /** Quiet hours never block a reply to a conversation the user initiated. */
+    suspend fun sendIncomingReplyNotification(
         context: Context,
+        settings: SettingsManager,
+        companionName: String,
+        content: String,
+        companionId: String
+    ) {
+        if (isAppInForeground(context)) return
+        post(context, settings, notificationIdFor(REPLY_ID_BASE, companionId), CHANNEL_ID,
+            "open_companion_id", companionId) { hidden ->
+            NotificationContentPolicy.incomingReply(companionName, content, hidden)
+        }
+    }
+
+    suspend fun sendMemoryInboxNotification(
+        context: Context,
+        settings: SettingsManager,
         scopeKey: String,
         pendingCount: Int,
         threshold: Int = MemoryInboxNotificationPolicy.DEFAULT_THRESHOLD,
         cooldownMs: Long = MemoryInboxNotificationPolicy.DEFAULT_COOLDOWN_MS,
         now: Long = System.currentTimeMillis()
     ) {
-        if (!SettingsManager.isNotificationPrefEnabled()) return
         val preferences = context.getSharedPreferences("memory_inbox_notifications", Context.MODE_PRIVATE)
         val key = "last:$scopeKey"
         val lastNotifiedAt = preferences.getLong(key, 0L)
         if (!MemoryInboxNotificationPolicy.shouldNotify(pendingCount, now, lastNotifiedAt, threshold, cooldownMs)) return
+        val posted = post(context, settings, notificationIdFor(INBOX_ID_BASE, scopeKey), CHANNEL_ID,
+            "memory_inbox_companion_id", scopeKey.substringAfter("companion:", ""), reminderAt = now) { hidden ->
+            NotificationContentPolicy.memoryInbox(pendingCount, hidden)
+        }
+        if (posted) preferences.edit().putLong(key, now).apply()
+    }
 
+    // Invalidates a delivery suspended in DataStore while the user disables notifications.
+    @Volatile private var generation = 0L
+
+    @Synchronized
+    internal fun clearNotifications(context: Context) {
+        generation++
+        manager(context).cancelAll()
+    }
+
+    @SuppressLint("NotificationPermission")
+    private suspend inline fun post(
+        context: Context,
+        settings: SettingsManager,
+        id: Int,
+        channel: String,
+        destination: String,
+        companionId: String,
+        reminderAt: Long? = null,
+        render: (Boolean) -> NotificationText
+    ): Boolean {
+        val beforeRead = generation
+        if (!settings.isNotificationEnabled() || !canPostNotifications(context)) return false
+        if (reminderAt != null) {
+            val (start, end) = settings.quietHours()
+            val hour = Instant.ofEpochMilli(reminderAt).atZone(ZoneId.systemDefault()).hour
+            if (ProactiveEngine.isInQuietHours(hour.toDouble(), start, end)) return false
+        }
+        val manager = manager(context)
+        if (!manager.areNotificationsEnabled() || !manager.enabled(channel)) return false
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            putExtra("open_memory_inbox", true)
-            putExtra("memory_inbox_companion_id", scopeKey.substringAfter("companion:", ""))
+            putExtra(destination, companionId)
         }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            1004,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val text = NotificationContentPolicy.memoryInbox(
-            pendingCount = pendingCount,
-            hideSensitive = PrivacyPreferences.isNotificationContentHidden(context)
-        )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(text.title)
-            .setContentText(text.text)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setVisibility(
-                if (text.hideSensitive) {
-                    NotificationCompat.VISIBILITY_SECRET
-                } else {
-                    NotificationCompat.VISIBILITY_PRIVATE
-                }
-            )
-            .build()
+        val pendingIntent = PendingIntent.getActivity(context, id, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        synchronized(this) {
+            if (generation != beforeRead) return false
+            val text = render(PrivacyPreferences.isNotificationContentHidden(context))
+            val builder = NotificationCompat.Builder(context, channel)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(text.title)
+                .setContentText(text.text)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setVisibility(if (text.hideSensitive) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+            if (destination == "open_companion_id") {
+                builder.setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                if (channel == PROACTIVE_CHANNEL_ID) builder.setSilent(true).setPriority(NotificationCompat.PRIORITY_LOW)
+                else builder.setPriority(NotificationCompat.PRIORITY_HIGH)
+                if (!text.hideSensitive) builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.text))
+            }
+            try {
+                manager.notify(id, builder.build())
+            } catch (_: SecurityException) {
+                // Permission may have been revoked between the check and the binder call.
+                return false
+            }
+        }
+        return true
+    }
 
-        if (!canPostNotifications(context)) return
-        context.getSystemService(Context.NOTIFICATION_SERVICE)
-            ?.let { (it as NotificationManager).notify(1004, notification) }
-        preferences.edit().putLong(key, now).apply()
+    private fun manager(context: Context) = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    private fun NotificationManager.enabled(id: String): Boolean =
+        (getNotificationChannel(id)?.importance ?: NotificationManager.IMPORTANCE_NONE) != NotificationManager.IMPORTANCE_NONE
+
+    internal fun areAllChannelsEnabled(context: Context): Boolean = canPostNotifications(context) &&
+        manager(context).run { areNotificationsEnabled() && enabled(CHANNEL_ID) && enabled(PROACTIVE_CHANNEL_ID) }
+
+    internal fun openNotificationSettings(context: Context, sound: Boolean = false) {
+        val intent = Intent(if (sound) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        if (sound) intent.putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "请在系统设置中打开弦曜的通知设置", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private const val PROACTIVE_ID_BASE = 2_000
     private const val REPLY_ID_BASE = 3_000
+    private const val INBOX_ID_BASE = 4_000
 
     /** Keeps notifications from different companions from overwriting each other. */
     private fun notificationIdFor(base: Int, key: String?): Int =
         if (key.isNullOrBlank()) base else base + (key.hashCode() and 0x1FF)
 
     internal fun canPostNotifications(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        !NotificationPermissionPolicy.requiresRuntimePermission() ||
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS

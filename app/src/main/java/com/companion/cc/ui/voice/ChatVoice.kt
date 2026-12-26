@@ -115,6 +115,10 @@ internal class ChatVoice(
 
     fun request(device: Boolean) {
         if (!active || localOnly == null || !device && localOnly != false) return
+        if (panel == VoicePanel.Call && config.volume == 0f) {
+            fail("角色音量为零，请在角色声音中调整。")
+            return
+        }
         onDevice = device
         error = null
         step = VoiceStep.Permission
@@ -192,7 +196,8 @@ internal class ChatVoice(
                 if (problem != null) fail(problem) else nextTurn()
             }
         } else if (autoPlay && panel == VoicePanel.Closed) {
-            manager.ttsEngine.play(message.content, CharacterVoiceResolver.resolve(character, override ?: config), message)
+            val selected = CharacterVoiceResolver.resolve(character, override ?: config)
+            if (selected.volume > 0f) manager.ttsEngine.play(message.content, selected, message)
         }
     }
 
@@ -208,8 +213,12 @@ internal class ChatVoice(
 
     fun play(message: Message) {
         if (!active || !owned(message) || panel != VoicePanel.Closed) return
-        if (manager.ttsEngine.playback.value?.messageId == message.id) manager.stopSpeaking()
-        else manager.ttsEngine.play(message.content, config, message)
+        if (manager.ttsEngine.playback.value?.messageId == message.id) {
+            manager.stopSpeaking()
+            return
+        }
+        val selected = config
+        if (selected.volume == 0f) openVoice() else manager.ttsEngine.play(message.content, selected, message)
     }
 }
 

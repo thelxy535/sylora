@@ -36,7 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.compositeOver
+import com.companion.cc.ui.designsystem.materialBacking
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -213,8 +213,6 @@ private fun PreviewBubble(
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 22.dp, bottomStart = 10.dp)
 
     val tokens = LocalVisualTheme.current.tokens
-    val fill = if (isUser) tokens.accent.copy(alpha = .09f).compositeOver(tokens.glass.compactFill)
-        else tokens.glass.compactFill
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             .staggerRise(played = true, index = 0, durationMillis = AuroraDuration.Select),
@@ -228,7 +226,8 @@ private fun PreviewBubble(
         Column(
             modifier = Modifier
                 .widthIn(max = LocalConfiguration.current.screenWidthDp.dp * 0.75f)
-                .clip(bubbleShape).background(fill)
+                .clip(bubbleShape).materialBacking()
+                .then(if (isUser) Modifier.background(tokens.accent.copy(alpha = .09f)) else Modifier)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             if (content.isNotBlank()) {

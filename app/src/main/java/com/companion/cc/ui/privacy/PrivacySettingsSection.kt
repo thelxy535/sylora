@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Divider
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -45,7 +48,7 @@ import com.companion.cc.data.backup.BackupPolicy
 import com.companion.cc.data.privacy.AppLockMethod
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMDialogSurface
-import com.companion.cc.ui.components.V9PMSwitch
+import com.companion.cc.ui.components.SwitchTrack
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -63,7 +66,6 @@ fun PrivacySettingsSection(
     val appLockMethod by viewModel.appLockMethod.collectAsStateWithLifecycle()
     val hideNotificationContent by viewModel.hideNotificationContent.collectAsStateWithLifecycle()
     val periodicBackupEnabled by viewModel.periodicBackupEnabled.collectAsStateWithLifecycle()
-    val lastBackupAt by viewModel.lastBackupAt.collectAsStateWithLifecycle()
     val lastBackupError by viewModel.lastBackupError.collectAsStateWithLifecycle()
     val backups by viewModel.backups.collectAsStateWithLifecycle()
     val trash by viewModel.trash.collectAsStateWithLifecycle()
@@ -83,8 +85,10 @@ fun PrivacySettingsSection(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
-        if (uri == null) viewModel.consumePendingExport()
-        else viewModel.saveDocument { content ->
+        if (uri == null) {
+            viewModel.consumePendingExport()
+            viewModel.reportError("已取消导出，备份未保存")
+        } else viewModel.saveDocument { content ->
             context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
                 ?: error("无法打开目标文件")
         }
@@ -147,7 +151,7 @@ fun PrivacySettingsSection(
         PrivacySectionTitle("通知隐私")
         PrivacyToggleRow(
             title = "隐藏通知中的敏感内容",
-            description = "开启后通知只显示“有新消息”，锁屏上不显示通知内容",
+            description = "开启后移除已有通知，新通知不显示角色、消息正文或记忆数量，并在锁屏上隐藏",
             checked = hideNotificationContent,
             onCheckedChange = viewModel::setHideNotificationContent
         )
@@ -159,10 +163,11 @@ fun PrivacySettingsSection(
             title = "每 24 小时自动本地备份",
             description = "始终使用本机 Android Keystore 密钥加密，仅当前设备可解密，保留最近 5 份",
             checked = periodicBackupEnabled,
-            onCheckedChange = viewModel::setPeriodicBackupEnabled
+            onCheckedChange = viewModel::setPeriodicBackupEnabled,
+            enabled = !busy
         )
         Text(
-            text = "最近备份：${formatTimestamp(lastBackupAt)}",
+            text = "当前账户最近可用备份：${backups.firstOrNull()?.let { formatTimestamp(it.createdAt) } ?: "暂无"}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -257,6 +262,8 @@ fun PrivacySettingsSection(
     }
 
     if (showEncryptedExportDialog) {
+        val invalidPassphrase = passphrase.length < MIN_PASSPHRASE_LENGTH || passphrase.isBlank()
+        val mismatch = passphrase != passphraseConfirm
         PrivacyDialog(
             title = "设置备份口令",
             onDismiss = {
@@ -274,6 +281,7 @@ fun PrivacySettingsSection(
                 value = passphrase,
                 onValueChange = { passphrase = it },
                 label = { Text("备份口令") },
+                isError = passphrase.isNotEmpty() && invalidPassphrase,
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -283,11 +291,17 @@ fun PrivacySettingsSection(
                 value = passphraseConfirm,
                 onValueChange = { passphraseConfirm = it },
                 label = { Text("再次输入口令") },
+                isError = passphraseConfirm.isNotEmpty() && mismatch,
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth()
             )
+            if (passphrase.isNotEmpty() && invalidPassphrase) {
+                Text("口令至少需要 $MIN_PASSPHRASE_LENGTH 位，不能全为空白", color = MaterialTheme.colorScheme.error)
+            } else if (passphraseConfirm.isNotEmpty() && mismatch) {
+                Text("两次输入的口令不一致", color = MaterialTheme.colorScheme.error)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
@@ -301,20 +315,12 @@ fun PrivacySettingsSection(
                 ) { Text("取消") }
                 Button(
                     onClick = {
-                        if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
-                            viewModel.reportError("口令至少需要 ${MIN_PASSPHRASE_LENGTH} 位")
-                            return@Button
-                        }
-                        if (passphrase != passphraseConfirm) {
-                            viewModel.reportError("两次输入的口令不一致")
-                            return@Button
-                        }
                         viewModel.exportEncrypted(passphrase)
                         showEncryptedExportDialog = false
                         passphrase = ""
                         passphraseConfirm = ""
                     },
-                    enabled = !busy
+                    enabled = !busy && !invalidPassphrase && !mismatch
                 ) { Text("生成备份") }
             }
         }
@@ -392,7 +398,7 @@ fun PrivacySettingsSection(
                             viewModel.reportError("备份内容为空")
                             return@Button
                         }
-                        viewModel.restoreArchive(text, restorePassphrase.ifBlank { null }, migrate)
+                        viewModel.restoreArchive(text, restorePassphrase.ifEmpty { null }, migrate)
                         restorePassphrase = ""
                     },
                     enabled = !busy
@@ -534,7 +540,10 @@ private fun PrivacyToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -548,11 +557,7 @@ private fun PrivacyToggleRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        V9PMSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled
-        )
+        SwitchTrack(checked, enabled)
     }
 }
 
@@ -563,6 +568,7 @@ private fun BackupRow(
     onRestore: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var confirmDelete by remember(meta.name) { mutableStateOf(false) }
     Column(modifier = Modifier.padding(vertical = 6.dp)) {
         Text(
             text = kindLabel(meta.kind),
@@ -574,7 +580,7 @@ private fun BackupRow(
                 append(" · ").append(protectionLabel(meta.protection))
                 append(" · ").append(meta.messageCount).append(" 条消息")
                 if (meta.memoryCapsuleCount > 0) {
-                    append(" · ").append(meta.memoryCapsuleCount).append(" 段记忆")
+                    append(" · ").append(meta.memoryCapsuleCount).append(" 个记忆胶囊")
                 }
             },
             style = MaterialTheme.typography.bodySmall,
@@ -582,7 +588,19 @@ private fun BackupRow(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = onRestore, enabled = !busy) { Text("恢复") }
-            TextButton(onClick = onDelete, enabled = !busy) { Text("删除") }
+            TextButton(onClick = { confirmDelete = true }, enabled = !busy) { Text("删除") }
+        }
+    }
+    if (confirmDelete) {
+        PrivacyDialog("删除${kindLabel(meta.kind)}？", onDismiss = { confirmDelete = false }) {
+            Text("将永久删除 ${formatTimestamp(meta.createdAt)} 的备份文件，当前聊天和角色不受影响。")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }, enabled = !busy) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
+            }
         }
     }
 }

@@ -2,8 +2,6 @@ package com.companion.cc.ui.settings
 
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,13 +25,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.companion.cc.data.theme.CharacterPortraitStore
 import com.companion.cc.domain.model.BackdropKind
 import com.companion.cc.domain.model.BackdropTarget
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.model.VisualBackdrop
+import com.companion.cc.ui.chat.LocalPortraitPicker
 import com.companion.cc.ui.chat.PortraitViewModel
 import com.companion.cc.ui.chat.rememberPortraitPanel
-import com.companion.cc.ui.components.V9PMDialogSurface
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.ui.theme.tactileClickable
 import kotlin.math.roundToInt
@@ -59,7 +58,7 @@ internal fun ImageSettingsDialog(
     val message by viewModel.visualCustomizationMessage.collectAsStateWithLifecycle()
     var choosingCharacter by rememberSaveable { mutableStateOf(false) }
     var pending by rememberSaveable { mutableStateOf<BackdropTarget?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    val picker = rememberLauncherForActivityResult(LocalPortraitPicker) { uri ->
         val target = pending
         pending = null
         if (uri != null && target != null) viewModel.selectVisualBackdrop(target, uri)
@@ -67,7 +66,7 @@ internal fun ImageSettingsDialog(
     fun pick(target: BackdropTarget) {
         pending = target
         try {
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            picker.launch(CharacterPortraitStore.MIME_TYPES.toTypedArray())
         } catch (_: ActivityNotFoundException) {
             pending = null
             viewModel.reportBackdropPickerUnavailable()
@@ -77,7 +76,7 @@ internal fun ImageSettingsDialog(
         }
     }
 
-    V9PMDialogSurface(onDismissRequest = onDismiss) {
+    AppearanceSliderDialog(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("角色图与背景", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
@@ -92,6 +91,7 @@ internal fun ImageSettingsDialog(
                 }
                 if (panel != null) {
                     AppearanceLink(Icons.Outlined.Portrait, "立绘与动态形象", when {
+                        panel.album.wardrobe.selected != null -> if (panel.album.visible) "衣橱服装" else "隐藏"
                         panel.album.avatar == null && panel.album.files.isEmpty() -> "未设置"
                         panel.album.visible -> "显示"
                         else -> "隐藏"
@@ -134,8 +134,9 @@ private fun BackdropControl(
             color = LocalVisualTheme.current.tokens.contentSecondary)
     }
     if (hasImage) {
-        var image by remember(backdrop) { mutableFloatStateOf(backdrop.imageOpacity) }
-        var scrim by remember(backdrop) { mutableFloatStateOf(backdrop.scrimOpacity) }
+        // A completed save from the other slider must not overwrite the current drag.
+        var image by remember(backdrop.managedImageReference, backdrop.imageOpacity) { mutableFloatStateOf(backdrop.imageOpacity) }
+        var scrim by remember(backdrop.managedImageReference, backdrop.scrimOpacity) { mutableFloatStateOf(backdrop.scrimOpacity) }
         val commit = { onAdjust(image, scrim) }
         Text("图片不透明度  ${(image * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall)
         Slider(image, { image = it }, enabled = enabled, onValueChangeFinished = commit,

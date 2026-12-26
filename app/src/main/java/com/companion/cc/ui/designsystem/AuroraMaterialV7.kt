@@ -9,7 +9,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.Composable
@@ -29,8 +30,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
+import com.companion.cc.ui.theme.LocalSurfaceMaterial
+import com.companion.cc.ui.theme.LocalSimpleMaterial
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import com.companion.cc.ui.theme.LocalVisualTheme
 
@@ -42,72 +45,103 @@ enum class MaterialStyle(val label: String) {
     SANDBLASTED("磨砂 Sandblasted"),
 }
 
-/** The material never transforms its children or draws over text. Only a touch moves the light. */
+@Composable
+internal fun materialFill(style: MaterialStyle = LocalSurfaceMaterial.current, strong: Boolean = false): Color {
+    val colors = MaterialTheme.colorScheme
+    val tokens = LocalVisualTheme.current.tokens
+    val glass = tokens.glass
+    return when (style) {
+        MaterialStyle.GLASS -> if (strong) glass.strongFill else glass.compactFill
+        MaterialStyle.MATTE -> colors.surface
+        MaterialStyle.FABRIC -> lerp(colors.surface, colors.surfaceVariant, .58f)
+        MaterialStyle.SANDBLASTED -> lerp(colors.surface, tokens.accent, .065f)
+        MaterialStyle.LIQUID -> if (strong) glass.strongFill else glass.fill
+    }
+}
+
+// Tiles are independent of the surface size and theme. Never allocate a bitmap per bubble.
+private val grain by lazy { createNoiseShader(64, .9f, 2, seed = 0x53414E44) }
+private val weave by lazy { createFabricShader() }
+
+internal fun materialTexture(style: MaterialStyle, onCore: Boolean): AndroidPaint? {
+    if (style != MaterialStyle.FABRIC && style != MaterialStyle.SANDBLASTED) return null
+    return AndroidPaint().apply {
+        shader = if (style == MaterialStyle.FABRIC) weave else grain
+        alpha = when {
+            !onCore -> 30
+            style == MaterialStyle.FABRIC -> 86
+            else -> 52
+        }
+    }
+}
+
+/** Already clipped by the caller. Texture never covers foreground text. */
+@Composable
+internal fun Modifier.materialBacking(fill: Color = materialFill(), style: MaterialStyle = LocalSurfaceMaterial.current): Modifier {
+    if (style == MaterialStyle.GLASS || style == MaterialStyle.MATTE) return background(fill)
+    val tokens = LocalVisualTheme.current.tokens
+    return drawWithCache {
+        val texture = materialTexture(style, onCore = false)
+        val pool = if (style == MaterialStyle.LIQUID) Brush.radialGradient(
+            listOf(tokens.accent.copy(alpha = if (tokens.backdrop.isDark) .16f else .12f), Color.Transparent),
+            center = Offset(size.width * .12f, 0f), radius = (size.width * .83f).coerceAtLeast(1f)
+        ) else null
+        val gleam = if (pool == null) null else Brush.linearGradient(
+            .35f to Color.Transparent, .58f to Color.White.copy(alpha = .095f), .8f to Color.Transparent,
+            start = Offset(size.width * .28f, 0f), end = Offset(size.width, size.height.coerceAtMost(size.width)))
+        onDrawBehind {
+            drawRect(fill)
+            if (pool != null && gleam != null) { drawRect(pool); drawRect(gleam) }
+            if (texture != null) drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, texture)
+            }
+        }
+    }
+}
+
 @Composable
 fun Modifier.materialSurface(style: MaterialStyle, isNight: Boolean, shape: Shape): Modifier {
     val tokens = LocalVisualTheme.current.tokens
-    val colors = MaterialTheme.colorScheme
     val glass = tokens.glass
-    val matte = style == MaterialStyle.MATTE
-    val motion = !matte && auroraMotionEnabled()
-    val density = LocalDensity.current
-    val texture = remember(style, density, tokens.contentPrimary) {
-        when (style) {
-            MaterialStyle.FABRIC -> AndroidPaint().apply {
-                shader = createFabricShader(tokens.contentPrimary.copy(alpha = .045f), density)
-            }
-            MaterialStyle.SANDBLASTED -> AndroidPaint().apply {
-                shader = createNoiseShader(64, 0.9f, 2, seed = 0x53414E44)
-                alpha = 24
-            }
-            else -> null
-        }
-    }
+    val glossy = style == MaterialStyle.GLASS || style == MaterialStyle.LIQUID
+    val motion = !LocalSimpleMaterial.current && auroraMotionEnabled()
     var pressed by remember { mutableStateOf(false) }
+    var point by remember { mutableStateOf(Offset.Zero) }
     val response = if (motion) animateFloatAsState(
         targetValue = if (pressed) 1f else 0f,
         animationSpec = tween(if (pressed) AuroraDuration.Press else glass.releaseDurationMillis),
         label = "surfaceLight"
     ) else null
     val contact = if (motion) Modifier.pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            pressed = true
-            try { waitForUpOrCancellation() } finally { pressed = false }
-        }
+        try {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                point = down.position
+                pressed = true
+                while (true) {
+                    val touch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.pressed } ?: break
+                    point = touch.position
+                }
+                pressed = false
+            }
+        } finally { pressed = false }
     } else Modifier
-    return this.then(contact).clip(shape).drawWithCache {
+    return then(contact).clip(shape).materialBacking(materialFill(style), style).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
-        val edge = Stroke(2.dp.toPx())
-        val base = when (style) {
-            MaterialStyle.MATTE -> colors.surface
-            MaterialStyle.FABRIC -> colors.surfaceVariant
-            MaterialStyle.SANDBLASTED -> glass.strongFill
-            MaterialStyle.LIQUID -> glass.fill
-            MaterialStyle.GLASS -> glass.compactFill
-        }
-        val rim = if (matte) SolidColor(glass.border) else Brush.linearGradient(
+        val edge = Stroke(1.5.dp.toPx())
+        val rim = if (!glossy) SolidColor(glass.border) else Brush.linearGradient(
             listOf(Color.White.copy(alpha = if (isNight) .38f else .76f), glass.border, glass.border.copy(alpha = .10f), glass.border)
         )
-        val sheen = if (matte) null else Brush.linearGradient(listOf(glass.highlight, Color.Transparent, glass.shadow.copy(alpha = .035f)))
-        val liquid = style == MaterialStyle.LIQUID
-        val pool = if (liquid) Brush.radialGradient(
-            listOf(tokens.accent.copy(alpha = if (isNight) .14f else .10f), Color.Transparent),
-            center = Offset(size.width * 0.18f, 0f), radius = size.width.coerceAtLeast(1f) * 0.75f
-        ) else null
-        val light = if (response != null) Brush.linearGradient(
-            listOf(Color.Transparent, tokens.accent.copy(alpha = if (liquid) 0.2f else 0.09f), Color.Transparent)
+        val sheen = if (glossy) Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 96.dp.toPx()) else null
+        val radius = (if (glossy) 116.dp else 74.dp).toPx()
+        val light = if (response != null) Brush.radialGradient(
+            listOf(tokens.accent.copy(alpha = if (glossy) .16f else .08f), Color.Transparent), Offset.Zero, radius
         ) else null
         onDrawBehind {
-            drawRect(base)
-            if (pool != null) drawRect(pool)
-            if (texture != null) drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, texture)
-            }
             if (sheen != null) drawRect(sheen)
             val amount = response?.value ?: 0f
-            if (light != null && amount > 0f) {
-                drawRect(light, topLeft = Offset(if (liquid) size.width * (amount - 1f) else 0f, 0f), alpha = amount)
+            if (light != null && amount > 0f) translate(point.x, point.y) {
+                drawCircle(light, radius, Offset.Zero, alpha = amount)
             }
             drawOutline(outline, rim, style = edge)
         }
@@ -147,31 +181,20 @@ private fun createNoiseShader(
     return BitmapShader(bitmap, AndroidShader.TileMode.REPEAT, AndroidShader.TileMode.REPEAT)
 }
 
-/** Create the 64×64 cross-weave texture once; runtime drawing only tiles its shader. */
-private fun createFabricShader(lineColor: Color, density: Density): BitmapShader {
-    val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+/** Alternating over/under threads, seamless on both edges. */
+private fun createFabricShader(): BitmapShader {
+    val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(bitmap)
-    val step = with(density) { 6.dp.toPx() }
-    val strokeWidth = with(density) { 1.dp.toPx() }
-    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.argb(
-            (lineColor.alpha * 255f).toInt(),
-            (lineColor.red * 255f).toInt(),
-            (lineColor.green * 255f).toInt(),
-            (lineColor.blue * 255f).toInt(),
-        )
-        this.strokeWidth = strokeWidth
-        style = AndroidPaint.Style.STROKE
-    }
-    var offset = -64f
-    while (offset < 128f) {
-        canvas.drawLine(offset, 0f, offset + 64f, 64f, paint)
-        offset += step
-    }
-    offset = 0f
-    while (offset < 128f) {
-        canvas.drawLine(offset, 0f, offset - 64f, 64f, paint)
-        offset += step
+    val paint = AndroidPaint()
+    for (y in 0..12 step 4) for (x in 0..12 step 4) {
+        canvas.save()
+        canvas.translate(x + 2f, y + 2f)
+        if ((x + y) % 8 == 0) canvas.rotate(90f)
+        paint.color = 0xBBFFFFFF.toInt()
+        canvas.drawRect(-2f, -1f, 2f, 0f, paint)
+        paint.color = 0x99000000.toInt()
+        canvas.drawRect(-2f, 1f, 2f, 2f, paint)
+        canvas.restore()
     }
     return BitmapShader(bitmap, AndroidShader.TileMode.REPEAT, AndroidShader.TileMode.REPEAT)
 }

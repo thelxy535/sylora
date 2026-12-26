@@ -1,7 +1,7 @@
 package com.companion.cc.data.theme
 
+import android.content.ContentResolver
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -29,6 +29,7 @@ class VisualBackdropStore @Inject constructor(
     // stream 由下方 use{} 关闭；方法引用形式 lint 无法识别，Recycle 为误报
     @Suppress("Recycle")
     suspend fun stage(source: Uri): String = withContext(Dispatchers.IO) {
+        require(source.scheme == ContentResolver.SCHEME_CONTENT) { "请选择本机图片" }
         val stream = context.contentResolver.openInputStream(source)
             ?: throw IllegalArgumentException("无法读取背景图片")
         stream.use(::importImage)
@@ -57,7 +58,7 @@ class VisualBackdropStore @Inject constructor(
 
             val extension = extensionFor(pending)
                 ?: throw IllegalArgumentException("仅支持 JPEG、PNG 或 WebP 背景图片")
-            validateDimensions(pending)
+            validateLocalImage(pending)
 
             val published = File(managedDirectory, "${UUID.randomUUID()}.$extension")
             if (!pending.renameTo(published)) {
@@ -77,24 +78,6 @@ class VisualBackdropStore @Inject constructor(
             if (file.isFile) {
                 file.delete()
             }
-        }
-    }
-
-    private fun validateDimensions(file: File) {
-        val options = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-        }
-        BitmapFactory.decodeFile(file.path, options)
-        val width = options.outWidth
-        val height = options.outHeight
-        if (width <= 0 || height <= 0) {
-            throw IllegalArgumentException("无法解码背景图片")
-        }
-        if (width > MAX_IMAGE_EDGE || height > MAX_IMAGE_EDGE) {
-            throw IllegalArgumentException("背景图片尺寸过大")
-        }
-        if (width.toLong() * height.toLong() > MAX_IMAGE_PIXELS) {
-            throw IllegalArgumentException("背景图片像素过多")
         }
     }
 
@@ -140,8 +123,6 @@ class VisualBackdropStore @Inject constructor(
     private companion object {
         const val DIRECTORY_NAME = "visual-backdrops"
         const val MAX_FILE_BYTES = 12L * 1024L * 1024L
-        const val MAX_IMAGE_EDGE = 8192
-        const val MAX_IMAGE_PIXELS = 24_000_000L
         val PNG_SIGNATURE = byteArrayOf(
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
         )

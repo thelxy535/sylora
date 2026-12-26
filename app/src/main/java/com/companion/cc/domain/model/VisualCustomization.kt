@@ -38,7 +38,8 @@ data class VisualCustomization(
     val glassOpacity: Float = DEFAULT_GLASS_OPACITY,
     val backdrops: Map<BackdropTarget, VisualBackdrop> = defaultBackdrops(),
     /** Runtime-only theme selection supplied by MainActivity; never encoded. */
-    val fluxTheme: String = "system"
+    val fluxTheme: String = "system",
+    val dynamicBackground: Boolean = true
 ) {
     fun backdropFor(target: BackdropTarget): VisualBackdrop =
         backdrops[target] ?: VisualBackdrop()

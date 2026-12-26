@@ -142,7 +142,7 @@ class ImportDataUseCaseTest {
             )
         )
 
-        verify(settings, never()).saveApiKey(any())
+        verify(settings, never()).saveCloudConfig(any(), any(), any())
     }
 
     @Test
@@ -167,7 +167,7 @@ class ImportDataUseCaseTest {
         } catch (expected: IllegalStateException) {
             assertEquals("scope collision", expected.message)
         }
-        verify(settings, never()).saveBaseUrl(any())
+        verify(settings, never()).saveCloudConfig(any(), any(), any())
         verify(settings, never()).saveModel(any())
     }
 
@@ -202,7 +202,7 @@ class ImportDataUseCaseTest {
         val result = strict.restoreStrict(exportData, "local-user")
 
         assertEquals(1, result.messagesImported)
-        verify(settings, never()).saveBaseUrl(any())
+        verify(settings, never()).saveCloudConfig(any(), any(), any())
         verify(settings, never()).saveModel(any())
     }
 
@@ -238,7 +238,7 @@ class ImportDataUseCaseTest {
             assertTrue(expected.message.orEmpty().contains("记忆范围"))
         }
         verify(repository, never()).saveMessagesIgnoringExisting(any())
-        verify(settings, never()).saveBaseUrl(any())
+        verify(settings, never()).saveCloudConfig(any(), any(), any())
     }
 
     private object DirectTransaction : DatabaseTransaction {

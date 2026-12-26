@@ -77,13 +77,13 @@ internal fun ModelLibrarySection(
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val memory = remember(context, busy, editingId, refresh, showDownloads) { LocalModelMemory.read(context) }
-    LaunchedEffect(setup, library) {
-        if (setup == null || library == null) return@LaunchedEffect
+    LaunchedEffect(setup, library, busy) {
+        if (setup == null || library == null || busy) return@LaunchedEffect
         onSetupHandled?.invoke()
-        if (!memory.is64Bit || busy) return@LaunchedEffect
+        if (!memory.is64Bit) return@LaunchedEffect
         when (setup) {
             SetupAction.DOWNLOAD -> showDownloads = true
-            SetupAction.IMPORT -> if (transfer?.busy != true) onImport()
+            SetupAction.IMPORT -> if (transfer?.busy == true) showDownloads = true else onImport()
             SetupAction.CLOUD -> Unit // handled by the API section
         }
     }

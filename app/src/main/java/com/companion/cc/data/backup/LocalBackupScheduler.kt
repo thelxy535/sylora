@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.companion.cc.data.privacy.PrivacyPreferences
@@ -22,11 +23,10 @@ class LocalBackupScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val preferences: PrivacyPreferences
 ) {
-    fun sync() {
+    fun sync(): Operation {
         val workManager = WorkManager.getInstance(context)
         if (!preferences.periodicBackupEnabled.value) {
-            workManager.cancelUniqueWork(WORK_NAME)
-            return
+            return workManager.cancelUniqueWork(WORK_NAME)
         }
         val request = PeriodicWorkRequestBuilder<LocalBackupWorker>(
             INTERVAL_HOURS,
@@ -40,7 +40,7 @@ class LocalBackupScheduler @Inject constructor(
             )
             .addTag(WORK_NAME)
             .build()
-        workManager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+        return workManager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     companion object {

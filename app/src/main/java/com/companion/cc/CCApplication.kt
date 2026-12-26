@@ -11,7 +11,6 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.domain.character.CharacterCleanupProcessor
 import com.companion.cc.domain.character.CharacterCleanupWorker
 import com.companion.cc.domain.identity.CurrentUserProvider
@@ -32,7 +31,6 @@ import javax.inject.Inject
 @HiltAndroidApp
 class CCApplication : Application(), Configuration.Provider {
     @Inject lateinit var currentUserProvider: CurrentUserProvider
-    @Inject lateinit var settingsManager: SettingsManager
     @Inject lateinit var cleanupProcessor: CharacterCleanupProcessor
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var localInference: Lazy<LocalInferenceEngine>
@@ -47,9 +45,6 @@ class CCApplication : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
-        applicationScope.launch {
-            runCatching { settingsManager.primeCaches() }
-        }
         NotificationHelper.createNotificationChannel(this)
         applicationScope.launch {
             enqueueCleanupWork()

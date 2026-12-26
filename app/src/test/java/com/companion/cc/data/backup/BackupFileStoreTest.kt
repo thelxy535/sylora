@@ -39,6 +39,18 @@ class BackupFileStoreTest {
     }
 
     @Test
+    fun failedDeleteKeepsTheIndexForRecovery() {
+        val name = "auto-10.sylora"
+        val stored = store.write(name, "backup", meta(name, BackupPolicy.KIND_AUTO, 10))
+        val archive = File(root, name)
+        val moved = File(root, "pending")
+        assertTrue(archive.renameTo(moved))
+        assertFalse(store.delete(name))
+        assertTrue(moved.renameTo(archive))
+        assertEquals(listOf(stored), store.list())
+    }
+
+    @Test
     fun listIsNewestFirstAndIgnoresCorruptIndex() {
         store.write(meta("auto-1.sylora", BackupPolicy.KIND_AUTO, 1).name, "a", meta("auto-1.sylora", BackupPolicy.KIND_AUTO, 1))
         store.write(meta("auto-2.sylora", BackupPolicy.KIND_AUTO, 2).name, "b", meta("auto-2.sylora", BackupPolicy.KIND_AUTO, 2))

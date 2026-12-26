@@ -126,8 +126,21 @@ class VisualThemeResolverTest {
         )
 
         assertTrue(immersive.tokens.backdrop.motionScale > balanced.tokens.backdrop.motionScale)
-        assertTrue(balanced.tokens.backdrop.motionScale > steady.tokens.backdrop.motionScale)
+        assertEquals(0f, balanced.tokens.backdrop.motionScale, 0f)
         assertEquals(0f, steady.tokens.backdrop.motionScale, 0f)
+    }
+
+    @Test
+    fun `enhancement never moves a user photograph or overrides a disabled background`() {
+        val enhanced = VisualCustomization(effectsPreference = VisualEffectsPreference.ENHANCED)
+        fun motion(c: VisualCustomization, route: VisualRoute = VisualRoute.CHAT) =
+            VisualThemeResolver.resolve(true, route, null, c, GlassEffectTier.IMMERSIVE).tokens.backdrop.motionScale
+        assertTrue(motion(enhanced) > motion(VisualCustomization()))
+        assertEquals(0f, motion(enhanced.copy(dynamicBackground = false)), 0f)
+        val photo = enhanced.copy(backdrops = mapOf(com.companion.cc.domain.model.BackdropTarget.CHAT to
+            com.companion.cc.domain.model.VisualBackdrop(com.companion.cc.domain.model.BackdropKind.IMAGE, "file:///private/chat.jpg")))
+        assertEquals(0f, motion(photo), 0f)
+        assertEquals(motion(enhanced), motion(photo, VisualRoute.HOME), 0f)
     }
 
     @Test

@@ -51,7 +51,10 @@ val LocalVisualCustomization = staticCompositionLocalOf {
     VisualCustomization.default()
 }
 
-internal val LocalMatteSurfaces = staticCompositionLocalOf { false }
+internal val LocalSurfaceMaterial = staticCompositionLocalOf { com.companion.cc.ui.designsystem.MaterialStyle.GLASS }
+internal val LocalSimpleMaterial = staticCompositionLocalOf { false }
+// A small Canvas does not require Android 12 backdrop blur, but still obeys system limits.
+internal val LocalCoreMotion = staticCompositionLocalOf { false }
 
 private val fluxShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
@@ -117,6 +120,7 @@ fun AppVisualTheme(
         LocalVisualCustomization provides customization,
         LocalTactileIntensityPreference provides tactileIntensity,
         LocalGlassEffectProfile provides effectProfile,
+        LocalCoreMotion provides GlassEffectPolicy.allowCoreMotion(effectTier, environment),
         LocalFontScale provides getFontScale(fontSize)
     ) {
         // Theme changes are atomic: interpolating only the ink loses contrast against the new canvas.

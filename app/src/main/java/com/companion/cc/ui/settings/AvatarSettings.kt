@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -25,11 +24,17 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.companion.cc.data.theme.AvatarImageStore
+import com.companion.cc.ui.chat.LocalPortraitPicker
 import com.companion.cc.ui.components.Avatar
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMDialogSurface
 import com.companion.cc.ui.components.V9PMIconButton
 import com.companion.cc.ui.theme.tactileClickable
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * 头像设置对话框
@@ -58,22 +63,36 @@ fun AvatarSettingsDialog(
         }
     }
 
-    // 图片选择器
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            onAvatarSelected(uri)
+    var photoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var pending by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val busy = pending != null
+    val imagePickerLauncher = rememberLauncherForActivityResult(LocalPortraitPicker) { pending = it }
+    val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        if (success) pending = photoUri else {
+            photoUri?.let { context.contentResolver.delete(it, null, null) }
+            photoUri = null
         }
     }
-
-    // 拍照
-    var photoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture()
-    ) { success ->
-        if (success && photoUri != null) {
-            onAvatarSelected(photoUri)
+    pending?.let { source ->
+        LaunchedEffect(source) {
+            val saved = try {
+                AvatarImageStore.stage(context, source)
+            } catch (_: IOException) {
+                error = "无法读取或保存头像，请检查图片和本机可用空间"
+                null
+            } catch (_: SecurityException) {
+                error = "没有读取权限，请重新选择图片"
+                null
+            } catch (_: IllegalArgumentException) {
+                error = "请选择可读取的本机图片"
+                null
+            }
+            if (source == photoUri) {
+                withContext(NonCancellable + Dispatchers.IO) { context.contentResolver.delete(source, null, null) }
+                photoUri = null
+            }
+            pending = null
+            if (saved != null) onAvatarSelected(saved)
         }
     }
 
@@ -106,7 +125,7 @@ fun AvatarSettingsDialog(
         }
     }
 
-    V9PMDialogSurface(onDismissRequest = onDismiss) {
+    V9PMDialogSurface(onDismissRequest = { if (!busy) onDismiss() }) {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -118,7 +137,7 @@ fun AvatarSettingsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                V9PMIconButton(Icons.Default.Close, "关闭", onDismiss, size = 48.dp, iconSize = 18.dp)
+                V9PMIconButton(Icons.Default.Close, "关闭", onDismiss, enabled = !busy, size = 48.dp, iconSize = 18.dp)
             }
 
             Avatar(
@@ -128,24 +147,27 @@ fun AvatarSettingsDialog(
                 backgroundColor = MaterialTheme.colorScheme.primaryContainer
             )
 
+            if (busy) Text("正在保存头像…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             error?.let {
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
             }
             V9PMActionButton(
                 label = "相册",
                 icon = Icons.Default.Photo,
-                onClick = { launchPicker { imagePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } }
+                enabled = !busy,
+                onClick = { launchPicker { imagePickerLauncher.launch(arrayOf("image/*")) } }
             )
             V9PMActionButton(
                 label = "拍照",
                 icon = Icons.Default.CameraAlt,
                 onClick = ::startCamera,
-                enabled = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+                enabled = !busy && context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
             )
 
             if (currentAvatarUrl != null) {
                 V9PMActionButton(
                     label = "清除头像",
+                    enabled = !busy,
                     onClick = {
                         onClearAvatar()
                         onDismiss()
@@ -156,7 +178,7 @@ fun AvatarSettingsDialog(
                 )
             }
 
-            V9PMActionButton(label = "取消", onClick = onDismiss, modifier = Modifier.fillMaxWidth(), height = 40.dp)
+            V9PMActionButton(label = "取消", onClick = onDismiss, enabled = !busy, modifier = Modifier.fillMaxWidth(), height = 40.dp)
         }
     }
 }

@@ -80,6 +80,7 @@ fun VoiceServiceStatus() {
             val engine = rememberPreviewEngine()
             val voices by engine.voices.collectAsStateWithLifecycle()
             val problem by engine.error.collectAsStateWithLifecycle()
+            val playback by engine.playback.collectAsStateWithLifecycle()
             val result = remember(context) {
                 try {
                     when {
@@ -92,6 +93,11 @@ fun VoiceServiceStatus() {
             Text(result, style = MaterialTheme.typography.bodyMedium)
             Text(problem ?: if (voices.isEmpty()) "正在查询朗读服务…" else "检测到 ${voices.size} 个离线中文声音",
                 style = MaterialTheme.typography.bodyMedium)
+            if (voices.isNotEmpty()) {
+                OutlinedButton(onClick = {
+                    if (playback == null) engine.play(sample, VoiceConfig.default()) else engine.stop()
+                }) { Text(if (playback == null) "试听离线朗读" else "停止试听") }
+            }
         }
         OutlinedButton(onClick = { attempt++ }) { Text(if (attempt == 0) "检测语音服务" else "重新检测") }
     }
@@ -105,9 +111,11 @@ fun CharacterVoicePicker(config: VoiceConfig, onChange: (VoiceConfig) -> Unit) {
     val playback by engine.playback.collectAsStateWithLifecycle()
     val problem by engine.error.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
-    val selection = config.voiceId
+    val normalized = remember(config) { CharacterVoiceResolver.resolve("", config) }
+    val selection = normalized.voiceId
     val current = voices.firstOrNull { selection == null || it.name == selection }
-    val normalized = CharacterVoiceResolver.resolve("", config)
+    // Stop a stale preview immediately, especially when the volume is set to zero.
+    LaunchedEffect(normalized) { engine.stop() }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("离线中文声音", style = MaterialTheme.typography.labelLarge)
         Text(current?.name ?: selection ?: if (problem == null) "正在查找本机声音…" else "暂无可用声音",

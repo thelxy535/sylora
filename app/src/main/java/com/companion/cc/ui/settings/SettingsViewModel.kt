@@ -10,7 +10,7 @@ import com.companion.cc.data.remote.vision.SelfHostedVisionProvider
 import com.companion.cc.data.theme.VisualCustomizationManager
 import com.companion.cc.domain.manager.AIProviderManager
 import com.companion.cc.domain.manager.ApiParameters
-import com.companion.cc.domain.model.AIProvider
+import com.companion.cc.domain.model.StreamHttpException
 import com.companion.cc.domain.model.BackdropTarget
 import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.repository.LocalModelException
@@ -21,14 +21,17 @@ import com.companion.cc.domain.usecase.StreamSendMessageUseCase
 import com.companion.cc.ui.onboarding.PresetState
 import com.companion.cc.ui.theme.TactileIntensityPreference
 import com.companion.cc.ui.theme.VisualEffectsPreference
-import com.companion.cc.util.ErrorMessageHelper
+import com.google.gson.JsonParseException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+internal data class ApiFeedback(val text: String, val success: Boolean)
 
 internal data class ModelLibrary(val activeId: String?, val models: List<LocalModel>) {
     val cloud: Boolean get() = activeId == null
@@ -74,12 +77,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         "dark"
-    )
-
-    val materialStyle = settingsManager.materialStyleFlow.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        "GLASS"
     )
 
     val fontSize = settingsManager.fontSizeFlow.stateIn(
@@ -140,20 +137,21 @@ class SettingsViewModel @Inject constructor(
         null
     )
 
-    private val _currentProvider = MutableStateFlow<AIProvider?>(null)
-    val currentProvider: StateFlow<AIProvider?> = _currentProvider
-
     private val _availableModels = MutableStateFlow<List<String>>(emptyList())
     val availableModels: StateFlow<List<String>> = _availableModels
 
-    private val _validationMessage = MutableStateFlow<String?>(null)
-    val validationMessage: StateFlow<String?> = _validationMessage
+    private val _validationMessage = MutableStateFlow<ApiFeedback?>(null)
+    internal val validationMessage = _validationMessage.asStateFlow()
+    private val _modelError = MutableStateFlow<String?>(null)
+    internal val modelError = _modelError.asStateFlow()
+    private var validationJob: Job? = null
 
     private val _isValidating = MutableStateFlow(false)
     val isValidating: StateFlow<Boolean> = _isValidating
 
-    private val _visionApiKeySaved = MutableStateFlow(false)
-    val visionApiKeySaved: StateFlow<Boolean> = _visionApiKeySaved
+    val visionApiKeySaved = settingsManager.visionApiKeyFlow
+        .map { !it.isNullOrBlank() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val visionServiceMode = settingsManager.visionServiceModeFlow
         .map(VisionServiceMode::fromStoredValue)
@@ -189,7 +187,9 @@ class SettingsViewModel @Inject constructor(
             // Opening settings or the guide must not send a saved key to /models.
             modelLibrary.filterNotNull().map { it.cloud }.distinctUntilChanged().drop(1).collectLatest { cloud ->
                 if (cloud) loadCloudModels() else {
-                    _currentProvider.value = null
+                    validationJob?.cancel()
+                    _validationMessage.value = null
+                    _modelError.value = null
                     _availableModels.value = emptyList()
                 }
             }
@@ -200,13 +200,18 @@ class SettingsViewModel @Inject constructor(
     internal val loadingModels = _loadingModels.asStateFlow()
 
     internal suspend fun loadCloudModels() {
-        if (_loadingModels.value || settingsManager.localModelIdFlow.first() != null) return
+        if (_loadingModels.value || _isValidating.value) return
         _loadingModels.value = true
+        _modelError.value = null
         try {
-            val config = providerManager.getCurrentConfig()
-            if (settingsManager.localModelIdFlow.first() != null) return
-            _currentProvider.value = config?.provider
-            _availableModels.value = config?.availableModels.orEmpty()
+            cloudOperation(onError = { if (_availableModels.value.isEmpty()) _modelError.value = it }) {
+                if (settingsManager.localModelIdFlow.first() != null) return@cloudOperation
+                val config = providerManager.getCurrentConfig() ?: return@cloudOperation
+                if (settingsManager.localModelIdFlow.first() != null || _isValidating.value || _availableModels.value.isNotEmpty()) {
+                    return@cloudOperation
+                }
+                _availableModels.value = config.availableModels
+            }
         } finally {
             _loadingModels.value = false
         }
@@ -276,7 +281,7 @@ class SettingsViewModel @Inject constructor(
     private fun runLibraryTask(initial: LibraryTask, operation: suspend () -> String) {
         if (libraryJob?.isCompleted == false) return
         _libraryTask.value = initial
-        libraryJob = viewModelScope.launch {
+        libraryJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             _libraryTask.value = try {
                 LibraryTask.Notice(operation())
             } catch (cancelled: CancellationException) {
@@ -296,257 +301,168 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 验证并配置API密钥
-     */
-    fun validateAndConfigureApiKey(apiKey: String, customBaseUrl: String? = null) {
+    fun validateAndConfigureApiKey(apiKey: String, customBaseUrl: String) = validateCloud {
+        val config = providerManager.detectAndConfigureProvider(apiKey, customBaseUrl)
+        _availableModels.value = config.availableModels
+        _modelError.value = null
+        "已保存 ${config.provider.displayName}，读取到 ${config.availableModels.size} 个模型。可点「测试」检查 ${config.selectedModel} 的回复。"
+    }
+
+    fun switchModel(modelName: String) {
+        if (_isValidating.value || modelName !in _availableModels.value) {
+            _modelError.value = "正在检查连接或模型列表已变更，请稍后重新选择。"
+            return
+        }
         viewModelScope.launch {
-            if (settingsManager.localModelIdFlow.first() != null) return@launch
-            _isValidating.value = true
-            _validationMessage.value = null
+            _modelError.value = null
+            cloudOperation(onError = { _modelError.value = it }) {
+                if (settingsManager.localModelIdFlow.first() != null) return@cloudOperation
+                settingsManager.saveModel(modelName)
+                _validationMessage.value = null
+            }
+        }
+    }
 
-            android.util.Log.d("SettingsViewModel", "开始验证 API Key")
-            android.util.Log.d("SettingsViewModel", "API Key 长度: ${apiKey.length}")
-            android.util.Log.d("SettingsViewModel", "自定义 Base URL: $customBaseUrl")
+    fun testConnection() = validateCloud {
+        val config = settingsManager.cloudConfigFlow.first()
+        check(!config.apiKey.isNullOrBlank()) { "请先配置 API Key。" }
+        var receivedText = false
+        streamSendMessageUseCase(
+            systemPrompt = "You are a test assistant.",
+            conversationHistory = listOf(mapOf("role" to "user", "content" to "test")),
+            apiParams = ApiParameters(maxTokens = 10, temperature = 0.7, topP = 0.9, frequencyPenalty = 0.0, presencePenalty = 0.0)
+        ).collect { if (it.isNotBlank()) receivedText = true }
+        check(receivedText) { "未收到文字回复，请检查配置。" }
+        "连接成功，${config.model} 回复正常。"
+    }
 
+    private fun validateCloud(operation: suspend () -> String) {
+        if (_isValidating.value) return
+        _isValidating.value = true
+        _validationMessage.value = null
+        validationJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val result = providerManager.detectAndConfigureProvider(apiKey, customBaseUrl)
-
-                result.onSuccess { config ->
-                    android.util.Log.d("EnhancedSettingsViewModel", "配置成功")
-                    android.util.Log.d("EnhancedSettingsViewModel", "供应商: ${config.provider.displayName}")
-                    android.util.Log.d("EnhancedSettingsViewModel", "Base URL: ${config.baseUrl}")
-                    android.util.Log.d("EnhancedSettingsViewModel", "可用模型数量: ${config.availableModels.size}")
-                    android.util.Log.d("EnhancedSettingsViewModel", "模型列表: ${config.availableModels.joinToString()}")
-
-                    _currentProvider.value = config.provider
-                    _availableModels.value = config.availableModels
-                    _validationMessage.value = "✅ 已识别：${config.provider.displayName}\n可用模型：${config.availableModels.size}个"
-                }.onFailure { error ->
-                    android.util.Log.e("EnhancedSettingsViewModel", "配置失败", error)
-                    _validationMessage.value = "❌ ${error.message}"
+                cloudOperation(onError = { _validationMessage.value = ApiFeedback(it, false) }) {
+                    if (settingsManager.localModelIdFlow.first() != null) return@cloudOperation
+                    _validationMessage.value = ApiFeedback(operation(), true)
                 }
-            } catch (e: Exception) {
-                android.util.Log.e("EnhancedSettingsViewModel", "异常", e)
-                _validationMessage.value = "❌ 配置失败：${e.message}"
             } finally {
                 _isValidating.value = false
             }
         }
     }
 
-    /**
-     * 切换模型
-     */
-    fun switchModel(modelName: String) {
-        viewModelScope.launch {
-            if (settingsManager.localModelIdFlow.first() != null) return@launch
-            providerManager.switchModel(modelName).onFailure { error ->
-                _validationMessage.value = "❌ ${error.message}"
-            }
+    // Never show untrusted response bodies or header values in feedback, including on parse failure.
+    private suspend fun cloudOperation(onError: (String) -> Unit, operation: suspend () -> Unit) {
+        try {
+            operation()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: StreamHttpException) {
+            onError(when (error.code) {
+                401, 403 -> "服务拒绝访问，请检查 API Key 和模型权限。"
+                404 -> "未找到接口，请检查 OpenAI 兼容服务的 Base URL。"
+                else -> "服务请求失败（HTTP ${error.code}）。"
+            })
+        } catch (_: JsonParseException) {
+            onError("服务返回的模型列表格式不正确。")
+        } catch (_: IOException) {
+            onError("请求或保存失败，请检查网络、服务地址和设备存储。")
+        } catch (_: IllegalArgumentException) {
+            onError("请检查 API Key 和 HTTPS 服务地址，不要附带查询参数。")
+        } catch (_: IllegalStateException) {
+            onError("未能获取有效结果或安全保存设置，请检查接口、模型和设备密钥服务。")
         }
     }
 
-    /**
-     * 保存视觉 API Key（用于图片理解）
-     */
-    fun saveVisionApiKey(visionApiKey: String) {
-        viewModelScope.launch {
-            try {
-                settingsManager.saveVisionApiKey(visionApiKey)
-                _visionApiKeySaved.value = true
-                android.util.Log.d("SettingsViewModel", "视觉 API Key 已保存")
+    internal fun visionAllowed(userId: String, characterId: String): Flow<Boolean> =
+        settingsManager.capabilityFlagsFlow(userId, characterId).map { it.vision }.distinctUntilChanged()
 
-                // 3秒后重置状态
-                kotlinx.coroutines.delay(3000)
-                _visionApiKeySaved.value = false
-            } catch (error: Exception) {
-                _visionApiKeySaved.value = false
-                _validationMessage.value = "❌ 视觉 API Key 保存失败：${error.message}"
-            }
+    internal fun setVisionAllowed(userId: String, characterId: String, enabled: Boolean) = updateVision {
+        if (settingsManager.getOrCreateUserId() != userId) {
+            _selfHostedVisionMessage.value = "当前账户已变更，请重新选择角色。"
+            return@updateVision
         }
+        val flags = settingsManager.capabilityFlagsFlow(userId, characterId).first()
+        settingsManager.saveCapabilityFlags(userId, characterId, flags.copy(vision = enabled))
     }
 
-    fun selectVisionService(mode: VisionServiceMode) {
-        viewModelScope.launch {
-            settingsManager.saveVisionServiceMode(mode.name)
-            _selfHostedVisionMessage.value = when (mode) {
-                VisionServiceMode.GEMINI -> null
-                VisionServiceMode.SELF_HOSTED -> if (isSelfHostedVisionPaired.value) {
-                    "已选择我的视觉服务器"
-                } else {
-                    "请输入一次性配对码以连接我的视觉服务器"
-                }
-            }
+    fun saveVisionApiKey(visionApiKey: String) = updateVision {
+        val key = visionApiKey.trim()
+        if (key.isEmpty() || key.any { it !in '!'..'~' }) {
+            _selfHostedVisionMessage.value = "请检查 Gemini API Key，不应含有空格或换行。"
+            return@updateVision
         }
+        val replacing = visionApiKeySaved.value
+        settingsManager.saveVisionApiKey(key)
+        if (replacing) _selfHostedVisionMessage.value = "已更新 Gemini API Key。"
+    }
+
+    fun selectVisionService(mode: VisionServiceMode) = updateVision {
+        settingsManager.saveVisionServiceMode(mode.name)
     }
 
     fun pairSelfHostedVision(pairingCode: String) {
-        viewModelScope.launch {
-            if (settingsManager.localModelIdFlow.first() != null) return@launch
+        if (_isPairingSelfHostedVision.value) return
+        updateVision {
+            if (settingsManager.localModelIdFlow.first() != null) return@updateVision
             _isPairingSelfHostedVision.value = true
-            _selfHostedVisionMessage.value = null
-            selfHostedVisionProvider.pair(pairingCode)
-                .onSuccess {
-                    _selfHostedVisionMessage.value = "已连接到我的视觉服务器"
-                }
-                .onFailure { error ->
-                    _selfHostedVisionMessage.value = error.message ?: "配对失败，请检查配对码和网络"
-                }
-            _isPairingSelfHostedVision.value = false
-        }
-    }
-
-    fun unpairSelfHostedVision() {
-        viewModelScope.launch {
-            selfHostedVisionProvider.clearPairing()
-            if (visionServiceMode.value == VisionServiceMode.SELF_HOSTED) {
-                settingsManager.saveVisionServiceMode(VisionServiceMode.GEMINI.name)
-            }
-            _selfHostedVisionMessage.value = "已取消我的视觉服务器配对"
-        }
-    }
-
-    /**
-     * 手动设置供应商
-     */
-    fun setCustomProvider(provider: AIProvider, apiKey: String, baseUrl: String) {
-        viewModelScope.launch {
             try {
-                settingsManager.saveApiKey(apiKey)
-                settingsManager.saveBaseUrl(baseUrl)
-                _currentProvider.value = provider
-                _availableModels.value = provider.models
-
-                if (provider.models.isNotEmpty()) {
-                    settingsManager.saveModel(provider.models.first())
+                selfHostedVisionProvider.pair(pairingCode).onFailure { error ->
+                    _selfHostedVisionMessage.value = error.message ?: "配对失败，请检查配对码和网络。"
                 }
-            } catch (error: Exception) {
-                _validationMessage.value = "❌ 配置保存失败：${error.message}"
-            }
-        }
-    }
-
-    /**
-     * 获取所有支持的供应商
-     */
-    fun getAllProviders(): List<AIProvider> {
-        return providerManager.getAllProviders()
-    }
-
-    /**
-     * 测试当前API配置（简单ping测试）
-     */
-    fun testConnection() {
-        viewModelScope.launch {
-            if (settingsManager.localModelIdFlow.first() != null) return@launch
-            _isValidating.value = true
-            _validationMessage.value = "⏳ 正在测试连接..."
-
-            try {
-                val currentApiKey = apiKey.value
-                val currentBaseUrl = baseUrl.value
-                val currentModel = model.value
-
-                if (currentApiKey.isNullOrBlank()) {
-                    _validationMessage.value = "❌ 请先配置API Key"
-                    _isValidating.value = false
-                    return@launch
-                }
-
-                if (currentBaseUrl.isNullOrBlank()) {
-                    _validationMessage.value = "❌ 请先配置Base URL"
-                    _isValidating.value = false
-                    return@launch
-                }
-
-                // 使用StreamSendMessageUseCase进行简单的ping测试
-                val testMessages = listOf(
-                    mapOf("role" to "user", "content" to "test")
-                )
-
-                var receivedResponse = false
-                streamSendMessageUseCase(
-                    systemPrompt = "You are a test assistant.",
-                    conversationHistory = testMessages,
-                    apiParams = ApiParameters(
-                        maxTokens = 10,
-                        temperature = 0.7,
-                        topP = 0.9,
-                        frequencyPenalty = 0.0,
-                        presencePenalty = 0.0
-                    )
-                ).catch { e ->
-                    // 使用友好的错误消息
-                    val friendlyMessage = ErrorMessageHelper.getFriendlyMessage(e)
-                    val suggestion = ErrorMessageHelper.getSuggestion(e)
-
-                    _validationMessage.value = if (suggestion != null) {
-                        "❌ $friendlyMessage\n\n$suggestion"
-                    } else {
-                        "❌ $friendlyMessage"
-                    }
-                }.collect { content ->
-                    // 只要收到任何响应就算成功
-                    if (!receivedResponse) {
-                        receivedResponse = true
-                        _validationMessage.value = "✅ 连接成功！\n模型：$currentModel\n响应正常"
-                    }
-                }
-
-                // 如果没有收到响应
-                if (!receivedResponse && _validationMessage.value == "⏳ 正在测试连接...") {
-                    _validationMessage.value = "❌ 未收到响应，请检查配置"
-                }
-            } catch (e: Exception) {
-                val friendlyMessage = ErrorMessageHelper.getFriendlyMessage(e)
-                _validationMessage.value = "❌ $friendlyMessage"
             } finally {
-                _isValidating.value = false
+                _isPairingSelfHostedVision.value = false
             }
         }
     }
 
-    fun saveThemeMode(mode: String) {
+    fun unpairSelfHostedVision() = updateVision {
+        selfHostedVisionProvider.clearPairing()
+        // Disconnecting is not consent to send future photos to a different service.
+        _selfHostedVisionMessage.value = "已取消配对。重新配对前，不会向此服务发送图片。"
+    }
+
+    private fun updateVision(operation: suspend () -> Unit) {
         viewModelScope.launch {
-            settingsManager.saveThemeMode(mode)
-            android.util.Log.d("SettingsViewModel", "主题模式已保存: $mode")
+            _selfHostedVisionMessage.value = null
+            try {
+                operation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                _selfHostedVisionMessage.value = "无法保存图片理解设置，请检查设备存储。"
+            } catch (_: IllegalStateException) {
+                _selfHostedVisionMessage.value = "无法安全保存图片理解设置，请重试。"
+            }
         }
     }
 
-    fun setSimpleMaterial(enabled: Boolean) {
-        viewModelScope.launch { settingsManager.setSimpleMaterial(enabled) }
-    }
+    private val _preferenceErrors = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    internal val preferenceErrors = _preferenceErrors.asSharedFlow()
 
-    fun saveMaterialStyle(style: String) {
+    private fun savePreference(action: suspend () -> Unit) {
         viewModelScope.launch {
-            settingsManager.saveMaterialStyle(style)
+            try {
+                action()
+            } catch (_: IOException) {
+                _preferenceErrors.emit("设置未能完整保存，请检查设备存储后重试。")
+            }
         }
     }
 
-    fun saveFontSize(size: String) {
-        viewModelScope.launch {
-            settingsManager.saveFontSize(size)
-            android.util.Log.d("SettingsViewModel", "字体大小已保存: $size")
-        }
+    fun saveThemeMode(mode: String) = savePreference { settingsManager.saveThemeMode(mode) }
+    fun setSimpleMaterial(enabled: Boolean) = savePreference { settingsManager.setSimpleMaterial(enabled) }
+
+    internal fun saveMaterialStyle(style: String, opacity: Float?) = savePreference {
+        visualCustomizationManager.applyMaterial(style, opacity)
     }
 
-    fun saveNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsManager.saveNotificationsEnabled(enabled)
-        }
-    }
-
-    fun saveQuietHours(startHour: Int, endHour: Int) {
-        viewModelScope.launch {
-            settingsManager.saveQuietHours(startHour, endHour)
-        }
-    }
-
-    fun saveTactileIntensity(preference: TactileIntensityPreference) {
-        viewModelScope.launch {
-            settingsManager.saveTactileIntensity(preference)
-        }
+    fun saveFontSize(size: String) = savePreference { settingsManager.saveFontSize(size) }
+    fun saveNotificationsEnabled(enabled: Boolean) = savePreference { settingsManager.saveNotificationsEnabled(enabled) }
+    fun saveQuietHours(startHour: Int, endHour: Int) = savePreference { settingsManager.saveQuietHours(startHour, endHour) }
+    fun saveTactileIntensity(preference: TactileIntensityPreference) = savePreference {
+        settingsManager.saveTactileIntensity(preference)
     }
 
     private val _backdropBusy = MutableStateFlow(false)
@@ -587,35 +503,28 @@ class SettingsViewModel @Inject constructor(
         _visualCustomizationMessage.value = "无法打开图片选择器，请检查系统相册或文件应用"
     }
 
-    fun saveVisualAccent(accentHex: String?) {
-        viewModelScope.launch {
-            visualCustomizationManager.update { it.copy(accentHex = accentHex?.trim()?.ifEmpty { null }) }
-        }
+    fun saveVisualAccent(accentHex: String?) = savePreference {
+        visualCustomizationManager.update { it.copy(accentHex = accentHex?.trim()?.ifEmpty { null }) }
     }
 
-    fun saveVisualEffectsPreference(preference: VisualEffectsPreference) {
-        viewModelScope.launch {
-            visualCustomizationManager.update { it.copy(effectsPreference = preference) }
-        }
+    fun saveVisualEffectsPreference(preference: VisualEffectsPreference) = savePreference {
+        visualCustomizationManager.update { it.copy(effectsPreference = preference) }
     }
 
-    fun saveGlassOpacity(opacity: Float) {
-        viewModelScope.launch {
-            visualCustomizationManager.update { it.copy(glassOpacity = opacity.coerceIn(0.28f, 0.88f)) }
-        }
+    internal fun saveDynamicBackground(enabled: Boolean) = savePreference {
+        visualCustomizationManager.update { it.copy(dynamicBackground = enabled) }
     }
 
     fun resetVisualCustomization() = changeBackdrop("外观已恢复默认") {
         visualCustomizationManager.reset()
     }
 
-    internal fun restoreAppearance() {
-        viewModelScope.launch {
-            visualCustomizationManager.update { VisualCustomization(backdrops = it.backdrops) }
-            settingsManager.saveThemeMode("dark")
-            settingsManager.saveMaterialStyle("GLASS")
-            settingsManager.saveFontSize("medium")
-        }
+    internal fun restoreAppearance() = savePreference {
+        visualCustomizationManager.update { VisualCustomization(backdrops = it.backdrops) }
+        settingsManager.saveThemeMode("dark")
+        settingsManager.saveMaterialStyle("GLASS")
+        settingsManager.saveFontSize("medium")
+        settingsManager.saveTactileIntensity(TactileIntensityPreference.SYSTEM)
     }
 
     fun saveBackdropAppearance(
@@ -636,17 +545,9 @@ class SettingsViewModel @Inject constructor(
 
     // ==================== 头像管理 ====================
 
-    fun saveUserAvatar(avatarUrl: String?) {
-        viewModelScope.launch {
-            settingsManager.saveUserAvatar(avatarUrl)
-            android.util.Log.d("SettingsViewModel", "用户头像已保存")
-        }
-    }
+    fun saveUserAvatar(avatarUrl: String?) = savePreference { settingsManager.saveUserAvatar(avatarUrl) }
 
-    fun saveCompanionAvatar(companionId: String, avatarUrl: String?) {
-        viewModelScope.launch {
-            settingsManager.saveCompanionAvatar(settingsManager.getOrCreateUserId(), companionId, avatarUrl)
-            android.util.Log.d("SettingsViewModel", "伴侣 $companionId 头像已保存")
-        }
+    fun saveCompanionAvatar(owner: String, companionId: String, avatarUrl: String?) = savePreference {
+        settingsManager.saveCompanionAvatar(owner, companionId, avatarUrl)
     }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
@@ -23,9 +24,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -33,7 +37,7 @@ import com.companion.cc.BuildConfig
 import com.companion.cc.domain.update.AppRelease
 import com.companion.cc.domain.update.RELEASES
 import com.companion.cc.ui.components.UtilitySection
-import com.companion.cc.ui.components.V9PMSwitch
+import com.companion.cc.ui.components.SwitchTrack
 import com.companion.cc.ui.theme.GlassAlertDialog
 
 // The home notice and the nested settings destination must observe the same preferences and job.
@@ -48,8 +52,12 @@ internal fun AppUpdateSection() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             UpdateSwitch("包含测试版", model.previews, !model.busy, model::setChannel)
             UpdateSwitch("自动检查更新", model.automatic, true, model::setAuto)
-            Text("开启后每天首次进入消息页时向 GitHub 查询版本，不会自动下载或安装。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val localModel by model.localModel.collectAsStateWithLifecycle(initialValue = null)
+            Text(
+                if (localModel != null) "本机模式下暂停自动检查。手动检查会连接 GitHub。"
+                else "开启后进入消息页时向 GitHub 查询版本，每 24 小时最多一次。不会自动下载或安装。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Button(onClick = { model.check(false) }, enabled = !model.busy, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("检查更新")
             }
@@ -66,17 +74,21 @@ internal fun AppUpdateSection() {
 
 @Composable
 private fun UpdateSwitch(label: String, value: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(value = value, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        V9PMSwitch(checked = value, onCheckedChange = onChange, enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = label })
+        SwitchTrack(value, enabled)
     }
 }
 
 @Composable
 internal fun HomeUpdateNotice() {
     val model = updateModel()
-    LaunchedEffect(model) { model.check(silent = true) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(model, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.check(silent = true) }
+    }
     val release = model.release ?: return
     if (!model.notice) return
     GlassAlertDialog(

@@ -1,7 +1,7 @@
 package com.companion.cc.data.privacy
 
 import android.content.Context
-import com.companion.cc.data.privacy.AppLockMethod
+import com.companion.cc.util.NotificationHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -12,8 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Device-wide privacy controls. Notification delivery also reads them before UI startup. */
 @Singleton
 class PrivacyPreferences @Inject constructor(@ApplicationContext context: Context) {
-    private val prefs = context.applicationContext
-        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _appLockEnabled = MutableStateFlow(prefs.getBoolean(KEY_APP_LOCK_ENABLED, false))
     val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
@@ -48,6 +48,7 @@ class PrivacyPreferences @Inject constructor(@ApplicationContext context: Contex
     fun setHideNotificationContent(hidden: Boolean) {
         prefs.edit().putBoolean(KEY_HIDE_NOTIFICATION_CONTENT, hidden).apply()
         _hideNotificationContent.value = hidden
+        if (hidden) NotificationHelper.clearNotifications(appContext)
     }
 
     fun setPeriodicBackupEnabled(enabled: Boolean) {
@@ -56,11 +57,10 @@ class PrivacyPreferences @Inject constructor(@ApplicationContext context: Contex
     }
 
     fun recordBackupResult(completedAt: Long, error: String?) {
-        prefs.edit()
-            .putLong(KEY_LAST_BACKUP_AT, completedAt)
-            .putString(KEY_LAST_BACKUP_ERROR, error)
-            .apply()
-        _lastBackupAt.value = completedAt
+        val editor = prefs.edit().putString(KEY_LAST_BACKUP_ERROR, error)
+        if (error == null) editor.putLong(KEY_LAST_BACKUP_AT, completedAt)
+        editor.apply()
+        if (error == null) _lastBackupAt.value = completedAt
         _lastBackupError.value = error
     }
 

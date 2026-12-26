@@ -27,6 +27,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalConfiguration
 import com.companion.cc.ui.designsystem.selectionMotion
+import com.companion.cc.ui.designsystem.ExpandableContent
+import com.companion.cc.ui.theme.LocalSurfaceMaterial
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -78,9 +80,8 @@ internal fun SettingsScreen(
     val baseUrl by viewModel.baseUrl.collectAsStateWithLifecycle()
     val model by viewModel.model.collectAsStateWithLifecycle()
     val availableModels by viewModel.availableModels.collectAsStateWithLifecycle()
-    val verifiedProvider by viewModel.currentProvider.collectAsStateWithLifecycle()
-    val currentProvider = verifiedProvider ?: remember(apiKey, baseUrl) {
-        apiKey?.takeIf { it.isNotBlank() }?.let { AIProvider.detectProvider(it, baseUrl) }
+    val currentProvider = remember(apiKey, baseUrl) {
+        apiKey?.takeIf { it.isNotBlank() }?.let { AIProvider.detectProvider(baseUrl) }
     }
     val isValidating by viewModel.isValidating.collectAsStateWithLifecycle()
     val validationMessage by viewModel.validationMessage.collectAsStateWithLifecycle()
@@ -89,7 +90,7 @@ internal fun SettingsScreen(
     val isSelfHostedVisionPaired = cloud && viewModel.isSelfHostedVisionPaired.collectAsStateWithLifecycle().value
     val isPairingSelfHostedVision by viewModel.isPairingSelfHostedVision.collectAsStateWithLifecycle()
     val selfHostedVisionMessage by viewModel.selfHostedVisionMessage.collectAsStateWithLifecycle()
-    val materialStyle by viewModel.materialStyle.collectAsStateWithLifecycle()
+    val materialStyle = LocalSurfaceMaterial.current
     val catalog: CharacterCustomizationViewModel = hiltViewModel()
     val portraits: PortraitViewModel = hiltViewModel()
     val userId by portraits.userId.collectAsStateWithLifecycle()
@@ -103,23 +104,25 @@ internal fun SettingsScreen(
     val xiaoChanAvatar by viewModel.xiaoChanAvatar.collectAsStateWithLifecycle()
     val museAvatar by viewModel.museAvatar.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(viewModel, context) {
+        viewModel.preferenceErrors.collect { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
+    }
     // V9PM：触感通路（色点反馈/Switch 拨动共用）
     val tactilePref = com.companion.cc.ui.theme.LocalTactileIntensityPreference.current
     val effectTier = LocalVisualTheme.current.effectTier
     val tactile = remember(context) { com.companion.cc.ui.theme.TactileFeedbackController(context) }
-    val manager = remember(context) { androidx.core.app.NotificationManagerCompat.from(context) }
-    var notificationPermissionGranted by remember { mutableStateOf(manager.areNotificationsEnabled()) }
+    var notificationPermissionGranted by remember { mutableStateOf(NotificationHelper.areAllChannelsEnabled(context)) }
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) notificationPermissionGranted = manager.areNotificationsEnabled()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) notificationPermissionGranted = NotificationHelper.areAllChannelsEnabled(context)
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
     val permissionPrefs = remember(context) { context.getSharedPreferences("notification_access", android.content.Context.MODE_PRIVATE) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        notificationPermissionGranted = manager.areNotificationsEnabled()
+        notificationPermissionGranted = NotificationHelper.areAllChannelsEnabled(context)
     }
     fun manageNotifications() {
         if (android.os.Build.VERSION.SDK_INT >= 33 && !NotificationHelper.canPostNotifications(context) &&
@@ -127,12 +130,11 @@ internal fun SettingsScreen(
             permissionPrefs.edit().putBoolean("requested", true).apply()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+            NotificationHelper.openNotificationSettings(context)
         }
     }
 
-    var apiKeyInput by remember { mutableStateOf(apiKey.orEmpty()) }
+    var apiKeyInput by remember { mutableStateOf("") }
     var baseUrlInput by remember { mutableStateOf(baseUrl) }
     var visionApiKeyInput by remember { mutableStateOf("") }
     var selfHostedPairingCode by remember { mutableStateOf("") }
@@ -140,10 +142,10 @@ internal fun SettingsScreen(
     var choosingCharacter by rememberSaveable { mutableStateOf(false) }
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
     var privacyOpen by rememberSaveable { mutableStateOf(false) }
-    var avatarDialog by rememberSaveable { mutableStateOf<AvatarTarget?>(null) }
+    var avatarDialog by key(userId) { rememberSaveable { mutableStateOf<AvatarTarget?>(null) } }
     var showQuietHoursDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(apiKey) { apiKeyInput = apiKey.orEmpty() }
+    LaunchedEffect(apiKey) { apiKeyInput = "" }
     LaunchedEffect(baseUrl) { baseUrlInput = baseUrl }
 
     if (showImages) {
@@ -255,6 +257,7 @@ internal fun SettingsScreen(
                                     provider = currentProvider,
                                     modelCount = availableModels.size,
                                     selectedModel = model,
+                                    isValidating = isValidating,
                                     onTestConnection = viewModel::testConnection
                                 )
                                 ApiConfigSection(
@@ -262,10 +265,13 @@ internal fun SettingsScreen(
                                     onApiKeyChange = { apiKeyInput = it },
                                     isValidating = isValidating,
                                     validationMessage = validationMessage,
-                                    currentProvider = currentProvider,
+                                    baseUrl = baseUrlInput,
                                     onValidate = { viewModel.validateAndConfigureApiKey(apiKeyInput, baseUrlInput) }
                                 )
-                                AdvancedSettingsSection(baseUrlInput) { baseUrlInput = it }
+                                AdvancedSettingsSection(baseUrlInput) {
+                                    if (baseUrlInput != it) apiKeyInput = ""
+                                    baseUrlInput = it
+                                }
                             }
                         }
                         V7SRow(
@@ -281,6 +287,8 @@ internal fun SettingsScreen(
                             }
                         )
                         if (expandedSection == "model") {
+                            val modelError by viewModel.modelError.collectAsStateWithLifecycle()
+                            modelError?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
                             if (availableModels.isEmpty()) {
                                 val loading by viewModel.loadingModels.collectAsStateWithLifecycle()
                                 Text(when {
@@ -299,14 +307,23 @@ internal fun SettingsScreen(
                         }
                         V7SRow(
                             title = "图片理解",
-                            subtitle = if (isSelfHostedVisionPaired) "自托管 · 已配对" else if (visionApiKeySaved) "云端 · 已配置" else "未配置",
+                            subtitle = if (visionServiceMode == com.companion.cc.domain.model.VisionServiceMode.SELF_HOSTED) {
+                                if (isSelfHostedVisionPaired) "自托管 · 已配对" else "自托管 · 未配对"
+                            } else if (visionApiKeySaved) "Gemini · 已配置" else "Gemini · 未配置",
                             expanded = expandedSection == "vision",
                             night = night,
                             onClick = { expandedSection = if (expandedSection == "vision") null else "vision" },
                             showDivider = false
                         )
                         if (expandedSection == "vision") {
+                            if (character != null) {
+                                AppearanceLink(Icons.Outlined.Group, "图片理解角色", character.name) { choosingCharacter = true }
+                            }
                             VisionApiConfigSection(
+                                characterId = character?.id,
+                                characterName = character?.name,
+                                userId = userId,
+                                viewModel = viewModel,
                                 mode = visionServiceMode,
                                 isSelfHostedPaired = isSelfHostedVisionPaired,
                                 pairingCode = selfHostedPairingCode,
@@ -318,7 +335,10 @@ internal fun SettingsScreen(
                                 onUnpair = viewModel::unpairSelfHostedVision,
                                 visionApiKey = visionApiKeyInput,
                                 onVisionApiKeyChange = { visionApiKeyInput = it },
-                                onSaveGemini = { viewModel.saveVisionApiKey(visionApiKeyInput) },
+                                onSaveGemini = {
+                                    viewModel.saveVisionApiKey(visionApiKeyInput)
+                                    visionApiKeyInput = ""
+                                },
                                 isGeminiKeySaved = visionApiKeySaved
                             )
                         }
@@ -344,7 +364,7 @@ internal fun SettingsScreen(
                                 when {
                                     !notificationsOn -> "已关闭"
                                     notificationPermissionGranted -> "已开启 · 系统通知正常"
-                                    else -> "需系统授权 · 点此开启"
+                                    else -> "系统通知或渠道受限 · 点此设置"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -378,7 +398,8 @@ internal fun SettingsScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                "${hourLabel(quietHoursStart)} – ${hourLabel(quietHoursEnd)} · 这段时间 TA 不会主动开口",
+                                if (quietHoursStart == quietHoursEnd) "已关闭" else
+                                    "${hourLabel(quietHoursStart)} – ${hourLabel(quietHoursEnd)} · 暂停主动消息与记忆提醒",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -395,15 +416,14 @@ internal fun SettingsScreen(
                 SettingsHeading("外观与声音")
                 com.companion.cc.ui.voice.VoiceServiceStatus()
                 V7SGroupCard(night, materialStyle) {
-                    V7SRow("主题与阅读", "配色、字号、材质、动态与触感", appearanceOpen, night,
+                    V7SRow("主题与阅读", "${materialStyle.label.substringBefore(' ')} · 星核、配色、字号与触感", appearanceOpen, night,
                         showDivider = false, onClick = { appearanceOpen = !appearanceOpen })
-                    if (appearanceOpen) {
+                    ExpandableContent(appearanceOpen) {
                         Box(Modifier.padding(horizontal = 12.dp)) { AppearanceSettings(viewModel, materialStyle) }
                     }
                 }
                 AppearanceLink(Icons.Outlined.Notifications, "通知声音", "系统设置") {
-                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    NotificationHelper.openNotificationSettings(context, sound = true)
                 }
             }
             item(key = "privacy") {
@@ -420,7 +440,7 @@ internal fun SettingsScreen(
                 V7SGroupCard(night, materialStyle) {
                     V7SRow("隐私保护与备份恢复", "应用锁、通知隐私、备份和回收站", privacyOpen, night,
                         showDivider = false, onClick = { privacyOpen = !privacyOpen })
-                    if (privacyOpen) com.companion.cc.ui.privacy.PrivacySettingsSection(Modifier.padding(14.dp))
+                    ExpandableContent(privacyOpen) { com.companion.cc.ui.privacy.PrivacySettingsSection(Modifier.padding(14.dp)) }
                     com.companion.cc.ui.exchange.ContentExchangeEntry(modifier = Modifier.padding(14.dp))
                 }
                 Text("单个角色的记忆胶囊可在聊天菜单的「数据管理」中导入或导出。",
@@ -459,7 +479,8 @@ internal fun SettingsScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "这段时间内不会发送主动消息；你自己发起的对话不受影响。",
+                            if (startHour.roundToInt() == endHour.roundToInt()) "开始和结束时间相同，保存后将关闭免打扰。"
+                            else "这段时间暂停主动消息与记忆提醒，不影响你发起的对话。将起止时间设为相同即可关闭。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -478,6 +499,7 @@ internal fun SettingsScreen(
         }
 
         avatarDialog?.let { target ->
+            val owner = userId ?: return@let
             AvatarSettingsDialog(
                 currentAvatarUrl = when (target) {
                     AvatarTarget.USER -> userAvatar
@@ -493,16 +515,16 @@ internal fun SettingsScreen(
                 onAvatarSelected = { uri ->
                     when (target) {
                         AvatarTarget.USER -> viewModel.saveUserAvatar(uri?.toString())
-                        AvatarTarget.XIAO_CHAN -> viewModel.saveCompanionAvatar("xiaocan", uri?.toString())
-                        AvatarTarget.MUSE -> viewModel.saveCompanionAvatar("muse", uri?.toString())
+                        AvatarTarget.XIAO_CHAN -> viewModel.saveCompanionAvatar(owner, "xiaocan", uri?.toString())
+                        AvatarTarget.MUSE -> viewModel.saveCompanionAvatar(owner, "muse", uri?.toString())
                     }
                     avatarDialog = null
                 },
                 onClearAvatar = {
                     when (target) {
                         AvatarTarget.USER -> viewModel.saveUserAvatar(null)
-                        AvatarTarget.XIAO_CHAN -> viewModel.saveCompanionAvatar("xiaocan", null)
-                        AvatarTarget.MUSE -> viewModel.saveCompanionAvatar("muse", null)
+                        AvatarTarget.XIAO_CHAN -> viewModel.saveCompanionAvatar(owner, "xiaocan", null)
+                        AvatarTarget.MUSE -> viewModel.saveCompanionAvatar(owner, "muse", null)
                     }
                 }
             )
@@ -514,14 +536,9 @@ private enum class AvatarTarget { USER, XIAO_CHAN, MUSE }
 @Composable
 private fun V7SGroupCard(
     night: Boolean,
-    materialStyle: String = "GLASS",
+    style: com.companion.cc.ui.designsystem.MaterialStyle,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
-    val style = try {
-        com.companion.cc.ui.designsystem.MaterialStyle.valueOf(materialStyle)
-    } catch (e: IllegalArgumentException) {
-        com.companion.cc.ui.designsystem.MaterialStyle.GLASS
-    }
     val shape = MaterialTheme.shapes.large
     Column(
         modifier = Modifier

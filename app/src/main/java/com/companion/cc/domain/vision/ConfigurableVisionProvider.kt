@@ -20,17 +20,15 @@ class ConfigurableVisionProvider @Inject constructor(
 
     override val maxImageSize: Long = 20 * 1024 * 1024
 
-    override suspend fun isAvailable(): Boolean = selectedProvider().isAvailable()
-
-    override suspend fun cacheIdentity(): String = selectedProvider().providerName
+    override suspend fun isAvailable(): Boolean = forRequest().isAvailable()
 
     override suspend fun analyzeImage(
         imageUri: android.net.Uri,
         userText: String,
         conversationContext: List<String>
-    ): VisionAnalysis = selectedProvider().analyzeImage(imageUri, userText, conversationContext)
+    ): VisionAnalysis = forRequest().analyzeImage(imageUri, userText, conversationContext)
 
-    private suspend fun selectedProvider(): VisionProvider {
+    override suspend fun forRequest(): VisionProvider {
         check(settingsManager.localModelIdFlow.first() == null) { "本机模型仅支持文字，图片未发送。" }
         return when (VisionServiceMode.fromStoredValue(settingsManager.visionServiceModeFlow.first())) {
             VisionServiceMode.GEMINI -> geminiProvider

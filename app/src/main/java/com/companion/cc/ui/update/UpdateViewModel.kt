@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.companion.cc.BuildConfig
 import com.companion.cc.data.backup.UpgradeBackup
 import com.companion.cc.data.backup.BackupException
+import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.update.GithubUpdates
 import com.companion.cc.data.update.UpdateRejected
 import com.companion.cc.domain.update.AppRelease
@@ -22,7 +23,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -33,9 +37,11 @@ import javax.inject.Provider
 internal class UpdateViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val updates: GithubUpdates,
+    settings: SettingsManager,
     private val backup: Provider<UpgradeBackup>
 ) : ViewModel() {
     private val prefs = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
+    val localModel = settings.localModelIdFlow
     var automatic by mutableStateOf(prefs.getBoolean("automatic", false))
         private set
     var previews by mutableStateOf(prefs.getBoolean("previews", '-' in BuildConfig.VERSION_NAME))
@@ -88,9 +94,22 @@ internal class UpdateViewModel @Inject constructor(
         val now = System.currentTimeMillis()
         if (silent && !shouldCheck(automatic, prefs.getLong("last_check", 0), now)) return
         checkingAutomatically = silent
-        prefs.edit().putLong("last_check", now).apply()
         runOperation("正在检查版本…") {
-            val found = updates.latest(previews)
+            if (silent && localModel.first() != null) {
+                status = ""
+                return@runOperation
+            }
+            prefs.edit().putLong("last_check", now).apply()
+            val found = if (!silent) updates.latest(previews) else coroutineScope {
+                val watcher = launch {
+                    localModel.collect { if (it != null) this@coroutineScope.cancel() }
+                }
+                try {
+                    updates.latest(previews)
+                } finally {
+                    watcher.cancel()
+                }
+            }
             if (silent && !automatic) return@runOperation
             val ignored = silent && found?.tag == prefs.getString("ignored", null)
             if (found != release) downloaded = false
