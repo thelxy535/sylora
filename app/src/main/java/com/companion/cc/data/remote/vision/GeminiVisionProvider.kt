@@ -8,10 +8,10 @@ import com.companion.cc.domain.model.VisionAnalysis
 import com.companion.cc.domain.model.VisionError
 import com.companion.cc.domain.vision.VisionProvider
 import com.companion.cc.domain.vision.VisionResponseParser
-import com.companion.cc.util.Logger
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -23,9 +23,7 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 /**
- * Google Gemini 1.5 Flash Vision Provider
- *
- * 使用 Gemini 1.5 Flash 进行图片理解（免费额度：1500次/天）
+ * Google Gemini 2.5 Flash Vision Provider
  *
  * API 文档: https://ai.google.dev/gemini-api/docs/vision
  * 获取免费 API Key: https://aistudio.google.com/app/apikey
@@ -36,12 +34,13 @@ class GeminiVisionProvider @Inject constructor(
     private val gson: Gson
 ) : VisionProvider {
 
-    override val providerName: String = "Google Gemini 1.5 Flash"
+    override val providerName: String = "Google Gemini 2.5 Flash"
 
     override val maxImageSize: Long = 20 * 1024 * 1024  // 20MB
 
     // 使用独立的 OkHttpClient，避免与主对话模型的认证冲突
     private val geminiHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -96,35 +95,26 @@ class GeminiVisionProvider @Inject constructor(
             val requestBody = gson.toJson(request).toRequestBody("application/json".toMediaType())
 
             // 4. Gemini API 端点（使用 gemini-2.5-flash 多模态模型）
-            val apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+            val apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
 
             val httpRequest = Request.Builder()
                 .url(apiUrl)
+                .header("x-goog-api-key", apiKey)
                 .header("Content-Type", "application/json")
                 .post(requestBody)
                 .build()
 
             // 5. 执行请求（使用独立的 HTTP 客户端）
-            val response = geminiHttpClient.newCall(httpRequest).execute()
-
-            if (!response.isSuccessful) {
-                val errorBody = response.body?.string() ?: "未知错误"
-                Logger.e("GeminiVisionProvider", "API 请求失败: ${response.code}")
-
-                // 解析 Gemini 错误信息
-                val errorMessage = try {
-                    val errorJson = gson.fromJson(errorBody, GeminiErrorResponse::class.java)
-                    errorJson.error?.message ?: "视觉模型调用失败"
-                } catch (e: Exception) {
-                    "视觉模型调用失败: ${response.code}"
+            if (settingsManager.localModelIdFlow.first() != null ||
+                settingsManager.visionServiceModeFlow.first() != "GEMINI" ||
+                settingsManager.visionApiKeyFlow.first() != apiKey
+            ) throw VisionError.ApiError("视觉服务已更改，图片未发送。")
+            val responseBody = geminiHttpClient.newCall(httpRequest).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw VisionError.ApiError("视觉模型调用失败", response.code.toString())
                 }
-
-                throw VisionError.ApiError(errorMessage, response.code.toString())
+                response.body?.string() ?: throw VisionError.ApiError("响应为空")
             }
-
-            // 6. 解析响应（直接从 JSON 提取 text，避免 sealed class 反序列化问题）
-            val responseBody = response.body?.string()
-                ?: throw VisionError.ApiError("响应为空")
 
             // 手动解析 JSON，提取第一个 candidate 的 text
             val rawAnalysis = try {
@@ -136,9 +126,8 @@ class GeminiVisionProvider @Inject constructor(
                     ?.get(0)?.asJsonObject
                     ?.get("text")?.asString
                     ?: throw VisionError.ApiError("响应中没有 text 字段")
-            } catch (e: Exception) {
-                Logger.e("GeminiVisionProvider", "JSON 解析失败", e)
-                throw VisionError.ApiError("解析响应失败: ${e.message}")
+            } catch (_: Exception) {
+                throw VisionError.ApiError("无法解析视觉模型的响应")
             }
 
             // 7. 解析结构化结果
@@ -146,9 +135,12 @@ class GeminiVisionProvider @Inject constructor(
 
         } catch (e: VisionError) {
             throw e
-        } catch (e: Exception) {
-            Logger.e("GeminiVisionProvider", "视觉理解失败", e)
-            throw VisionError.Unknown("图片理解失败: ${e.message}", e)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: java.net.SocketTimeoutException) {
+            throw VisionError.Timeout("Gemini 处理超时，请稍后重试")
+        } catch (_: Exception) {
+            throw VisionError.Unknown("Gemini 图片理解失败，请检查服务配置和网络。")
         }
     }
 
@@ -193,8 +185,7 @@ ${contextPart}请分析这张图片，并以结构化的方式提取以下信息
         val inputStream = context.contentResolver.openInputStream(imageUri)
             ?: throw VisionError.Unknown("无法读取图片文件")
 
-        val bytes = inputStream.readBytes()
-        inputStream.close()
+        val bytes = inputStream.use { it.readBytes() }
 
         // 检查大小
         if (bytes.size > maxImageSize) {
@@ -238,20 +229,4 @@ data class GeminiInlineData(
 data class GeminiGenerationConfig(
     val temperature: Double,
     @SerializedName("maxOutputTokens") val maxOutputTokens: Int
-)
-
-data class GeminiResponse(
-    val candidates: List<GeminiCandidate>?
-)
-
-data class GeminiCandidate(
-    val content: GeminiContent?
-)
-
-data class GeminiErrorResponse(
-    val error: GeminiError?
-)
-
-data class GeminiError(
-    val message: String?
 )

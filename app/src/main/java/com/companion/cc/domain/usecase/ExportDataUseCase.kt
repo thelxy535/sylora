@@ -24,11 +24,8 @@ class ExportDataUseCase @Inject constructor(
 
     suspend operator fun invoke(): String {
         val userId = settingsManager.userIdFlow.first()
-        val apiKey = settingsManager.apiKeyFlow.first() ?: ""
-        val baseUrl = settingsManager.baseUrlFlow.first()
-        val model = settingsManager.modelFlow.first()
 
-        val allMessages = messageRepository.getAllMessages(userId).first()
+        val allMessages = messageRepository.backupMessages(userId)
         val characters = characterRepository.getCharactersByUser(userId).first()
         val companionIds = buildSet {
             characters.forEach { add(it.id) }
@@ -49,11 +46,8 @@ class ExportDataUseCase @Inject constructor(
             messages = allMessages.map { it.toExportMessage() },
             characters = characters,
             memoryCapsules = memoryCapsules,
-            settings = ExportSettings(
-                apiKey = apiKey,
-                baseURL = baseUrl,
-                model = model
-            )
+            // Legacy endpoint URLs can contain credentials in their query or path.
+            settings = ExportSettings()
         )
 
         return json.encodeToString(exportData)

@@ -14,7 +14,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.IntOffset
 import com.companion.cc.ui.designsystem.selectionMotion
-import com.companion.cc.ui.theme.LocalMatteSurfaces
+import com.companion.cc.ui.designsystem.materialBacking
+import com.companion.cc.ui.designsystem.materialFill
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.ui.theme.tactileClickable
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,7 +75,7 @@ fun V9PMIconButton(
     val colors = MaterialTheme.colorScheme
     val fill = when {
         selected -> colors.primaryContainer
-        enabled -> if (LocalMatteSurfaces.current) colors.surface else LocalVisualTheme.current.tokens.glass.compactFill
+        enabled -> materialFill()
         else -> colors.surface.copy(alpha = 0.28f)
     }
     Box(
@@ -240,8 +241,7 @@ fun V9PMTopBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val fill = if (LocalMatteSurfaces.current) colors.surface else LocalVisualTheme.current.tokens.glass.compactFill
-    Column(modifier = modifier.fillMaxWidth().background(fill)) {
+    Column(modifier = modifier.fillMaxWidth().materialBacking()) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically

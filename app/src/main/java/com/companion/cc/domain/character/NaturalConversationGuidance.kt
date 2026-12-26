@@ -19,7 +19,8 @@ object NaturalConversationGuidance {
             lines += "不用把话说满，可以只回应眼前这一点，留一点自然的停顿"
             lines += "不要为了完整而总结，也不要为了显得热情强行展开"
         }
-        if (temperament.expressiveness >= 0.65f || temperament.shareImpulse >= 0.7f) {
+        if (!shortInput && !lowEnergy && !restrained &&
+            (temperament.expressiveness >= 0.65f || temperament.shareImpulse >= 0.7f)) {
             lines += "如果这句话勾起了真实兴致，可以顺着这个兴致多说一点"
             lines += "可以接住对方的细节，最多自然地问一个问题，不要把聊天变成采访"
         }

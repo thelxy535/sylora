@@ -32,6 +32,10 @@ class MemorySourceWindowTest {
     }
 
     private suspend fun seed(id: String, occurredAt: Long, scopeKey: String = scope) {
+        database.messageDao().insertMessage(com.companion.cc.data.local.entity.MessageEntity(
+            "m-$id", scopeKey.substringAfter("user:").substringBefore(":companion:"), scopeKey.substringAfter(":companion:"),
+            "user", "snapshot-$id", occurredAt
+        ))
         database.memorySourceDao().insert(
             MemorySourceEntity(
                 id = id,

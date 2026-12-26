@@ -2,7 +2,6 @@ package com.companion.cc.domain.model
 
 import com.companion.cc.domain.memory.MemoryCapsuleV2
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.Transient
 
 @Serializable
 data class ExportData(
@@ -38,9 +37,12 @@ data class ExportMessage(
     val origin: String = "chat"
 )
 
+/**
+ * Connection settings only. API keys and other credentials are intentionally
+ * absent so plaintext exports can never leak them.
+ */
 @Serializable
 data class ExportSettings(
-    @Transient val apiKey: String = "",
     val baseURL: String = "",
     val model: String = ""
 )

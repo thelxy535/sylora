@@ -23,6 +23,10 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+    @Binds
+    abstract fun bindRestoreTransaction(
+        transaction: com.companion.cc.data.backup.RoomDatabaseTransaction
+    ): com.companion.cc.data.backup.DatabaseTransaction
 
     @Binds
     @Singleton

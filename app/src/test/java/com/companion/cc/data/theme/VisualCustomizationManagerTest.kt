@@ -118,6 +118,20 @@ class VisualCustomizationManagerTest {
     }
 
     @Test
+    fun `a new picture after restoring defaults does not inherit invisible legacy settings`() = runTest {
+        val settings = mock<SettingsManager>()
+        val store = mock<VisualBackdropStore>()
+        val codec = VisualCustomizationCodec(com.google.gson.Gson())
+        val hidden = VisualBackdrop(imageOpacity = 0f, scrimOpacity = 1f)
+        val old = VisualCustomization(backdrops = mapOf(BackdropTarget.HOME to hidden))
+        whenever(settings.visualCustomizationFlow).thenReturn(flowOf(codec.encode(old)))
+        whenever(store.stage(any())).thenReturn("file:/managed/new.webp")
+        val manager = VisualCustomizationManager(settings, codec, store)
+        val picture = manager.replaceBackdrop(BackdropTarget.HOME, mock()).backdropFor(BackdropTarget.HOME)
+        assertEquals(VisualBackdrop(BackdropKind.IMAGE, "file:/managed/new.webp"), picture)
+    }
+
+    @Test
     fun `clearing one shared backdrop keeps the file used by another target`() = runTest {
         val sharedReference = "file:/managed/shared.webp"
         val current = VisualCustomization(

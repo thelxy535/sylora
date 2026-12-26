@@ -16,6 +16,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
@@ -31,6 +34,14 @@ import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.model.Mood
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
+import com.companion.cc.data.local.LocalModelMemory
+import com.companion.cc.data.local.repository.ModelTransfer
+import com.companion.cc.data.local.repository.TransferPhase
+import com.companion.cc.domain.model.dailyModel
+import com.companion.cc.domain.model.lightModel
+import com.companion.cc.ui.onboarding.LocalModelShortcut
+import com.companion.cc.ui.onboarding.SetupAction
+import com.companion.cc.ui.settings.ModelDownloadsDialog
 import com.companion.cc.ui.settings.ModelLibrary
 import com.companion.cc.ui.settings.ModelLibrarySection
 import java.io.File
@@ -76,44 +87,168 @@ class LocalCompanionUiTest {
         compose.onNodeWithContentDescription("删除 stories260K.gguf").assertExists()
     }
 
-    @Test fun changingDownloadSizeUpdatesBothSourcesWithoutSwitchingTheActiveModel() {
-        val model = LocalModel("current", "current.gguf", "model.gguf", 1185376, "270cba1b", 4096, 1)
-        val opened = mutableListOf<String>()
-        val browser = object : UriHandler {
-            override fun openUri(uri: String) { opened.add(uri) }
-        }
-        var importing = false
+    private val roomy = LocalModelMemory(8L shl 30, 6L shl 30, 256L shl 20, false, true)
+    private val installedDaily = LocalModel("installed", dailyModel.fileName, "model.gguf", dailyModel.bytes, dailyModel.sha256, 4096, 1)
+
+    @Test fun shortcutWaitsForTheLibraryAndDoesNotStartADownloadOnOpen() {
+        val setup = mutableStateOf<SetupAction?>(null)
+        val library = mutableStateOf<ModelLibrary?>(null)
         compose.setContent {
-            CompositionLocalProvider(LocalUriHandler provides browser) {
-                MaterialTheme {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        ModelLibrarySection(ModelLibrary(model.id, listOf(model)), null,
-                            transfer = null, onDownload = { _, _ -> fail() }, onStopDownload = { fail() },
-                            onImport = { importing = true }, onCancel = {}, onSelect = { fail("模型不应自动切换") },
-                            onDelete = {}, onContextSizeChange = { _, _ -> })
-                    }
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    LocalModelShortcut { setup.value = SetupAction.DOWNLOAD }
+                    ModelLibrarySection(library.value, null, null, onDownload = { _, _ -> fail() },
+                        onStopDownload = { fail() }, onImport = { fail() }, onCancel = { fail() },
+                        onSelect = { fail() }, onDelete = { fail() }, onContextSizeChange = { _, _ -> fail() },
+                        setup = setup.value, onSetupHandled = { setup.value = null })
                 }
             }
         }
-        compose.onNodeWithText("推荐与下载").performScrollTo().performClick()
-        for (scale in listOf("3B", "0.5B", "1.5B")) {
-            compose.onNodeWithText("更换模型").performScrollTo().performClick()
-            compose.onNodeWithText("Qwen2.5 $scale").performScrollTo().performClick()
-            val file = "qwen2.5-${scale.lowercase()}-instruct-q4_k_m.gguf"
-            compose.onNodeWithText(file).performScrollTo().assertIsDisplayed()
-            compose.onNodeWithContentDescription("浏览器打开魔搭下载").performScrollTo().performClick()
-            compose.onNodeWithContentDescription("浏览器打开Hugging Face下载").performScrollTo().performClick()
-            compose.runOnIdle {
-                val repo = "Qwen/Qwen2.5-$scale-Instruct-GGUF"
-                assertEquals(listOf("https://www.modelscope.cn/models/$repo/resolve/master/$file",
-                    "https://huggingface.co/$repo/resolve/main/$file?download=true"), opened)
-                opened.clear()
-                assertFalse(importing)
+        compose.onNodeWithContentDescription("本地模型推荐与下载").performClick()
+        compose.onNodeWithText("正在读取模型库…").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(SetupAction.DOWNLOAD, setup.value)
+            library.value = ModelLibrary(null, emptyList())
+        }
+        if (android.os.Process.is64Bit()) {
+            compose.onNodeWithContentDescription("应用内下载").assertIsDisplayed()
+            compose.onNodeWithText("浏览器下载").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("关闭推荐").performClick()
+        } else {
+            compose.onNodeWithText("当前为 32 位进程", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("导入 GGUF").assertIsNotEnabled()
+        }
+        compose.onNodeWithContentDescription("应用内下载").assertDoesNotExist()
+        compose.runOnIdle { assertNull(setup.value); assertNull(library.value?.activeId) }
+    }
+
+    @Test fun selectedSourceDrivesBrowserClipboardAndAppDownload() {
+        val opened = mutableListOf<String>()
+        val downloads = mutableListOf<Pair<String, String>>()
+        var copied: AnnotatedString? = null
+        var importing = false
+        var rejectBrowser = false
+        val clipboard = object : ClipboardManager {
+            override fun getText() = copied
+            override fun setText(annotatedString: AnnotatedString) { copied = annotatedString }
+        }
+        val browser = object : UriHandler {
+            override fun openUri(uri: String) {
+                if (rejectBrowser) throw IllegalArgumentException("No browser")
+                opened += uri
             }
         }
-        compose.onNodeWithText("导入下载的 GGUF").performScrollTo().performClick()
-        compose.onNodeWithText("本地模型推荐").assertDoesNotExist()
-        compose.runOnIdle { assertTrue(importing) }
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides browser, LocalClipboardManager provides clipboard) {
+                MaterialTheme {
+                    ModelDownloadsDialog(roomy, ModelLibrary(null, emptyList()), null,
+                        onDownload = { model, source -> downloads += model.sha256 to source }, onStop = { fail() },
+                        onDismiss = { fail() }, onImport = { importing = true }, onSelect = { fail() })
+                }
+            }
+        }
+        compose.onNodeWithText(dailyModel.fileName).assertDoesNotExist()
+        compose.onNodeWithContentDescription("应用内下载").assertIsDisplayed()
+        compose.onNodeWithText("更换模型").performScrollTo().performClick()
+        compose.onNodeWithText(lightModel.name).performScrollTo().performClick()
+        compose.onNodeWithText("推荐理由与模型详情").performScrollTo().performClick()
+        compose.onNodeWithText(lightModel.fileName).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回推荐").performClick()
+        for ((name, url) in lightModel.sources) {
+            compose.onNodeWithText("更换来源").performScrollTo().performClick()
+            compose.onNodeWithText(name).performScrollTo().performClick()
+            compose.onNodeWithText("浏览器下载").performScrollTo().performClick()
+            compose.onNodeWithText("复制链接").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("应用内下载").performScrollTo().performClick()
+            compose.runOnIdle {
+                assertEquals(url, opened.single())
+                assertEquals(url, copied?.text)
+                assertEquals(lightModel.sha256 to name, downloads.single())
+                opened.clear(); downloads.clear()
+            }
+        }
+        compose.runOnIdle { rejectBrowser = true; copied = null }
+        compose.onNodeWithText("浏览器下载").performScrollTo().performClick()
+        compose.onNodeWithText("无法打开浏览器", substring = true).performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertNull(copied); assertFalse(importing) }
+        compose.onNodeWithText("复制链接").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("导入 GGUF").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(lightModel.sources.getValue("Hugging Face"), copied?.text); assertTrue(importing) }
+    }
+
+    @Test fun completedDownloadOffersActivationOnlyAfterLibraryPublishesTheFile() {
+        val library = mutableStateOf(ModelLibrary(null, emptyList()))
+        val transfer = mutableStateOf<ModelTransfer?>(null)
+        compose.setContent {
+            MaterialTheme {
+                ModelDownloadsDialog(roomy, library.value, transfer.value,
+                    onDownload = { model, source -> transfer.value = ModelTransfer(model, source, TransferPhase.DOWNLOADING) },
+                    onStop = { fail() }, onDismiss = { fail() }, onImport = { fail() },
+                    onSelect = { library.value = library.value.copy(activeId = it) })
+            }
+        }
+        compose.onNodeWithContentDescription("应用内下载").performClick()
+        compose.onNodeWithText("暂停").assertExists()
+        compose.runOnIdle { transfer.value = transfer.value!!.copy(phase = TransferPhase.COMPLETE, bytes = dailyModel.bytes) }
+        compose.onNodeWithContentDescription("启用本地模型").assertDoesNotExist()
+        compose.runOnIdle { library.value = ModelLibrary(null, listOf(installedDaily)) }
+        compose.onNodeWithContentDescription("应用内下载").assertDoesNotExist()
+        compose.runOnIdle { assertNull(library.value.activeId) }
+        compose.onNodeWithContentDescription("启用本地模型").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(installedDaily.id, library.value.activeId) }
+        compose.onNodeWithText("当前正在使用此模型").assertExists()
+        compose.onNodeWithContentDescription("启用本地模型").assertDoesNotExist()
+    }
+
+    @Test fun restoredTransferLocksModelUntilDiscardAndRetriesSelectedMirror() {
+        val transfer = mutableStateOf<ModelTransfer?>(null)
+        val starts = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                ModelDownloadsDialog(roomy, ModelLibrary(null, emptyList()), transfer.value,
+                    onDownload = { model, source ->
+                        assertEquals(lightModel.sha256, model.sha256)
+                        starts += source
+                        transfer.value = transfer.value!!.copy(source = source, phase = TransferPhase.DOWNLOADING)
+                    }, onStop = { discard -> transfer.value = if (discard) null else transfer.value!!.copy(phase = TransferPhase.PAUSED) },
+                    onDismiss = { fail() }, onImport = { fail() }, onSelect = { fail() })
+            }
+        }
+        compose.runOnIdle { transfer.value = ModelTransfer(lightModel, "Hugging Face", TransferPhase.PAUSED, 1024) }
+        compose.onNodeWithText("更换模型").assertIsNotEnabled()
+        compose.onNodeWithText("继续或换源").assertDoesNotExist()
+        compose.onNodeWithContentDescription("继续下载").performClick()
+        compose.onNodeWithText("暂停").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("继续下载").assertExists()
+        compose.runOnIdle { transfer.value = transfer.value!!.copy(phase = TransferPhase.FAILED) }
+        compose.onNodeWithText("更换模型").assertIsNotEnabled()
+        compose.onNodeWithText("更换来源").performScrollTo().performClick()
+        compose.onNodeWithText("魔搭").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("重试下载").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("Hugging Face", "魔搭"), starts) }
+        compose.onNodeWithText("取消并清除").performScrollTo().performClick()
+        compose.onNodeWithText("更换模型").assertIsEnabled().performScrollTo().performClick()
+        compose.onNodeWithText(dailyModel.name).performScrollTo().performClick()
+        compose.onNodeWithContentDescription("应用内下载").assertExists()
+    }
+
+    @Test fun reopenedCompletedModelWithMemoryWarningNeedsSeparateConfirmation() {
+        val tight = LocalModelMemory(2L shl 30, 512L shl 20, 256L shl 20, true, true)
+        val selections = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                ModelDownloadsDialog(tight, ModelLibrary(null, listOf(installedDaily)),
+                    ModelTransfer(dailyModel, "魔搭", TransferPhase.COMPLETE, dailyModel.bytes),
+                    onDownload = { _, _ -> fail() }, onStop = { fail() }, onDismiss = { fail() },
+                    onImport = { fail() }, onSelect = { selections += it })
+            }
+        }
+        compose.onNodeWithContentDescription("启用本地模型").performScrollTo().performClick()
+        compose.onNodeWithText("暂不启用").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(selections.isEmpty()) }
+        compose.onNodeWithContentDescription("启用本地模型").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("仍然启用").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf(installedDaily.id), selections) }
     }
 
     @Test fun portraitSwitchesOnReplyAndCanBeHidden() {

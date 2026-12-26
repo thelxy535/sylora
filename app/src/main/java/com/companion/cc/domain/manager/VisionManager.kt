@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import androidx.core.net.toUri
 import com.companion.cc.domain.model.VisionAnalysis
 import com.companion.cc.domain.capability.Capability
@@ -14,13 +15,13 @@ import com.companion.cc.domain.model.VisionError
 import com.companion.cc.domain.vision.VisionProvider
 import com.companion.cc.util.Logger
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,10 +41,8 @@ class VisionManager @Inject constructor(
     private val settingsManager: SettingsManager,
     private val currentUserProvider: CurrentUserProvider
 ) {
-    // 视觉理解结果缓存
-    // Key: imageHash + userText 的 hash
-    // Value: VisionAnalysis
-    private val analysisCache = ConcurrentHashMap<String, CacheEntry>()
+    // Bound the number of account-, character- and context-specific results held in memory.
+    private val analysisCache = LruCache<String, CacheEntry>(32)
 
     data class CacheEntry(
         val analysis: VisionAnalysis,
@@ -83,7 +82,14 @@ class VisionManager @Inject constructor(
         }
 
         // 1. 检查 Provider 是否可用
-        val isAvailable = visionProvider.isAvailable()
+        val provider = visionProvider.forRequest()
+        suspend fun requireCurrentSelection() {
+            if (currentUserProvider.requireUserId() != userId ||
+                !settingsManager.capabilityFlagsFlow(userId, scopedCharacterId).first().vision ||
+                visionProvider.forRequest() !== provider
+            ) throw VisionError.ApiError("图片理解设置已变更，请重新发送。")
+        }
+        val isAvailable = provider.isAvailable()
         Logger.d("VisionManager", "Provider 可用性: $isAvailable")
 
         if (!isAvailable) {
@@ -95,13 +101,17 @@ class VisionManager @Inject constructor(
         val cacheKey = computeCacheKey(
             imageUri = imageUri,
             userText = userText,
-            providerIdentity = visionProvider.cacheIdentity()
+            providerIdentity = provider.providerName,
+            userId = userId,
+            characterId = scopedCharacterId,
+            conversationContext = conversationContext
         )
 
         // 3. 检查缓存
         analysisCache[cacheKey]?.let { cached ->
             val age = System.currentTimeMillis() - cached.timestamp
             if (age < CACHE_TTL_MS) {
+                requireCurrentSelection()
                 Logger.d("VisionManager", "使用缓存的视觉理解结果 (${age / 1000}秒前)")
                 return@withContext cached.analysis
             } else {
@@ -115,27 +125,29 @@ class VisionManager @Inject constructor(
 
         // 5. 调用 Provider 进行分析
         try {
-            val analysis = visionProvider.analyzeImage(
+            requireCurrentSelection()
+            val analysis = provider.analyzeImage(
                 imageUri = processedUri,
                 userText = userText,
                 conversationContext = conversationContext
             )
 
+            requireCurrentSelection()
             // 6. 缓存结果
-            analysisCache[cacheKey] = CacheEntry(
-                analysis = analysis,
-                timestamp = System.currentTimeMillis()
-            )
+            analysisCache.put(cacheKey, CacheEntry(analysis, System.currentTimeMillis()))
 
             Logger.d("VisionManager", "视觉理解完成")
             return@withContext analysis
-
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: VisionError) {
             Logger.e("VisionManager", "视觉理解失败", e)
             throw e
         } catch (e: Exception) {
             Logger.e("VisionManager", "视觉理解未知错误", e)
             throw VisionError.Unknown("图片理解失败: ${e.message}", e)
+        } finally {
+            if (processedUri != imageUri) processedUri.path?.let { File(it).delete() }
         }
     }
 
@@ -154,8 +166,7 @@ class VisionManager @Inject constructor(
             val options = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
             }
-            BitmapFactory.decodeStream(inputStream, null, options)
-            inputStream.close()
+            inputStream.use { BitmapFactory.decodeStream(it, null, options) }
 
             val originalWidth = options.outWidth
             val originalHeight = options.outHeight
@@ -178,17 +189,20 @@ class VisionManager @Inject constructor(
             } ?: throw VisionError.Unknown("图片解码失败")
 
             // 4. 保存到临时文件
-            val tempFile = File(context.cacheDir, "vision_temp_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(tempFile).use { out ->
-                scaledBitmap.compress(Bitmap.CompressFormat.JPEG, COMPRESSION_QUALITY, out)
+            try {
+                val tempFile = File.createTempFile("vision_temp_", ".jpg", context.cacheDir)
+                var compressed = false
+                try {
+                    compressed = FileOutputStream(tempFile).use { out ->
+                        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, COMPRESSION_QUALITY, out)
+                    }
+                    return@withContext if (compressed) tempFile.toUri() else originalUri
+                } finally {
+                    if (!compressed) tempFile.delete()
+                }
+            } finally {
+                scaledBitmap.recycle()
             }
-            scaledBitmap.recycle()
-
-            val newWidth = scaledBitmap.width
-            val newHeight = scaledBitmap.height
-            Logger.d("VisionManager", "图片已压缩: ${originalWidth}x${originalHeight} → ${newWidth}x${newHeight}")
-
-            return@withContext tempFile.toUri()
 
         } catch (e: VisionError) {
             throw e
@@ -219,40 +233,47 @@ class VisionManager @Inject constructor(
     private suspend fun computeCacheKey(
         imageUri: Uri,
         userText: String,
-        providerIdentity: String
+        providerIdentity: String,
+        userId: String,
+        characterId: String,
+        conversationContext: List<String>
     ): String = withContext(Dispatchers.IO) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun field(value: String) {
+            val bytes = value.toByteArray()
+            for (shift in 24 downTo 0 step 8) digest.update((bytes.size ushr shift).toByte())
+            digest.update(bytes)
+        }
+        field(userId)
+        field(characterId)
+        field(providerIdentity)
+        field(userText)
+        field(imageUri.toString())
+        field(conversationContext.size.toString())
+        conversationContext.forEach(::field)
         try {
-            val digest = MessageDigest.getInstance("MD5")
-
-            // Hash 图片内容（前 64KB，避免大图片卡顿）
-            context.contentResolver.openInputStream(imageUri)?.use { stream ->
-                val buffer = ByteArray(64 * 1024)
-                val bytesRead = stream.read(buffer)
-                if (bytesRead > 0) {
-                    digest.update(buffer, 0, bytesRead)
+            val stream = context.contentResolver.openInputStream(imageUri) ?: throw VisionError.Unknown("无法打开图片文件")
+            stream.use {
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val count = it.read(buffer)
+                    if (count == -1) break
+                    digest.update(buffer, 0, count)
                 }
             }
-
-            // Hash 用户文字和所选服务，避免服务切换后复用另一服务的结果。
-            digest.update(userText.toByteArray())
-            digest.update(0.toByte())
-            digest.update(providerIdentity.toByteArray())
-
-            // 转换为 Hex 字符串
-            digest.digest().joinToString("") { "%02x".format(it) }
-
-        } catch (e: Exception) {
-            Logger.e("VisionManager", "计算缓存 Key 失败", e)
-            // 降级：使用 URI + 文字的简单 hash
-            "${imageUri.hashCode()}_${userText.hashCode()}_${providerIdentity.hashCode()}"
+        } catch (_: java.io.IOException) {
+            throw VisionError.Unknown("无法读取图片文件")
+        } catch (_: SecurityException) {
+            throw VisionError.Unknown("无法访问图片文件")
         }
+        digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /**
      * 清理缓存（手动触发或定期清理）
      */
     fun clearCache() {
-        analysisCache.clear()
+        analysisCache.evictAll()
         Logger.d("VisionManager", "视觉理解缓存已清空")
     }
 

@@ -7,7 +7,7 @@ import org.junit.Test
 
 class TactileIntensityPolicyTest {
     @Test
-    fun `system preference maps to medium when hardware supports amplitude`() {
+    fun `system preference uses the default effect even when hardware supports amplitude`() {
         val result = TactileIntensityPolicy.resolve(
             preference = TactileIntensityPreference.SYSTEM,
             systemHapticsEnabled = true,
@@ -47,6 +47,20 @@ class TactileIntensityPolicyTest {
         ).enabled)
         assertFalse(TactileIntensityPolicy.resolve(
             TactileIntensityPreference.MEDIUM, true, true, true, false, GlassEffectTier.STEADY
+        ).enabled)
+    }
+
+    @Test
+    fun `binary motor distinguishes all three strengths and reduces duration in power save`() {
+        fun duration(preference: TactileIntensityPreference, powerSave: Boolean = false) =
+            TactileIntensityPolicy.resolve(preference, true, true, false, powerSave, GlassEffectTier.BALANCED).clickMillis
+        val light = duration(TactileIntensityPreference.LIGHT)
+        val medium = duration(TactileIntensityPreference.MEDIUM)
+        val strong = duration(TactileIntensityPreference.STRONG)
+        assertTrue(light > 0 && light < medium && medium < strong)
+        assertTrue(duration(TactileIntensityPreference.STRONG, powerSave = true) < strong)
+        assertFalse(TactileIntensityPolicy.resolve(
+            TactileIntensityPreference.OFF, true, true, false, false, GlassEffectTier.BALANCED
         ).enabled)
     }
 

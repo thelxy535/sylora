@@ -79,8 +79,8 @@ class MessageRepositoryImpl @Inject constructor(
         .map { it.toDomain() }
         .reversed()
 
-    override fun getAllMessages(userId: String): Flow<List<Message>> =
-        messageDao.getAllMessages(userId).map { entities -> entities.map { it.toDomain() } }
+    override suspend fun backupMessages(userId: String): List<Message> =
+        messageDao.backupMessages(userId).map { it.toDomain() }
 
     override suspend fun saveMessage(message: Message) {
         messageDao.insertMessage(message.toEntity())
@@ -132,7 +132,18 @@ class MessageRepositoryImpl @Inject constructor(
             }
     }
 
-    private fun MessageEntity.toDomain() = Message(
+    override suspend fun toggleMessageFavorite(messageId: String, isFavorited: Boolean) {
+        messageDao.updateMessageFavorite(messageId, isFavorited)
+    }
+
+    override fun getFavoritedMessages(userId: String): Flow<List<Message>> =
+        messageDao.getFavoritedMessages(userId).map { entities -> entities.map { it.toDomain() } }
+
+    override fun observeLatestMessage(userId: String, companionId: String): Flow<Message?> =
+        messageDao.observeLatestMessage(userId, companionId).map { it?.toDomain() }
+}
+
+internal fun MessageEntity.toDomain() = Message(
         id = id,
         userId = userId,
         companionId = companionId,
@@ -152,7 +163,7 @@ class MessageRepositoryImpl @Inject constructor(
         origin = origin
     )
 
-    private fun Message.toEntity() = MessageEntity(
+internal fun Message.toEntity() = MessageEntity(
         id = id,
         userId = userId,
         companionId = companionId,
@@ -172,18 +183,3 @@ class MessageRepositoryImpl @Inject constructor(
         origin = origin
     )
 
-    override suspend fun toggleMessageFavorite(messageId: String, isFavorited: Boolean) {
-        messageDao.updateMessageFavorite(messageId, isFavorited)
-    }
-
-    override fun getFavoritedMessages(userId: String): Flow<List<Message>> {
-        return messageDao.getFavoritedMessages(userId).map { entities ->
-            entities.map { it.toDomain() }
-        }
-    }
-
-    override fun observeLatestMessage(userId: String, companionId: String): Flow<Message?> {
-        return messageDao.observeLatestMessage(userId, companionId)
-            .map { entity -> entity?.toDomain() }
-    }
-}

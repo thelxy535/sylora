@@ -53,7 +53,8 @@ internal data class PortraitAlbum(
     val visible: Boolean,
     val revision: Long,
     val avatar: File? = null,
-    val useAvatar: Boolean = false
+    val useAvatar: Boolean = false,
+    val wardrobe: Wardrobe = Wardrobe()
 )
 
 /** Private, non-backed-up copies. No picker grant, original URI or chat attachment is retained. */
@@ -84,8 +85,9 @@ class CharacterPortraitStore @Inject constructor(
                 }
                 val avatar = File(dir, AVATAR).takeIf { it.isFile }
                 val hasImage = PortraitSlot.NEUTRAL in files
-                PortraitAlbum(files, (hasImage || avatar != null) && !File(dir, HIDDEN).exists(), revision.value,
-                    avatar, avatar != null && (!hasImage || !File(dir, STATIC).exists()))
+                val wardrobe = Wardrobe.read(dir)
+                PortraitAlbum(files, (hasImage || avatar != null || wardrobe.selected != null) && !File(dir, HIDDEN).exists(),
+                    revision.value, avatar, avatar != null && (!hasImage || !File(dir, STATIC).exists()), wardrobe)
             }
         }
     }
@@ -118,7 +120,7 @@ class CharacterPortraitStore @Inject constructor(
                     }
                 }
             }
-            if (slot != null) validate(pending) else {
+            if (slot != null) validateLocalImage(pending) else {
                 AvatarSession.open(pending).use { session ->
                     val preview = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
                     try {
@@ -142,7 +144,7 @@ class CharacterPortraitStore @Inject constructor(
     }
 
     internal suspend fun setVisible(owner: PortraitOwner, visible: Boolean) = change(owner) { dir ->
-        if (File(dir, PortraitSlot.NEUTRAL.name).isFile || File(dir, AVATAR).isFile) {
+        if (File(dir, PortraitSlot.NEUTRAL.name).isFile || File(dir, AVATAR).isFile || Wardrobe.read(dir).selected != null) {
             val hidden = File(dir, HIDDEN)
             if (visible) Files.deleteIfExists(hidden.toPath()) else hidden.createNewFile()
         }
@@ -174,36 +176,11 @@ class CharacterPortraitStore @Inject constructor(
         if (dir.exists() && !dir.deleteRecursively()) throw IOException("Cannot clear character portraits")
     }
 
-    private suspend fun change(owner: PortraitOwner, block: suspend (File) -> Unit) = withContext(Dispatchers.IO) {
+    internal suspend fun change(owner: PortraitOwner, block: suspend (File) -> Unit) = withContext(Dispatchers.IO) {
         lock.withLock {
             block(directory(owner))
             revision.value++
         }
-    }
-
-    private fun validate(file: File) {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        val width = bounds.outWidth
-        val height = bounds.outHeight
-        requireImage(bounds.outMimeType in MIME_TYPES && width > 0 && height > 0) { "请选择可读取的 PNG、WebP 或 JPEG 图片" }
-        requireImage(maxOf(width, height) <= 8192 && width.toLong() * height <= 24_000_000L) {
-            "图片过大，请缩小到 2400 万像素以内，长边不超过 8192 像素"
-        }
-        // Bounds alone also succeed on truncated headers. Decode a small sample before replacing.
-        val bitmap = if (Build.VERSION.SDK_INT >= 28) {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.setTargetSampleSize(maxOf(width, height).div(512).coerceAtLeast(1))
-            }
-        } else {
-            bounds.inJustDecodeBounds = false
-            while (maxOf(width, height) / bounds.inSampleSize.coerceAtLeast(1) > 1024) {
-                bounds.inSampleSize = bounds.inSampleSize.coerceAtLeast(1) * 2
-            }
-            requireNotNull(BitmapFactory.decodeFile(file.path, bounds)) { "无法读取图片，请换一张试试" }
-        }
-        bitmap.recycle()
     }
 
     internal companion object {
@@ -214,4 +191,31 @@ class CharacterPortraitStore @Inject constructor(
         private const val HIDDEN = ".hidden"
         private const val PENDING = ".pending"
     }
+}
+
+/** Bounds alone also succeed on truncated headers. Decode a sample before replacing any local image. */
+internal fun validateLocalImage(file: File) {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    requireImage(bounds.outMimeType in CharacterPortraitStore.MIME_TYPES && width > 0 && height > 0) {
+        "请选择可读取的 PNG、WebP 或 JPEG 图片"
+    }
+    requireImage(maxOf(width, height) <= 8192 && width.toLong() * height <= 24_000_000L) {
+        "图片过大，请缩小到 2400 万像素以内，长边不超过 8192 像素"
+    }
+    val bitmap = if (Build.VERSION.SDK_INT >= 28) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSampleSize(maxOf(width, height).div(512).coerceAtLeast(1))
+        }
+    } else {
+        bounds.inJustDecodeBounds = false
+        while (maxOf(width, height) / bounds.inSampleSize.coerceAtLeast(1) > 1024) {
+            bounds.inSampleSize = bounds.inSampleSize.coerceAtLeast(1) * 2
+        }
+        requireNotNull(BitmapFactory.decodeFile(file.path, bounds)) { "无法读取图片，请换一张试试" }
+    }
+    bitmap.recycle()
 }

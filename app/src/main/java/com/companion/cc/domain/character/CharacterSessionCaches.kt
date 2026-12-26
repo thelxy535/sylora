@@ -1,17 +1,12 @@
 package com.companion.cc.domain.character
 
-import com.companion.cc.domain.model.Message
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Process-local chat caches. Entries are scoped by user and character so a
- * deletion or account switch can never surface stale conversation content.
- */
+/** Drafts are process-local. Chat history comes from the active Room branch only. */
 object CharacterSessionCaches {
-    val messages = ConcurrentHashMap<String, List<Message>>()
     private val drafts = ConcurrentHashMap<String, String>()
 
-    fun messageKey(userId: String, companionId: String): String = "$userId:$companionId"
+    fun messageKey(userId: String, companionId: String): String = "${userId.length}:$userId$companionId"
 
     fun saveDraft(companionId: String, text: String) {
         drafts[companionId] = text
@@ -24,7 +19,6 @@ object CharacterSessionCaches {
     }
 
     fun clearForCharacter(userId: String, characterId: String) {
-        messages.remove(messageKey(userId, characterId))
-        drafts.remove(characterId)
+        clearDraft(messageKey(userId, characterId))
     }
 }

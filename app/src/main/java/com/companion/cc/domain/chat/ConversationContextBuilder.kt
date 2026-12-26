@@ -103,10 +103,18 @@ object ConversationContextBuilder {
     }
 
     private fun truncateToBudget(content: String, maxCharacters: Int, maxTokens: Int): String {
-        var bounded = content.take(maxCharacters)
-        while (bounded.isNotEmpty() && estimateTokens(bounded) > maxTokens) {
-            bounded = bounded.dropLast(1)
+        var tokens = 0
+        var asciiRun = 0
+        val limit = minOf(content.length, maxCharacters)
+        for (index in 0 until limit) {
+            if (content[index].code <= 0x7f) {
+                if (asciiRun++ % 4 == 0) tokens++
+            } else {
+                asciiRun = 0
+                tokens++
+            }
+            if (tokens > maxTokens) return content.safePrefix(index)
         }
-        return bounded
+        return content.safePrefix(limit)
     }
 }

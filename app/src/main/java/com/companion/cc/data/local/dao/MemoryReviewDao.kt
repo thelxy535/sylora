@@ -6,7 +6,6 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.companion.cc.data.local.entity.MemoryReviewEntity
-import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MemoryReviewDao {
@@ -14,16 +13,13 @@ interface MemoryReviewDao {
     suspend fun insert(review: MemoryReviewEntity)
 
     @Query("SELECT * FROM memory_reviews WHERE scopeKey = :scopeKey AND status IN ('pending', 'conflict') ORDER BY createdAt DESC")
-    fun observePending(scopeKey: String): Flow<List<MemoryReviewEntity>>
+    suspend fun pending(scopeKey: String): List<MemoryReviewEntity>
 
-    @Query("SELECT COUNT(*) FROM memory_reviews WHERE scopeKey = :scopeKey AND status IN ('pending', 'conflict')")
-    suspend fun countPending(scopeKey: String): Int
-
-    @Query("SELECT COUNT(*) FROM memory_reviews WHERE scopeKey = :scopeKey AND kind = :kind AND status IN ('pending', 'conflict')")
-    suspend fun countPendingOfKind(scopeKey: String, kind: String): Int
+    @Query("SELECT sourceIdsJson FROM memory_reviews WHERE scopeKey = :scopeKey AND status IN ('pending', 'conflict') AND (:kind IS NULL OR kind = :kind)")
+    suspend fun pendingSources(scopeKey: String, kind: String?): List<String>
 
     @Query("SELECT * FROM memory_reviews WHERE scopeKey = :scopeKey AND status IN ('deferred','deferred_conflict') ORDER BY createdAt DESC")
-    fun observeDeferred(scopeKey: String): Flow<List<MemoryReviewEntity>>
+    suspend fun deferred(scopeKey: String): List<MemoryReviewEntity>
 
     @Query(
         "UPDATE memory_reviews SET status = CASE status WHEN 'deferred_conflict' THEN 'conflict' ELSE 'pending' END, resolvedAt = NULL " +

@@ -60,7 +60,7 @@ interface MemoryNodeDao {
         subjectKey: String
     ): List<MemoryNodeEntity>
 
-    @Query("SELECT * FROM memory_nodes WHERE scopeKey = :scopeKey AND status = 'active' AND kind = :kind AND validFrom <= :now AND (validUntil IS NULL OR validUntil > :now) ORDER BY updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM memory_nodes n WHERE scopeKey = :scopeKey AND status = 'active' AND kind = :kind AND validFrom <= :now AND (validUntil IS NULL OR validUntil > :now) AND $CURRENT_EVIDENCE ORDER BY updatedAt DESC LIMIT :limit")
     suspend fun findActiveByKind(scopeKey: String, kind: String, now: Long, limit: Int): List<MemoryNodeEntity>
 
     @Update

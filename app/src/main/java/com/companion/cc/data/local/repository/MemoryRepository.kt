@@ -1,11 +1,14 @@
 package com.companion.cc.data.local.repository
 
+import androidx.room.invalidationTrackerFlow
+import kotlinx.coroutines.flow.map
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
 import com.companion.cc.domain.memory.MemoryCapturePreference
 import com.companion.cc.domain.memory.NarrativeKinds
 import com.companion.cc.domain.memory.ReflectionCandidate
 import com.companion.cc.domain.memory.ReflectionEvidence
+import com.companion.cc.data.local.dao.CURRENT_EVIDENCE
 import com.companion.cc.data.local.dao.MemoryEvidenceDao
 import com.companion.cc.data.local.dao.MemoryNodeDao
 import com.companion.cc.data.local.dao.MemoryReviewDao
@@ -55,7 +58,8 @@ class MemoryRepository(
     internal suspend fun proposeFromMessage(
         scope: String, sourceId: String, preference: MemoryCapturePreference
     ): MemoryCaptureResult = database.withTransaction {
-        val source = requireNotNull(sourceDao.findByIdForScope(scope, sourceId))
+        val source = sourceDao.currentSource(scope, sourceId)
+            ?: return@withTransaction MemoryCaptureResult(0, 0)
         val sources = listOf(source)
         val statements = ReflectionEvidence.statements(scope, sources)
         // A tap confirms the source, not every claim in a long or mixed message.
@@ -83,9 +87,35 @@ class MemoryRepository(
         return MemoryCaptureResult(saved, reviews.size - saved)
     }
 
-    fun observePendingReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observePending(scopeKey)
+    fun observePendingReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = observeReviews(scopeKey, deferred = false)
 
-    fun observeDeferredReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = reviewDao.observeDeferred(scopeKey)
+    fun observeDeferredReviews(scopeKey: String): Flow<List<MemoryReviewEntity>> = observeReviews(scopeKey, deferred = true)
+
+    private fun observeReviews(scope: String, deferred: Boolean) =
+        database.invalidationTrackerFlow("memory_reviews", "memory_sources", "messages").map {
+            database.withTransaction {
+                val rows = if (deferred) reviewDao.deferred(scope) else reviewDao.pending(scope)
+                val visible = visibleSourceLists(scope, rows.map { it.sourceIdsJson })
+                rows.filter { it.sourceIdsJson in visible }
+            }
+        }
+
+    internal suspend fun countPending(scope: String, kind: String? = null): Int = database.withTransaction {
+        val sources = reviewDao.pendingSources(scope, kind)
+        val visible = visibleSourceLists(scope, sources)
+        sources.count { it in visible }
+    }
+
+    // Android 8 SQLite does not guarantee json_each. Check distinct references in bounded batches,
+    // inside the same snapshot as the review rows. One missing source hides the whole proposal.
+    private suspend fun visibleSourceLists(scope: String, sources: List<String>): Set<String> {
+        if (sources.isEmpty()) return emptySet()
+        val references = sources.distinct().associateWith(::parseSourceIds)
+        val ids = references.values.flatten().distinct()
+        val current = hashSetOf<String>()
+        for (batch in ids.chunked(900)) current.addAll(sourceDao.currentIds(scope, batch))
+        return references.filterValues { current.containsAll(it) }.keys
+    }
 
     /** Restore the original review lane atomically; conflicts must never become batchable. */
     suspend fun restoreReview(
@@ -125,7 +155,7 @@ class MemoryRepository(
                 title = "关系理解候选",
                 content = content,
                 confidence = confidence,
-                sourceIdsJson = Gson().toJson(sourceIds.take(5)),
+                sourceIdsJson = Gson().toJson(sourceIds.distinct()),
                 proposalHash = digest,
                 createdAt = now
             )
@@ -134,10 +164,7 @@ class MemoryRepository(
 
     /** True while an AI narrative candidate is already waiting for the user. */
     suspend fun hasPendingNarrativeCandidate(scopeKey: String): Boolean =
-        reviewDao.countPendingOfKind(
-            scopeKey,
-            com.companion.cc.domain.memory.NarrativeKinds.RELATIONSHIP
-        ) > 0
+        countPending(scopeKey, NarrativeKinds.RELATIONSHIP) > 0
 
     /** Bounded node hydration for retrieval traces. */
     suspend fun getNodesByIds(scopeKey: String, ids: List<String>): List<MemoryNodeEntity> =
@@ -177,6 +204,7 @@ class MemoryRepository(
             SELECT n.* FROM memory_nodes n JOIN topics t
               ON instr(lower(n.title), t.term) > 0 OR instr(lower(n.content), t.term) > 0
             WHERE n.scopeKey = ? AND n.status = 'active' AND n.kind != ?
+              AND $CURRENT_EVIDENCE
               AND n.validFrom <= ? AND (n.validUntil IS NULL OR n.validUntil > ?)
             GROUP BY n.id ORDER BY count(*) DESC, n.updatedAt DESC, n.id LIMIT ?
         """.trimIndent()
@@ -283,8 +311,8 @@ class MemoryRepository(
             }
             val sourceIds = parseSourceIds(review.sourceIdsJson)
             sourceIds.forEach { sourceId ->
-                requireNotNull(sourceDao.findByIdForScope(scopeKey, sourceId)) {
-                    "Memory source not found in scope: $sourceId"
+                requireNotNull(sourceDao.currentSource(scopeKey, sourceId)) {
+                    "原文已删除或不在当前分支中，不能确认这条记忆。"
                 }
             }
             // 自我叙事：同一主题的新叙事接受时取代旧叙事（旧节点关闭有效期，保留版本历史）

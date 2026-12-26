@@ -26,11 +26,12 @@ class ScheduleWorker @AssistedInject constructor(
         } catch (_: Exception) {
             return Result.retry()
         }
+        val owner = inputData.getString(KEY_USER_ID)
+        if (owner != null && owner != userId) return if (runAttemptCount < 6) Result.retry() else Result.success()
         val now = System.currentTimeMillis()
         val runner = ScheduleWorkRunner(
             loadDue = { scheduleRepository.due(userId, characterId, it) },
-            execute = actionExecutor::execute,
-            markCompleted = scheduleRepository::update
+            execute = actionExecutor::execute
         )
         return when (runner.run(now)) {
             ScheduleWorkResult.SUCCESS -> Result.success()
@@ -40,5 +41,6 @@ class ScheduleWorker @AssistedInject constructor(
 
     companion object {
         const val KEY_CHARACTER_ID = "character_id"
+        const val KEY_USER_ID = "user_id"
     }
 }

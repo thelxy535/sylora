@@ -5,6 +5,7 @@ import com.companion.cc.data.remote.api.SiliconFlowApi
 import com.companion.cc.data.remote.api.StreamChatService
 import com.companion.cc.data.remote.model.ChatRequest
 import com.companion.cc.domain.manager.ApiParameters
+import com.companion.cc.domain.manager.bearerAuthorization
 import com.companion.cc.domain.manager.normalizeApiBaseUrl
 import com.companion.cc.domain.model.StreamHttpException
 import com.companion.cc.domain.model.StreamRetryPolicy
@@ -39,17 +40,21 @@ class TextGenerationRouter @Inject constructor(
     ): Flow<String> {
         val selection = settings.localModelIdFlow.first()
         return flow {
-            val modelName = selection?.let { "local:$it" } ?: settings.modelFlow.first()
             var outputLength = 0L
             var hasText = false
+            val modelName: String
             val upstream = if (selection != null) {
+                modelName = "local:$selection"
                 localStream(selection, messages, params)
             } else {
-                val endpoint = endpoint()
+                val config = settings.cloudConfigFlow.first()
+                modelName = config.model
+                val endpoint = normalizeApiBaseUrl(config.baseUrl) + "/chat/completions"
+                val authorization = bearerAuthorization(config.apiKey)
                 val request = request(modelName, messages, params, stream = true)
                 flow {
                     check(settings.localModelIdFlow.first() == null) { "已切换到本机，请重新发送" }
-                    remoteStream.streamChat(endpoint, request).collect { emit(it) }
+                    remoteStream.streamChat(endpoint, authorization, request).collect { emit(it) }
                 }.retryWhen { cause, attempt ->
                     if (outputLength > 0 || cause !is StreamHttpException ||
                         !StreamRetryPolicy.shouldRetry(cause, attempt.toInt())
@@ -85,8 +90,11 @@ class TextGenerationRouter @Inject constructor(
                 localStream(selection, messages, params).collect { result.append(it) }
                 result.toString()
             } else {
-                val request = request(settings.modelFlow.first(), messages, params, stream = false)
-                remoteApi.chatCompletion(endpoint(), request).choices.firstOrNull()?.message?.content
+                val config = settings.cloudConfigFlow.first()
+                val endpoint = normalizeApiBaseUrl(config.baseUrl) + "/chat/completions"
+                val request = request(config.model, messages, params, stream = false)
+                remoteApi.chatCompletion(endpoint, bearerAuthorization(config.apiKey), request)
+                    .choices.firstOrNull()?.message?.content
             }
         }
         return text?.takeIf { it.isNotBlank() } ?: error("模型没有返回内容")
@@ -117,8 +125,6 @@ class TextGenerationRouter @Inject constructor(
             presencePenalty = params.presencePenalty.toFloat()
         ))
     }
-
-    private suspend fun endpoint() = normalizeApiBaseUrl(settings.baseUrlFlow.first()) + "/chat/completions"
 
     private fun request(model: String, messages: List<InferenceMessage>, params: ApiParameters, stream: Boolean) =
         ChatRequest(

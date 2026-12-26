@@ -52,6 +52,10 @@ class ReflectionWorkerTest {
     private suspend fun source(index: Int, text: String, owner: String = scope): MemorySourceEntity {
         val id = "s$index"
         val row = MemorySourceEntity(id, owner, id, text, "message", index.toLong(), id, 1L)
+        db.messageDao().insertMessage(com.companion.cc.data.local.entity.MessageEntity(
+            id, owner.removePrefix("user:").substringBefore(":companion:"), "c", text.substringBefore(':'),
+            text.substringAfter(": "), index.toLong()
+        ))
         db.memorySourceDao().insert(row)
         return row
     }
@@ -81,7 +85,7 @@ class ReflectionWorkerTest {
             .setWorkerFactory(object : WorkerFactory() {
                 override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker =
                     ReflectionWorker(appContext, workerParameters, identity, db, db.reflectionJobDao(), db.memorySourceDao(),
-                        reviews, ReflectionLlmClient(router), writer, AppModule.provideMemoryRepository(db), settings)
+                        ReflectionLlmClient(router), writer, AppModule.provideMemoryRepository(db), settings, mock())
             }).build()
         assertEquals(ListenableWorker.Result.success(), worker.doWork())
     }
@@ -155,6 +159,15 @@ class ReflectionWorkerTest {
         verifyNoInteractions(router)
         assertTrue(reviews.findAllInScope(scope).isEmpty())
         assertTrue(nodes.findAllInScope(scope).isEmpty())
+    }
+
+    @Test fun `removed sources never reach reflection even when a later cursor survives`() = runBlocking {
+        val deleted = source(1, "user: 我喜欢茉莉花茶。")
+        enqueue(source(2, "assistant: 收到。"))
+        db.messageDao().deleteMessage(deleted.id)
+        runWorker("我喜欢茉莉花茶", auto = true)
+        verifyNoInteractions(router)
+        assertTrue(reviews.findAllInScope(scope).isEmpty())
     }
 
     @Test fun `assistant questions and guesses alone never invoke inference`() = runBlocking {

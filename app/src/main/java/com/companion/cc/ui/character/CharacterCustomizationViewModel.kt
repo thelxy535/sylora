@@ -8,6 +8,15 @@ import com.companion.cc.domain.manager.CharacterCustomizationManager
 import com.companion.cc.domain.model.*
 import com.companion.cc.data.character.CharacterExportFormat
 import com.companion.cc.data.character.CharacterTransferCodec
+import com.companion.cc.data.exchange.JSON_LIMIT
+import com.companion.cc.data.exchange.copyBounded
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -55,7 +64,9 @@ class CharacterCustomizationViewModel @Inject constructor(
     private val _backstory = MutableStateFlow("")
     val backstory: StateFlow<String> = _backstory.asStateFlow()
 
-    private val _greetingMessage = MutableStateFlow("你好，很高兴见到你！")
+    private val _template = MutableStateFlow<CharacterTemplate?>(null)
+    internal val template = _template.asStateFlow()
+    private val _greetingMessage = MutableStateFlow(INITIAL_GREETING)
     val greetingMessage: StateFlow<String> = _greetingMessage.asStateFlow()
 
     private val _personality = MutableStateFlow(PersonalityTraits.default())
@@ -101,9 +112,36 @@ class CharacterCustomizationViewModel @Inject constructor(
     private val _characterBook = MutableStateFlow<List<com.companion.cc.domain.model.CharacterBookEntry>>(emptyList())
     val characterBook: StateFlow<List<com.companion.cc.domain.model.CharacterBookEntry>> = _characterBook.asStateFlow()
 
-    /**
-     * 加载角色进行编辑
-     */
+    private var owner: String? = null
+
+    init {
+        viewModelScope.launch {
+            currentUserProvider.userId.collect { userId ->
+                if (owner != null && owner != userId) {
+                    resetForm()
+                    clearPendingImport()
+                    clearPendingCardExport()
+                    CharacterPreviewStore.clear()
+                    _saveState.value = CharacterSaveState.Failure("账号已切换，请重新打开角色")
+                }
+                owner = userId
+            }
+        }
+    }
+
+    internal fun applyTemplate(template: CharacterTemplate) {
+        if (editingCharacterId != null || _saveState.value is CharacterSaveState.Saving) return
+        val fields = TemplateFields(_description.value, _backstory.value, _greetingMessage.value,
+            _personality.value, _behaviorRules.value, _rhythm.value)
+            .applyTemplate(template.fields, _template.value?.fields ?: TemplateFields())
+        _template.value = template
+        _description.value = fields.description
+        _backstory.value = fields.backstory
+        _greetingMessage.value = fields.greeting
+        _personality.value = fields.personality
+        _behaviorRules.value = fields.rules
+        _rhythm.value = fields.rhythm
+    }
     /** V9PM：组装试聊草稿（不入库；userId 用占位，试聊屏自行管理会话） */
     fun buildDraft(): CustomCharacter? {
         val name = _name.value.trim()
@@ -125,12 +163,14 @@ class CharacterCustomizationViewModel @Inject constructor(
     }
 
     fun loadCharacterForEdit(characterId: String) {
+        if (editingCharacterId == characterId && _currentCharacter.value != null) return
         editingCharacterId = characterId
         viewModelScope.launch {
             try {
                 val userId = currentUserProvider.requireUserId()
                 val character = characterManager.getCharacter(userId, characterId)
-                if (character != null) {
+                if (editingCharacterId != characterId || currentUserProvider.requireUserId() != userId) return@launch
+                if (character != null && character.userId == userId) {
                     _currentCharacter.value = character
                     _name.value = character.name
                     _description.value = character.description
@@ -176,14 +216,22 @@ class CharacterCustomizationViewModel @Inject constructor(
             _saveState.value = CharacterSaveState.Failure("找不到要编辑的角色，无法保存")
             return
         }
+        if (!isFormValid()) {
+            _saveState.value = CharacterSaveState.Failure("请填写名称、简短描述和背景故事")
+            return
+        }
         if (!saveGate.tryAcquire()) {
             return // 防止重复保存
         }
+        val expectedOwner = owner
         _saveState.value = CharacterSaveState.Saving
 
         viewModelScope.launch {
             _saveState.value = try {
                 val userId = currentUserProvider.requireUserId()
+                check(userId == expectedOwner && owner == userId && (_currentCharacter.value?.userId ?: userId) == userId) {
+                    "账号已切换，请重新打开角色"
+                }
                 val saved = _currentCharacter.value?.let { existing ->
                     characterManager.updateCharacter(
                         existing.copy(
@@ -228,10 +276,13 @@ class CharacterCustomizationViewModel @Inject constructor(
                     characterBook = _characterBook.value,
                     rhythm = _rhythm.value,
                 )
+                if (currentUserProvider.requireUserId() != userId) return@launch
                 // Keep subsequent saves on the same row instead of creating a second UUID.
                 _currentCharacter.value = saved
                 editingCharacterId = saved.id
                 CharacterSaveState.Success(saved.id)
+            } catch (e: CancellationException) {
+                throw e
             } catch (error: Exception) {
                 CharacterSaveState.Failure(error.message ?: "保存角色失败")
             } finally {
@@ -253,6 +304,7 @@ class CharacterCustomizationViewModel @Inject constructor(
      * 删除角色
      */
     fun deleteCharacter(characterId: String) {
+        val expectedOwner = owner ?: return
         if (!deleteGate.tryAcquire()) {
             return
         }
@@ -260,6 +312,7 @@ class CharacterCustomizationViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val userId = currentUserProvider.requireUserId()
+                if (userId != expectedOwner) return@launch
                 characterManager.deleteCharacter(userId, characterId)
             } catch (e: Exception) {
                 _saveState.value = CharacterSaveState.Failure("删除失败: ${e.message}")
@@ -269,14 +322,24 @@ class CharacterCustomizationViewModel @Inject constructor(
         }
     }
 
-    fun importCharacterCard(json: String) {
+    fun importCharacterCard(open: () -> InputStream?) {
+        val expectedOwner = owner ?: return
         viewModelScope.launch {
             _importError.value = null
             try {
                 val userId = currentUserProvider.requireUserId()
-                _pendingImportedCharacter.value = CharacterTransferCodec.parse(json, userId).getOrThrow()
-            } catch (error: Exception) {
-                _importError.value = error.message ?: "角色卡解析失败"
+                if (userId != expectedOwner) return@launch
+                val imported = withContext(Dispatchers.IO) {
+                    val input = open() ?: error("无法读取角色卡文件")
+                    val json = input.use { readCharacterCard(it) }
+                    // An imported path or URI is not an authorization to read or delete a local file.
+                    CharacterTransferCodec.parse(json, userId).getOrThrow().copy(avatar = null)
+                }
+                if (currentUserProvider.requireUserId() == userId) _pendingImportedCharacter.value = imported
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _importError.value = "请检查角色卡格式与读取权限，文件最大 2 MiB"
             }
         }
     }
@@ -294,6 +357,10 @@ class CharacterCustomizationViewModel @Inject constructor(
         val imported = _pendingImportedCharacter.value ?: return
         viewModelScope.launch {
             try {
+                if (currentUserProvider.requireUserId() != imported.userId) {
+                    clearPendingImport()
+                    return@launch
+                }
                 characterManager.saveImportedCharacter(imported)
                 clearPendingImport()
             } catch (error: Exception) {
@@ -307,11 +374,13 @@ class CharacterCustomizationViewModel @Inject constructor(
     }
 
     fun exportCharacterCard(characterId: String, format: CharacterExportFormat = CharacterExportFormat.STANDARD_JSON) {
+        val expectedOwner = owner ?: return
         viewModelScope.launch {
             try {
                 val userId = currentUserProvider.requireUserId()
+                if (userId != expectedOwner) return@launch
                 val character = characterManager.getCharacter(userId, characterId)
-                    ?: characterCatalog.getCharacter(characterId)?.let { listed ->
+                    ?: (characterCatalog.getCharacter(characterId) as? ChatCharacter.BuiltIn)?.let { listed ->
                         CustomCharacter(
                             id = listed.id,
                             userId = userId,
@@ -327,6 +396,7 @@ class CharacterCustomizationViewModel @Inject constructor(
                         )
                     }
                     ?: error("找不到要导出的角色")
+                if (character.userId != userId || currentUserProvider.requireUserId() != userId) return@launch
                 _pendingCardExport.value = CharacterTransferCodec.fileName(character, format) to
                     CharacterTransferCodec.serialize(character, format)
             } catch (error: Exception) {
@@ -433,7 +503,8 @@ class CharacterCustomizationViewModel @Inject constructor(
         _name.value = ""
         _description.value = ""
         _backstory.value = ""
-        _greetingMessage.value = "你好，很高兴见到你！"
+        _template.value = null
+        _greetingMessage.value = INITIAL_GREETING
         _personality.value = PersonalityTraits.default()
         _rhythm.value = com.companion.cc.domain.character.CompanionRhythm()
         _behaviorRules.value = BehaviorRules.default()
@@ -483,7 +554,7 @@ class CharacterCustomizationViewModel @Inject constructor(
             _name.value.isNotBlank() ||
                     _description.value.isNotBlank() ||
                     _backstory.value.isNotBlank() ||
-                    _greetingMessage.value != "你好，很高兴见到你！" ||
+                    _greetingMessage.value != INITIAL_GREETING ||
                     _personality.value != PersonalityTraits.default() ||
                     _rhythm.value != com.companion.cc.domain.character.CompanionRhythm() ||
                     _behaviorRules.value != BehaviorRules.default() ||
@@ -509,4 +580,11 @@ class CharacterCustomizationViewModel @Inject constructor(
                 _description.value.isNotBlank() &&
                 _backstory.value.isNotBlank()
     }
+}
+
+internal suspend fun readCharacterCard(input: InputStream): String {
+    val context = currentCoroutineContext()
+    val output = ByteArrayOutputStream()
+    input.copyBounded(output, JSON_LIMIT) { context.ensureActive() }
+    return output.toString("UTF-8")
 }

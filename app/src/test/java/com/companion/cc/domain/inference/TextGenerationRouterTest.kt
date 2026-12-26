@@ -8,6 +8,7 @@ import com.companion.cc.data.remote.model.Choice
 import com.companion.cc.data.remote.model.Message
 import com.companion.cc.domain.manager.ApiParameters
 import com.companion.cc.domain.memory.ReflectionLlmClient
+import com.companion.cc.domain.model.CloudConfig
 import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.model.StreamHttpException
 import com.companion.cc.domain.repository.LocalModelRepository
@@ -44,8 +45,7 @@ class TextGenerationRouterTest {
         assertEquals("好梦", ReflectionLlmClient(router).reflect("今天很开心"))
         verify(engine, times(4)).stream(model.filePath, messages, LocalGenerationOptions(4096, 128, 0.4f, 0.9f, 0f, 0f))
         verify(settings).recordUsage(argThat { succeeded && outputTokens == 1L && characterId == "character" })
-        verify(settings, never()).baseUrlFlow
-        verify(settings, never()).modelFlow
+        verify(settings, never()).cloudConfigFlow
         verifyNoInteractions(remote, api)
     }
 
@@ -90,17 +90,24 @@ class TextGenerationRouterTest {
 
     @Test fun cloudUsesSelectedUrlAndOnlyRetriesBeforeFirstFragment() = runTest {
         selection.value = null
-        whenever(settings.baseUrlFlow).thenReturn(flowOf("https://example.org/custom/"))
-        whenever(settings.modelFlow).thenReturn(flowOf("cloud"))
+        val config = MutableStateFlow(CloudConfig("first", "https://example.org/custom/", "cloud"))
+        whenever(settings.cloudConfigFlow).thenReturn(config)
         val url = "https://example.org/custom/chat/completions"
-        whenever(api.chatCompletion(eq(url), any())).thenReturn(ChatResponse(listOf(Choice(Message("assistant", "回答")))))
+        whenever(api.chatCompletion(eq(url), eq("Bearer first"), argThat { model == "cloud" && !stream }))
+            .thenReturn(ChatResponse(listOf(Choice(Message("assistant", "回答")))))
         assertEquals("回答", router.complete(messages, params))
         val error = StreamHttpException(503, "busy")
-        whenever(remote.streamChat(eq(url), any())).thenReturn(flow { throw error }, flow { emit("一次"); throw error })
+        whenever(remote.streamChat(eq(url), eq("Bearer first"), any())).thenReturn(flow {
+            config.value = CloudConfig("second", "https://other.example.org/v1", "new-model")
+            throw error
+        }, flow { emit("一次"); throw error })
         val received = mutableListOf<String>()
         assertSame(error, runCatching { router.stream(messages, params, null, null).toList(received) }.exceptionOrNull())
         assertEquals(listOf("一次"), received)
-        verify(remote, times(2)).streamChat(eq(url), argThat { stream && model == "cloud" })
+        verify(remote, times(2)).streamChat(eq(url), eq("Bearer first"), argThat { stream && model == "cloud" })
+        whenever(remote.streamChat(eq("https://other.example.org/v1/chat/completions"), eq("Bearer second"),
+            argThat { stream && model == "new-model" })).thenReturn(flowOf("新回复"))
+        assertEquals("新回复", router.stream(messages, params, null, null).single())
         verifyNoInteractions(engine, models)
     }
 }

@@ -8,11 +8,11 @@ import androidx.compose.ui.platform.LocalContext
 fun rememberTactileAction(
     enabled: Boolean = true,
     gesture: TactileGesture = TactileGesture.CLICK,
+    tactileIntensity: TactileIntensityPreference = LocalTactileIntensityPreference.current,
     action: () -> Unit
 ): () -> Unit {
     val context = LocalContext.current
     val effectTier = LocalVisualTheme.current.effectTier
-    val tactileIntensity = LocalTactileIntensityPreference.current
     val tactileController = remember(context) { TactileFeedbackController(context) }
     return remember(tactileController, effectTier, tactileIntensity, enabled, gesture, action) {
         {

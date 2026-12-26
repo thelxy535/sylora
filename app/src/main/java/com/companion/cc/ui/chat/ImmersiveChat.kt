@@ -3,18 +3,15 @@ package com.companion.cc.ui.chat
 import androidx.compose.foundation.background
 import com.companion.cc.ui.designsystem.staggerRise
 import com.companion.cc.ui.designsystem.AuroraDuration
-import com.companion.cc.ui.designsystem.pressableV5
-import androidx.compose.ui.semantics.role
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -22,12 +19,12 @@ import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -38,12 +35,41 @@ import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.ui.designsystem.bubbleLongPress
-import com.companion.cc.ui.theme.LocalVisualCustomization
-import com.companion.cc.ui.theme.LocalVisualTheme
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+internal enum class ScenePeriod(val label: String) {
+    Dawn("清晨"), Day("白昼"), Sunset("黄昏"), Night("夜晚");
+
+    companion object {
+        fun at(hour: Int) = when (hour) {
+            in 5..8 -> Dawn
+            in 9..16 -> Day
+            in 17..19 -> Sunset
+            else -> Night
+        }
+    }
+}
+
+@Composable
+private fun currentScene(): ScenePeriod {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scene by produceState(ScenePeriod.at(LocalTime.now().hour), lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                val now = LocalTime.now()
+                value = ScenePeriod.at(now.hour)
+                delay((60L - now.second) * 1000L)
+            }
+        }
+    }
+    return scene
+}
 
 /** The stage occupies only the viewport between the shared header and composer. */
 @Composable
@@ -52,12 +78,33 @@ internal fun ImmersiveChat(
     panel: PortraitPanel?,
     emotion: StateFlow<EmotionalState>,
     replying: Boolean,
+    listening: Boolean,
+    speaking: Boolean,
+    drafting: Boolean,
     latest: Message?,
     stream: ActiveStreamState?,
     onMessageLongPress: (Message) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BoxWithConstraints(modifier.clipToBounds().semantics { paneTitle = "沉浸模式" }
+    val scene = currentScene()
+    val colors = MaterialTheme.colorScheme
+    val light = when (scene) {
+        ScenePeriod.Dawn -> colors.tertiary
+        ScenePeriod.Day -> colors.primary
+        ScenePeriod.Sunset -> lerp(colors.tertiary, Color(0xFFFF914D), 0.52f)
+        ScenePeriod.Night -> lerp(colors.primary, Color(0xFF38418B), 0.55f)
+    }
+    BoxWithConstraints(modifier.clipToBounds().semantics { paneTitle = "沉浸模式 · ${scene.label}" }
+        .drawWithCache {
+            val x = when (scene) {
+                ScenePeriod.Dawn -> 0.16f
+                ScenePeriod.Sunset -> 0.84f
+                else -> 0.5f
+            }
+            val glow = Brush.radialGradient(listOf(light.copy(alpha = 0.17f), Color.Transparent),
+                center = Offset(size.width * x, size.height * 0.18f), radius = size.maxDimension.coerceAtLeast(1f) * 0.8f)
+            onDrawBehind { drawRect(glow) }
+        }
         .staggerRise(played = true, index = 0, durationMillis = AuroraDuration.Select)) {
         val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
         val sideBySide = maxWidth > maxHeight * 1.3f
@@ -75,7 +122,9 @@ internal fun ImmersiveChat(
             } else {
                 val diameter = minOf(maxWidth * (if (sideBySide) 0.78f else 0.43f), maxHeight * 0.72f, 236.dp)
                 if (diameter > 0.dp) {
-                    GlassStarCore(name, panel?.open, Modifier.size(diameter))
+                    val feeling by emotion.collectAsStateWithLifecycle()
+                    val state = coreState(listening, replying, speaking || !stream?.text.isNullOrBlank(), drafting, feeling)
+                    GlassStarCore(name, panel?.open, Modifier.size(diameter.coerceAtLeast(48.dp)), state, feeling.energy)
                 }
             }
         }
@@ -91,6 +140,7 @@ internal fun ImmersiveChat(
         ).padding(top = minOf(40.dp, dialogueHeight * .18f)) else Modifier
         StageDialogue(
             name = name,
+            period = scene,
             latest = latest,
             stream = stream,
             replying = replying,
@@ -124,67 +174,12 @@ internal fun ChatStar(modifier: Modifier, color: Color) {
     })
 }
 
-/** A translucent lens, not a bitmap: the scene's light remains visible through its center. */
-@Composable
-private fun GlassStarCore(name: String, onOpen: (() -> Unit)?, modifier: Modifier) {
-    val tokens = LocalVisualTheme.current.tokens
-    val night = tokens.backdrop.isDark
-    val refractionTint = when (LocalVisualCustomization.current.fluxTheme) {
-        "glacier" -> Color(0xFF19BAE8)
-        "dawn" -> Color(0xFFFFAE68)
-        else -> if (night) Color(0xFF337BEE) else Color(0xFFB8C3EA)
-    }
-    val light = lerp(tokens.accent, Color.White, if (night) 0.6f else 0.82f)
-    val poolTint = lerp(tokens.accent, refractionTint, 0.72f)
-    val edge = if (night) light else tokens.accent
-    val action = if (onOpen != null) Modifier.semantics { role = Role.Button }
-        .pressableV5(onOpen, isNight = night, outlineShape = CircleShape, onClickLabel = "角色形象") else Modifier
-    Box(modifier.semantics { contentDescription = "$name 的星核" }.drawWithCache {
-        val r = (size.minDimension * 0.5f).coerceAtLeast(1f)
-        val c = size.center
-        val halo = Brush.radialGradient(listOf(poolTint.copy(alpha = 0.32f), Color.Transparent), c, r * 1.55f)
-        val lens = Brush.radialGradient(
-            0f to poolTint.copy(alpha = 0.24f), 0.72f to poolTint.copy(alpha = 0.12f),
-            0.91f to tokens.backdrop.baseEnd.copy(alpha = 0.35f), 0.98f to light.copy(alpha = 0.32f),
-            1f to edge.copy(alpha = 0.48f), center = c, radius = r
-        )
-        val pool = Brush.radialGradient(
-            0f to light.copy(alpha = 0.82f), 0.26f to poolTint.copy(alpha = 0.68f),
-            1f to Color.Transparent, center = c + Offset(r * 0.26f, r * 0.32f), radius = r * 0.8f
-        )
-        val reflection = Brush.radialGradient(listOf(light.copy(alpha = 0.46f), Color.Transparent),
-            c - Offset(r * 0.63f, r * 0.8f), r * 0.76f)
-        val refraction = Brush.linearGradient(
-            0f to Color.Transparent, 0.41f to Color.Transparent, 0.5f to light.copy(alpha = 0.2f),
-            0.61f to Color.Transparent, 1f to Color.Transparent,
-            start = c + Offset(r * 0.46f, -r), end = c + Offset(-r * 0.46f, r)
-        )
-        val rim = Brush.sweepGradient(
-            0f to edge.copy(alpha = 0.22f), 0.13f to light.copy(alpha = 0.9f),
-            0.34f to edge.copy(alpha = 0.18f), 0.55f to edge.copy(alpha = 0.5f),
-            0.65f to Color.White, 0.8f to edge.copy(alpha = 0.55f), 1f to edge.copy(alpha = 0.22f), center = c
-        )
-        val outer = Stroke(r * 0.026f)
-        val inner = Stroke(r * 0.009f)
-        onDrawBehind {
-            drawCircle(halo, r * 1.55f)
-            drawCircle(lens, r)
-            drawCircle(pool, r)
-            drawCircle(reflection, r)
-            drawCircle(refraction, r * 0.96f)
-            drawCircle(rim, r * 0.986f, style = outer)
-            drawCircle(rim, r * 0.925f, alpha = 0.42f, style = inner)
-        }
-    }.then(action), contentAlignment = Alignment.Center) {
-        ChatStar(Modifier.fillMaxSize(0.24f), if (night) Color.White else tokens.contentPrimary)
-    }
-}
-
 private val stageClock = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
 private fun StageDialogue(
     name: String,
+    period: ScenePeriod,
     latest: Message?,
     stream: ActiveStreamState?,
     replying: Boolean,
@@ -213,6 +208,7 @@ private fun StageDialogue(
     BoxWithConstraints(modifier.then(actions)) {
         val line = with(LocalDensity.current) { body.lineHeight.toDp() }
         val compact = maxHeight < 48.dp + line * 2
+        val showPeriod = maxWidth >= 260.dp && line <= 36.dp
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!compact) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -225,6 +221,9 @@ private fun StageDialogue(
                             stageClock.format(Instant.ofEpochMilli(stored.timestamp).atZone(ZoneId.systemDefault()))
                         }
                         Text("/    $time", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
+                    if (showPeriod) {
+                        Text(period.label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
                 }
             }

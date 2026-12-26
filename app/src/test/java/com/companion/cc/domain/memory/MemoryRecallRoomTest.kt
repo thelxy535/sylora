@@ -48,6 +48,52 @@ class MemoryRecallRoomTest {
 
     @After fun close() = db.close()
 
+    private suspend fun retain(message: Message): com.companion.cc.data.local.entity.MemorySourceEntity {
+        com.companion.cc.data.repository.MessageRepositoryImpl(db.messageDao()).saveMessage(message)
+        return MemorySourceWriter(db.memorySourceDao()).retain(message)
+    }
+
+    @Test fun detachedReviewCannotBeApprovedOrRecaptured() = runBlocking {
+        val source = retain(Message("m", "u", "c", MessageRole.USER, "我喜欢看星星。", 1L))
+        repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.ASK_FIRST)
+        val review = repository.observePendingReviews(scope).first().single()
+        db.messageDao().deleteMessage("m")
+        assertEquals(0, repository.countPending(scope))
+        assertTrue(repository.observePendingReviews(scope).first().isEmpty())
+        assertTrue(repository.acceptReview(scope, review.id, "user", "user").isFailure)
+        assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
+        assertTrue(service.retrieve("星星", scope).memories.isEmpty())
+    }
+
+    @Test fun hiddenBranchesLeaveNeitherPendingCountsNorDeferredPreviewsAndReturnOnRestore() = runBlocking {
+        val tea = retain(Message("a", "u", "c", MessageRole.USER, "我喜欢喝绿茶。", 1L))
+        val stars = retain(Message("b", "u", "c", MessageRole.USER, "我喜欢看星星。", 2L))
+        repository.proposeFromMessage(scope, tea.id, MemoryCapturePreference.ASK_FIRST)
+        val review = repository.observePendingReviews(scope).first().single()
+        repository.resolveReview(scopeKey = scope, reviewId = review.id, status = "deferred").getOrThrow()
+        repository.proposeFromMessage(scope, stars.id, MemoryCapturePreference.ASK_FIRST)
+        assertEquals(1, repository.countPending(scope))
+        val messages = db.messageDao()
+        messages.archiveSuffix("u", "c", 1L, "a", "alt")
+        assertEquals(0, repository.countPending(scope))
+        assertTrue(repository.observePendingReviews(scope).first().isEmpty())
+        assertTrue(repository.observeDeferredReviews(scope).first().isEmpty())
+        messages.restoreSuffix("u", "c", "alt", "a")
+        assertEquals(1, repository.countPending(scope))
+        assertEquals(review.id, repository.observeDeferredReviews(scope).first().single().id)
+    }
+
+    @Test fun staleAccountCannotOverwriteOrClearCurrentAvatar() = runBlocking {
+        val local = SettingsManager(RuntimeEnvironment.getApplication(), mock(), Lazy { db.localModelDao() }, Lazy { mock() })
+        val owner = local.getOrCreateUserId()
+        local.saveCompanionAvatar(owner, "muse", "content://mine")
+        local.saveCompanionAvatar("other", "muse", "content://other")
+        local.clearCharacterData("other", "muse")
+        assertEquals("content://mine", local.getCompanionAvatarFlow("muse").first())
+        local.clearCharacterData(owner, "muse")
+        assertNull(local.companionAvatarOverridesFlow.first()["muse"])
+    }
+
     @Test fun `memory hub count follows the selected character and excludes suppressed records`() = runBlocking {
         val dao = db.memoryNodeDao()
         val other = MemoryScopeKey.forCharacter("u", "other")
@@ -62,7 +108,7 @@ class MemoryRecallRoomTest {
 
     @Test fun `deferring a correction preserves its explanation and individual review on manual and timed restore`() = runBlocking {
         db.memoryNodeDao().insert(node("before", "我叫小林"))
-        val source = MemorySourceWriter(db.memorySourceDao()).retain(Message("m", "u", "c", MessageRole.USER, "我叫小苏", 1L))
+        val source = retain(Message("m", "u", "c", MessageRole.USER, "我叫小苏", 1L))
         repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES)
         val review = repository.observePendingReviews(scope).first().single()
         assertEquals("conflict", review.status)
@@ -105,9 +151,8 @@ class MemoryRecallRoomTest {
     }
 
     @Test fun `selected messages stay pending until reviewed and never duplicate or import questions`() = runBlocking {
-        val writer = MemorySourceWriter(db.memorySourceDao())
         val user = Message("m", "u", "c", MessageRole.USER, "我喜欢看星星。你喜欢咖啡吗？", 1L)
-        val source = writer.retain(user)
+        val source = retain(user)
         assertEquals(1, repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.ASK_FIRST).pending)
         assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
         assertTrue(service.retrieve("星星", scope).memories.isEmpty())
@@ -116,7 +161,7 @@ class MemoryRecallRoomTest {
         assertEquals(listOf(source.id), MemoryRepository.parseSourceIds(review.sourceIdsJson))
         repository.acceptReview(scope, review.id, "user", "user", now = 10L).getOrThrow()
         assertEquals(review.content, service.retrieve("星星", scope).memories.single().node.content)
-        val assistant = writer.retain(user.copy(id = "a", role = MessageRole.ASSISTANT, content = "我喜欢咖啡"))
+        val assistant = retain(user.copy(id = "a", role = MessageRole.ASSISTANT, content = "我喜欢咖啡"))
         assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, assistant.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
         assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, MemoryCapturePreference.AUTO_DAILY_PREFERENCES))
         assertTrue(service.retrieve("咖啡", scope).memories.isEmpty())
@@ -124,7 +169,7 @@ class MemoryRecallRoomTest {
 
     @Test fun `a mixed message saves only plain tastes and keeps private and contradictory statements for review`() = runBlocking {
         db.memoryNodeDao().insert(node("tea", "我喜欢红茶"))
-        val source = MemorySourceWriter(db.memorySourceDao()).retain(Message("m", "u", "c", MessageRole.USER,
+        val source = retain(Message("m", "u", "c", MessageRole.USER,
             "我喜欢阅读。我喜欢喝绿茶。我不喜欢红茶。我的手机号是13800138000。我答应周末来。我住在杭州。你好吗？", 1L))
         val auto = MemoryCapturePreference.AUTO_DAILY_PREFERENCES
         assertEquals(MemoryCaptureResult(2, 4), repository.proposeFromMessage(scope, source.id, auto))
@@ -140,6 +185,19 @@ class MemoryRecallRoomTest {
         assertEquals(MemoryCaptureResult(0, 0), repository.proposeFromMessage(scope, source.id, auto))
     }
 
+    @Test fun `pinned and quiet conversations are scoped and removed on character deletion`() = runBlocking {
+        val local = SettingsManager(RuntimeEnvironment.getApplication(), mock(), Lazy { db.localModelDao() }, Lazy { mock() })
+        local.updateConversation("a", "muse", pinned = true, muted = true)
+        local.updateConversation("b", "muse", muted = true)
+        assertTrue(local.conversationPreferences("a", "muse").first().pinned)
+        assertFalse(local.conversationPreferences("b", "muse").first().pinned)
+        assertFalse(local.isConversationMuted("a", "other"))
+        local.clearCharacterData("a", "muse")
+        assertFalse(local.isConversationMuted("a", "muse"))
+        assertFalse(local.conversationPreferences("a", "muse").first().pinned)
+        assertTrue(local.isConversationMuted("b", "muse"))
+        local.clearCharacterData("b", "muse")
+    }
     @Test fun `capture preference is scoped and custom character edits remain the single source of truth`() = runBlocking {
         val configs = mock<CompanionConfigLoader>()
         val builtin = mock<com.companion.cc.domain.model.CompanionConfig>()
@@ -212,7 +270,7 @@ class MemoryRecallRoomTest {
         val now = System.currentTimeMillis()
         val state = InnerState(lastInteractionAt = now, lastInteractionMeaning = "天文馆", unfinishedThought = "你去的是哪一家？")
         whenever(inner.load("u", "c")).thenReturn(state)
-        val assembler = CharacterReplyAssembler(service, EmotionalEngine(), mock(), CharacterBookEngine(), mock(), mock(), inner, mock())
+        val assembler = CharacterReplyAssembler(service, EmotionalEngine(), mock(), CharacterBookEngine(), mock(), mock(), inner, mock(), mock())
         val prompt = assembler.assemble("角色", "u", "c", query = "后来呢？", local = true)
         assertTrue(prompt.contains("星光天文馆"))
         assertFalse(prompt.contains("哪一家"))

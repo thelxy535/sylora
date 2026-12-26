@@ -2,6 +2,7 @@ package com.companion.cc.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -11,9 +12,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.companion.cc.data.local.dao.LocalModelDao
 import com.companion.cc.data.local.entity.managedFile
+import com.companion.cc.data.theme.AvatarImageStore
 import com.companion.cc.domain.inference.LocalInferenceEngine
 import com.companion.cc.domain.memory.MemoryCapturePreference
 import com.companion.cc.domain.memory.MemoryScopeKey
+import com.companion.cc.domain.model.CloudConfig
 import com.companion.cc.domain.repository.LocalModelException
 import com.companion.cc.util.EncryptionHelper
 import com.companion.cc.util.Logger
@@ -44,6 +47,8 @@ import kotlinx.coroutines.flow.first
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+internal data class ConversationPreferences(val readAt: Long, val pinned: Boolean = false, val muted: Boolean = false)
+
 @Singleton
 class SettingsManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -54,52 +59,8 @@ class SettingsManager @Inject constructor(
     companion object {
         const val ENCRYPTED_VALUE_PREFIX = "keystore:"
 
-        @Volatile private var cachedApiKey: String? = null
-        @Volatile private var apiKeyCacheReady = false
-        @Volatile private var notificationsEnabledCache = true
-        @Volatile private var notificationsCacheReady = false
-
-        /**
-         * Sync gate for notification senders. Reads a process-local cache so callers never
-         * block on DataStore I/O (the old implementation did runBlocking on the caller thread,
-         * including the main thread during startup).
-         */
-        fun isNotificationPrefEnabled(): Boolean = notificationsEnabledCache
-
-        internal fun cacheNotificationPreference(enabled: Boolean) {
-            notificationsEnabledCache = enabled
-            notificationsCacheReady = true
-        }
-    }
-
-    /** Warm the caches used by synchronous callers (AuthInterceptor, notification gates). */
-    suspend fun primeCaches() {
-        if (!apiKeyCacheReady) {
-            val loaded = runCatching { apiKeyFlow.first() }.getOrNull()?.takeIf { it.isNotBlank() }
-            // A saveApiKey() may have landed while this read was in flight; never overwrite it.
-            if (!apiKeyCacheReady) {
-                cachedApiKey = loaded
-                apiKeyCacheReady = true
-            }
-        }
-        if (!notificationsCacheReady) {
-            val loaded = runCatching { notificationsEnabledFlow.first() }.getOrDefault(true)
-            if (!notificationsCacheReady) {
-                notificationsEnabledCache = loaded
-                notificationsCacheReady = true
-            }
-        }
-    }
-
-    /** Non-blocking API-key read for OkHttp interceptors; reads DataStore at most once per process. */
-    fun currentApiKey(): String? {
-        if (!apiKeyCacheReady) {
-            cachedApiKey = runCatching {
-                kotlinx.coroutines.runBlocking { apiKeyFlow.first() }
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-            apiKeyCacheReady = true
-        }
-        return cachedApiKey
+        private const val DEFAULT_BASE_URL = "https://api.siliconflow.cn/v1/"
+        private const val DEFAULT_MODEL = "deepseek-ai/DeepSeek-V3"
     }
 
     private object Keys {
@@ -122,7 +83,8 @@ class SettingsManager @Inject constructor(
         val QUIET_HOURS_END = intPreferencesKey("quiet_hours_end")
         val VISUAL_CUSTOMIZATION = stringPreferencesKey("visual_customization")
         val USER_AVATAR = stringPreferencesKey("user_avatar")  // 用户头像 URL
-        val COMPANION_AVATAR_PREFIX = "companion_avatar_"  // AI 伴侣头像前缀
+        const val COMPANION_AVATAR_PREFIX = "companion_avatar_"
+        val AVATAR_MIGRATED = booleanPreferencesKey("account_avatars_migrated")
         const val CONVERSATION_READ_AT_PREFIX = "conversation_read_at_"
     }
 
@@ -144,35 +106,51 @@ class SettingsManager @Inject constructor(
                 userId = generateUserId()
                 preferences[Keys.USER_ID] = requireNotNull(userId)
             }
+            if (preferences[Keys.AVATAR_MIGRATED] != true) {
+                val prefix = avatarPrefix(requireNotNull(userId))
+                preferences.asMap().entries.filter { it.key.name.startsWith(Keys.COMPANION_AVATAR_PREFIX) }
+                    .forEach { (key, value) ->
+                        val id = key.name.removePrefix(Keys.COMPANION_AVATAR_PREFIX)
+                        preferences[stringPreferencesKey(prefix + id)] = value as String
+                        preferences.remove(stringPreferencesKey(key.name))
+                    }
+                preferences[Keys.AVATAR_MIGRATED] = true
+            }
         }
         return requireNotNull(userId)
     }
 
 
-    val apiKeyFlow: Flow<String?> = context.dataStore.data.map { preferences ->
-        val encryptedKey = preferences[Keys.API_KEY]
-        if (encryptedKey != null) {
-            // 尝试解密
-            val decrypted = encryptionHelper.decrypt(encryptedKey)
-            if (decrypted != null) {
-                Logger.d("SettingsManager", "【加密】API Key 解密成功")
-                decrypted
-            } else {
-                // 解密失败，可能是旧版本未加密的数据
-                Logger.w("SettingsManager", "【加密】API Key 解密失败，返回原始数据")
-                encryptedKey
+    internal fun readApiKey(stored: String?): String? = when {
+        stored.isNullOrBlank() -> null
+        stored.startsWith(ENCRYPTED_VALUE_PREFIX) -> encryptionHelper.decrypt(stored.removePrefix(ENCRYPTED_VALUE_PREFIX))
+        // Older installations used both unmarked ciphertext and plaintext keys.
+        else -> encryptionHelper.decrypt(stored) ?: stored.takeUnless { value ->
+            // Legacy EncryptionHelper envelope: IV length byte, 12-byte IV, ciphertext and GCM tag.
+            // Never send an unreadable envelope to the service as if it were a plaintext key.
+            val bytes = try {
+                java.util.Base64.getDecoder().decode(value)
+            } catch (_: IllegalArgumentException) {
+                return@takeUnless false
             }
-        } else {
-            null
+            bytes.size > 1 + 12 + 16 && bytes[0].toInt() == 12
         }
     }
 
-    val baseUrlFlow: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[Keys.BASE_URL] ?: "https://api.siliconflow.cn/v1/"
-    }
+    val apiKeyFlow: Flow<String?> = context.dataStore.data.map { it[Keys.API_KEY] }
+        .distinctUntilChanged().map(::readApiKey)
 
-    val modelFlow: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[Keys.MODEL] ?: "deepseek-ai/DeepSeek-V3"  // 原Web版使用的模型
+    val baseUrlFlow: Flow<String> = context.dataStore.data.map { it[Keys.BASE_URL] ?: DEFAULT_BASE_URL }
+
+    val modelFlow: Flow<String> = context.dataStore.data.map { it[Keys.MODEL] ?: DEFAULT_MODEL }
+
+    // Never combine values read in separate transactions: credentials belong to one endpoint.
+    internal val cloudConfigFlow: Flow<CloudConfig> = context.dataStore.data.map { preferences ->
+        CloudConfig(
+            apiKey = readApiKey(preferences[Keys.API_KEY]),
+            baseUrl = preferences[Keys.BASE_URL] ?: DEFAULT_BASE_URL,
+            model = preferences[Keys.MODEL] ?: DEFAULT_MODEL
+        )
     }
 
     // Only an explicit switch removes this ID. An unavailable model must not enable cloud chat.
@@ -208,22 +186,8 @@ class SettingsManager @Inject constructor(
         }
     }
 
-    val visionApiKeyFlow: Flow<String?> = context.dataStore.data.map { preferences ->
-        val encryptedKey = preferences[Keys.VISION_API_KEY]
-        if (encryptedKey != null) {
-            // 尝试解密
-            val decrypted = encryptionHelper.decrypt(encryptedKey)
-            if (decrypted != null) {
-                Logger.d("SettingsManager", "【加密】视觉 API Key 解密成功")
-                decrypted
-            } else {
-                Logger.w("SettingsManager", "【加密】视觉 API Key 解密失败，返回原始数据")
-                encryptedKey
-            }
-        } else {
-            null
-        }
-    }
+    val visionApiKeyFlow: Flow<String?> = context.dataStore.data.map { it[Keys.VISION_API_KEY] }
+        .distinctUntilChanged().map(::readApiKey)
 
     val visionServiceModeFlow: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[Keys.VISION_SERVICE_MODE] ?: "GEMINI"
@@ -254,6 +218,8 @@ class SettingsManager @Inject constructor(
     val themeModeFlow: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[Keys.THEME_MODE] ?: "dark"
     }
+
+    internal val simpleMaterialFlow = context.dataStore.data.map { it[Keys.SIMPLE_MATERIAL] == true }.distinctUntilChanged()
 
     val materialStyleFlow: Flow<String> = context.dataStore.data.map { preferences ->
         if (preferences[Keys.SIMPLE_MATERIAL] == true) "MATTE" else preferences[Keys.MATERIAL_STYLE] ?: "GLASS"
@@ -360,31 +326,22 @@ class SettingsManager @Inject constructor(
         }
     }
 
-    suspend fun saveApiKey(apiKey: String) {
-        if (apiKey.isBlank()) {
-            cachedApiKey = null
-            apiKeyCacheReady = true
-            context.dataStore.edit { preferences -> preferences.remove(Keys.API_KEY) }
-            return
-        }
+    suspend fun saveCloudConfig(apiKey: String, baseUrl: String, model: String) {
         val encrypted = encryptionHelper.encrypt(apiKey)
             ?: throw IllegalStateException("API Key 加密失败，请检查系统密钥服务后重试")
-        cachedApiKey = apiKey
-        apiKeyCacheReady = true
         context.dataStore.edit { preferences ->
-            preferences[Keys.API_KEY] = encrypted
-            Logger.d("SettingsManager", "【加密】API Key 已加密保存")
-        }
-    }
-
-    suspend fun saveBaseUrl(baseUrl: String) {
-        context.dataStore.edit { preferences ->
+            check(preferences[Keys.LOCAL_MODEL_ID] == null) { "已切换到本地模式，云端配置未保存。" }
+            preferences[Keys.API_KEY] = ENCRYPTED_VALUE_PREFIX + encrypted
             preferences[Keys.BASE_URL] = baseUrl
+            preferences[Keys.MODEL] = model
         }
     }
 
     suspend fun saveModel(model: String) {
         context.dataStore.edit { preferences ->
+            check(preferences[Keys.LOCAL_MODEL_ID] == null && preferences[Keys.API_KEY] != null) {
+                "云端配置已变更，请重新打开模型列表。"
+            }
             preferences[Keys.MODEL] = model
         }
     }
@@ -397,7 +354,7 @@ class SettingsManager @Inject constructor(
         val encrypted = encryptionHelper.encrypt(apiKey)
             ?: throw IllegalStateException("视觉 API Key 加密失败，请检查系统密钥服务后重试")
         context.dataStore.edit { preferences ->
-            preferences[Keys.VISION_API_KEY] = encrypted
+            preferences[Keys.VISION_API_KEY] = ENCRYPTED_VALUE_PREFIX + encrypted
             Logger.d("SettingsManager", "【加密】视觉 API Key 已加密保存")
         }
     }
@@ -435,16 +392,14 @@ class SettingsManager @Inject constructor(
     suspend fun setSimpleMaterial(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[Keys.SIMPLE_MATERIAL] = enabled
-            if (!enabled && preferences[Keys.MATERIAL_STYLE] == "MATTE") {
-                preferences[Keys.MATERIAL_STYLE] = "GLASS"
-            }
         }
     }
 
-    suspend fun saveMaterialStyle(style: String) {
+    suspend fun saveMaterialStyle(style: String, serializedCustomization: String? = null) {
         context.dataStore.edit { preferences ->
             preferences.remove(Keys.SIMPLE_MATERIAL)
             preferences[Keys.MATERIAL_STYLE] = style
+            if (serializedCustomization != null) preferences[Keys.VISUAL_CUSTOMIZATION] = serializedCustomization
             Logger.d("SettingsManager", "材质风格已保存: $style")
         }
     }
@@ -472,18 +427,31 @@ class SettingsManager @Inject constructor(
         context.dataStore.data.first()[Keys.NOTIFICATIONS_ENABLED] ?: true
 
     suspend fun saveNotificationsEnabled(enabled: Boolean) {
-        cacheNotificationPreference(enabled)
         context.dataStore.edit { preferences ->
             preferences[Keys.NOTIFICATIONS_ENABLED] = enabled
         }
+        if (!enabled) com.companion.cc.util.NotificationHelper.clearNotifications(context)
     }
 
-    /** Last timestamp the user opened a companion conversation. */
-    fun conversationReadAtFlow(userId: String, companionId: String): Flow<Long> {
-        val key = longPreferencesKey(
-            "${Keys.CONVERSATION_READ_AT_PREFIX}${userId}_${companionId}"
-        )
-        return context.dataStore.data.map { preferences -> preferences[key] ?: 0L }
+    internal fun conversationPreferences(userId: String, companionId: String): Flow<ConversationPreferences> {
+        val scope = MemoryScopeKey.forCharacter(userId, companionId)
+        val read = longPreferencesKey("${Keys.CONVERSATION_READ_AT_PREFIX}${userId}_${companionId}")
+        val pin = booleanPreferencesKey("pinned:$scope")
+        val mute = booleanPreferencesKey("muted:$scope")
+        return context.dataStore.data.map {
+            ConversationPreferences(it[read] ?: 0L, it[pin] == true, it[mute] == true)
+        }.distinctUntilChanged()
+    }
+
+    suspend fun isConversationMuted(userId: String, companionId: String): Boolean =
+        conversationPreferences(userId, companionId).first().muted
+
+    internal suspend fun updateConversation(userId: String, companionId: String, pinned: Boolean? = null, muted: Boolean? = null) {
+        val scope = MemoryScopeKey.forCharacter(userId, companionId)
+        context.dataStore.edit { data ->
+            if (pinned != null) data[booleanPreferencesKey("pinned:$scope")] = pinned
+            if (muted != null) data[booleanPreferencesKey("muted:$scope")] = muted
+        }
     }
 
     suspend fun saveConversationReadAt(userId: String, companionId: String, timestamp: Long) {
@@ -523,51 +491,43 @@ class SettingsManager @Inject constructor(
         preferences[Keys.USER_AVATAR]
     }
 
-    /**
-     * 保存用户头像
-     */
-    suspend fun saveUserAvatar(avatarUrl: String?) {
-        context.dataStore.edit { preferences ->
-            if (avatarUrl != null) {
-                preferences[Keys.USER_AVATAR] = avatarUrl
-                Logger.d("SettingsManager", "用户头像已保存")
-            } else {
-                preferences.remove(Keys.USER_AVATAR)
-                Logger.d("SettingsManager", "用户头像已清除")
-            }
+    // Only reclaim a private file after the replacement/removal was durably committed.
+    private suspend fun editAvatar(change: (MutablePreferences) -> String?) {
+        var obsolete: String? = null
+        val saved = context.dataStore.edit { obsolete = change(it) }
+        val reference = obsolete ?: return
+        if (reference.startsWith("file:") && !saved.asMap().containsValue(reference)) {
+            AvatarImageStore.discard(context, reference)
         }
     }
 
-    /**
-     * 获取 AI 伴侣头像 URL
-     */
-    fun getCompanionAvatarFlow(companionId: String): Flow<String?> {
-        val key = stringPreferencesKey("${Keys.COMPANION_AVATAR_PREFIX}$companionId")
-        return context.dataStore.data.map { preferences ->
-            preferences[key]
-        }
+    suspend fun saveUserAvatar(avatarUrl: String?) = editAvatar { prefs ->
+        val previous = prefs.remove(Keys.USER_AVATAR)
+        if (avatarUrl != null) prefs[Keys.USER_AVATAR] = avatarUrl
+        previous
     }
 
-    /**
-     * 保存 AI 伴侣头像
-     */
-    /** V9PM：全部伴侣自定义头像（companionId -> url），供主页/列表统一解析 */
-    val companionAvatarOverridesFlow: Flow<Map<String, String>> = context.dataStore.data.map { preferences ->
-        preferences.asMap()
-            .entries.filter { it.key.name.startsWith(Keys.COMPANION_AVATAR_PREFIX) }
-            .associate { it.key.name.removePrefix(Keys.COMPANION_AVATAR_PREFIX) to (it.value as? String ?: "") }
-    }
+    private fun avatarPrefix(owner: String) = "avatar:${owner.length}:$owner:"
 
-    suspend fun saveCompanionAvatar(companionId: String, avatarUrl: String?) {
-        val key = stringPreferencesKey("${Keys.COMPANION_AVATAR_PREFIX}$companionId")
-        context.dataStore.edit { preferences ->
-            if (avatarUrl != null) {
-                preferences[key] = avatarUrl
-                Logger.d("SettingsManager", "伴侣 $companionId 头像已保存")
-            } else {
-                preferences.remove(key)
-                Logger.d("SettingsManager", "伴侣 $companionId 头像已清除")
-            }
+    fun getCompanionAvatarFlow(companionId: String): Flow<String?> = context.dataStore.data.map { prefs ->
+        val owner = prefs[Keys.USER_ID] ?: return@map null
+        prefs[stringPreferencesKey(avatarPrefix(owner) + companionId)]
+    }.distinctUntilChanged()
+
+    val companionAvatarOverridesFlow: Flow<Map<String, String>> = context.dataStore.data.map { prefs ->
+        val owner = prefs[Keys.USER_ID] ?: return@map emptyMap<String, String>()
+        val prefix = avatarPrefix(owner)
+        prefs.asMap().entries.asSequence().filter { it.key.name.startsWith(prefix) }
+            .associate { it.key.name.removePrefix(prefix) to it.value as String }
+    }.distinctUntilChanged()
+
+    suspend fun saveCompanionAvatar(owner: String, companionId: String, avatarUrl: String?) {
+        val key = stringPreferencesKey(avatarPrefix(owner) + companionId)
+        editAvatar { prefs ->
+            if (prefs[Keys.USER_ID] != owner) return@editAvatar avatarUrl
+            val previous = prefs.remove(key)
+            if (avatarUrl != null) prefs[key] = avatarUrl
+            previous
         }
     }
 
@@ -587,12 +547,13 @@ class SettingsManager @Inject constructor(
         val capabilityPrefix = "capability:$scope:"
         val exactKeys = setOf(
             "memory_capture:${MemoryScopeKey.forCharacter(userId, characterId)}",
+            "pinned:${MemoryScopeKey.forCharacter(userId, characterId)}",
+            "muted:${MemoryScopeKey.forCharacter(userId, characterId)}",
             "emotion_$scope",
             "inner_state_$scope",
-            "${Keys.COMPANION_AVATAR_PREFIX}$characterId",
             "${Keys.CONVERSATION_READ_AT_PREFIX}${userId}_${characterId}"
         )
-        context.dataStore.edit { preferences ->
+        editAvatar { preferences ->
             preferences.asMap().keys
                 .filter { key ->
                     key.name in exactKeys ||
@@ -603,12 +564,13 @@ class SettingsManager @Inject constructor(
                     @Suppress("UNCHECKED_CAST")
                     preferences.remove(key as Preferences.Key<Any>)
                 }
+            preferences.remove(stringPreferencesKey(avatarPrefix(userId) + characterId))
         }
     }
 
     /** Reset cloud/display preferences; preserve local-only routing and per-character state. */
     suspend fun resetUserPreferences() {
-        context.dataStore.edit { preferences ->
+        editAvatar { preferences ->
             preferences.remove(Keys.API_KEY)
             preferences.remove(Keys.BASE_URL)
             preferences.remove(Keys.MODEL)
@@ -619,26 +581,26 @@ class SettingsManager @Inject constructor(
             preferences.remove(Keys.FONT_SIZE)
             preferences.remove(Keys.TACTILE_INTENSITY)
             preferences.remove(Keys.MATERIAL_STYLE)
+            preferences.remove(Keys.SIMPLE_MATERIAL)
             preferences.remove(Keys.NOTIFICATIONS_ENABLED)
             preferences.remove(Keys.QUIET_HOURS_START)
             preferences.remove(Keys.QUIET_HOURS_END)
             preferences.remove(Keys.VISUAL_CUSTOMIZATION)
             preferences.remove(Keys.USER_AVATAR)
         }
-        cachedApiKey = null
-        apiKeyCacheReady = true
-        notificationsEnabledCache = true
-        notificationsCacheReady = true
     }
 
     suspend fun clearAllSettings() {
         selectionMutex.withLock {
             if (localModelIdFlow.first() != null) inferenceEngine.get().unload()
-            context.dataStore.edit { preferences -> preferences.clear() }
+            val avatars = mutableSetOf<String>()
+            context.dataStore.edit { preferences ->
+                preferences.asMap().forEach { (key, value) ->
+                    if ((key == Keys.USER_AVATAR || key.name.startsWith("avatar:")) && value is String) avatars.add(value)
+                }
+                preferences.clear()
+            }
+            avatars.forEach { AvatarImageStore.discard(context, it) }
         }
-        cachedApiKey = null
-        apiKeyCacheReady = true
-        notificationsEnabledCache = true
-        notificationsCacheReady = true
     }
 }

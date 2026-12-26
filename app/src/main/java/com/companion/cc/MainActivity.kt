@@ -17,28 +17,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.privacy.AppLockController
+import com.companion.cc.data.privacy.PrivacyPreferences
 import com.companion.cc.data.theme.VisualCustomizationManager
 import com.companion.cc.domain.model.VisualCustomization
 import com.companion.cc.ui.CCApp
+import com.companion.cc.ui.privacy.PrivacyLockGate
 import com.companion.cc.ui.theme.AppVisualTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
-import android.content.Context
 import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
-import com.companion.cc.util.NotificationPermissionPolicy
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
-
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
 
     @Inject
     lateinit var settingsManager: SettingsManager
@@ -46,13 +39,17 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var visualCustomizationManager: VisualCustomizationManager
 
+    @Inject
+    lateinit var appLockController: AppLockController
+
+    @Inject
+    lateinit var privacyPreferences: PrivacyPreferences
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Splash Screen
         installSplashScreen()
 
         super.onCreate(savedInstanceState)
-
-        requestNotificationPermissionIfNeeded()
 
         // Keep the recent-apps card in sync with the launcher and system splash icon.
         setTaskDescription(
@@ -86,6 +83,7 @@ class MainActivity : ComponentActivity() {
             val themeMode by settingsManager.themeModeFlow.collectAsState(initial = "dark")
             val fontSize by settingsManager.fontSizeFlow.collectAsState(initial = "medium")
             val material by settingsManager.materialStyleFlow.collectAsState(initial = "GLASS")
+            val simple by settingsManager.simpleMaterialFlow.collectAsState(initial = false)
             val tactileIntensity by settingsManager.tactileIntensityFlow.collectAsState(
                 initial = com.companion.cc.ui.theme.TactileIntensityPreference.SYSTEM
             )
@@ -106,17 +104,25 @@ class MainActivity : ComponentActivity() {
                 customization = visualCustomization.copy(fluxTheme = themeMode),
                 tactileIntensity = tactileIntensity
             ) {
-                androidx.compose.runtime.CompositionLocalProvider(
-                    com.companion.cc.ui.theme.LocalMatteSurfaces provides (material == "MATTE")
+                PrivacyLockGate(
+                    controller = appLockController,
+                    preferences = privacyPreferences
                 ) {
-                    CCApp(
-                        themeMode = themeMode,
-                        openMemoryInboxCompanionId = intent?.getStringExtra("memory_inbox_companion_id"),
-                        openCompanionId = intent?.getStringExtra("open_companion_id"),
-                        onThemeModeChange = { mode ->
-                            lifecycleScope.launch(Dispatchers.IO) { settingsManager.saveThemeMode(mode) }
-                        }
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.companion.cc.ui.theme.LocalSimpleMaterial provides simple,
+                        com.companion.cc.ui.theme.LocalSurfaceMaterial provides
+                            (com.companion.cc.ui.designsystem.MaterialStyle.entries.firstOrNull { it.name == material }
+                                ?: com.companion.cc.ui.designsystem.MaterialStyle.GLASS)
+                    ) {
+                        CCApp(
+                            themeMode = themeMode,
+                            openMemoryInboxCompanionId = intent?.getStringExtra("memory_inbox_companion_id"),
+                            openCompanionId = intent?.getStringExtra("open_companion_id"),
+                            onThemeModeChange = { mode ->
+                                lifecycleScope.launch(Dispatchers.IO) { settingsManager.saveThemeMode(mode) }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -130,22 +136,5 @@ class MainActivity : ComponentActivity() {
         drawable.setBounds(0, 0, size, size)
         drawable.draw(Canvas(bitmap))
         return bitmap
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (!NotificationPermissionPolicy.requiresRuntimePermission()) return
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        ) return
-        if (!SettingsManager.isNotificationPrefEnabled()) return
-
-        val prefs = getSharedPreferences("cc_v7_prefs", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("notification_permission_prompted", false)) return
-        prefs.edit().putBoolean("notification_permission_prompted", true).apply()
-        window.decorView.postDelayed({
-            if (!isFinishing && !isDestroyed) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }, 700L)
     }
 }

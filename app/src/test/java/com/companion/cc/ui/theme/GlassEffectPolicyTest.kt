@@ -7,6 +7,18 @@ import org.junit.Test
 
 class GlassEffectPolicyTest {
     @Test
+    fun lighterCoreWorksBeforeAndroid12ButNeverBypassesMotionLimits() {
+        val device = capableEnvironment().copy(sdkInt = 28)
+        fun allowed(e: GlassEffectEnvironment, pref: VisualEffectsPreference = VisualEffectsPreference.ENHANCED) =
+            GlassEffectPolicy.allowCoreMotion(GlassEffectPolicy.resolve(pref, e), e)
+        assertTrue(allowed(device))
+        assertFalse(allowed(device.copy(isPowerSaveMode = true)))
+        assertFalse(allowed(device.copy(areSystemAnimationsEnabled = false)))
+        assertFalse(allowed(device.copy(isLowRamDevice = true)))
+        assertFalse(allowed(capableEnvironment(), VisualEffectsPreference.REDUCED))
+    }
+
+    @Test
     fun `immersive selects platform blur on capable devices`() {
         val profile = GlassEffectPolicy.profile(
             tier = GlassEffectTier.IMMERSIVE,

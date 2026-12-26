@@ -91,6 +91,8 @@ class RoomLocalModelRepository @Inject constructor(
 
     override suspend fun importDownload(model: CatalogModel): LocalModel = withContext(Dispatchers.IO) {
         val file = model.partialFile(context)
+        // A short file is a checkpoint, not a failed checksum. Keep it for the next Range request.
+        if (file.length() < model.bytes) throw LocalModelException("模型尚未下载完整，请继续下载。")
         val checksum = try {
             file.inputStream().use { inspectModel(it, null, model.bytes) { _, _ -> } }.also {
                 if (it != model.sha256) throw LocalModelException("SHA-256 校验不符，请重新下载。")
@@ -122,6 +124,7 @@ class RoomLocalModelRepository @Inject constructor(
             temporary.delete()
             throw LocalModelException("模型库中已有相同文件：${existing.displayName}")
         }
+        directory.requireSpace(0)
         coroutineContext.ensureActive()
         // The file and row must be committed together even if the caller leaves settings.
         withContext(NonCancellable) {
@@ -132,7 +135,8 @@ class RoomLocalModelRepository @Inject constructor(
                     dao.insert(entity)
                     inserted = true
                 } finally {
-                    if (!inserted) destination.delete()
+                    // Restore the verified download for an offline retry. Manual imports clean up in finally.
+                    if (!inserted && !destination.renameTo(temporary)) destination.delete()
                 }
             }
         }
@@ -189,8 +193,10 @@ private fun parseHeader(header: ByteArray): GgufHeader {
 }
 
 internal fun File.requireSpace(bytes: Long) {
-    if (usableSpace - STORAGE_RESERVE < bytes) {
-        throw LocalModelException("存储空间不足。请留出模型大小另加 64 MiB 的空间。")
+    val available = usableSpace - STORAGE_RESERVE
+    if (available < bytes) {
+        val needed = bytes / MIB + (if (bytes % MIB == 0L) 0 else 1) + STORAGE_RESERVE / MIB
+        throw LocalModelException("存储空间不足，请至少保留 $needed MiB 可用空间后重试（含 64 MiB 预留）。")
     }
 }
 

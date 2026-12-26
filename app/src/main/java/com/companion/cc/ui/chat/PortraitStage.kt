@@ -66,7 +66,7 @@ private val PortraitSlot.label: String
         PortraitSlot.TIRED -> "疲惫"
     }
 
-private object LocalPortraitPicker : ActivityResultContracts.OpenDocument() {
+internal object LocalPortraitPicker : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE)
             .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
@@ -168,12 +168,19 @@ internal fun PortraitStage(panel: PortraitPanel, emotion: StateFlow<EmotionalSta
 
 private val avatarExpressions = PortraitSlot.entries.toSet()
 
+internal val PortraitAlbum.stageFiles: Map<PortraitSlot, File>
+    get() = wardrobe.selected?.let { mapOf(PortraitSlot.NEUTRAL to it) } ?: files
+
+internal val PortraitAlbum.stageAvatar: File?
+    get() = avatar.takeIf { useAvatar && wardrobe.selected == null }
+
 @Composable
 internal fun ImmersivePortrait(panel: PortraitPanel, emotion: StateFlow<EmotionalState>, replying: Boolean, modifier: Modifier, latest: Message?) {
     if (!panel.album.visible) return
     val state by emotion.collectAsStateWithLifecycle()
-    val files = panel.album.files
-    val avatar = panel.album.avatar.takeIf { panel.album.useAvatar }
+    val selected = panel.album.wardrobe.selected
+    val files = remember(panel.album) { panel.album.stageFiles }
+    val avatar = panel.album.stageAvatar
     val cue = remember(latest, replying) {
         if (!replying) latest?.let { portraitCue(it, System.currentTimeMillis()) } else null
     }
@@ -187,10 +194,10 @@ internal fun ImmersivePortrait(panel: PortraitPanel, emotion: StateFlow<Emotiona
     val available = if (avatar != null) avatarExpressions else files.keys
     val baseline = selectPortrait(state.mood, replying, available) ?: return
     val expression = reaction?.takeIf { it in available } ?: baseline
-    key(panel.owner, panel.album.revision) {
+    key(panel.owner, panel.album.revision, selected) {
         Box(modifier, contentAlignment = Alignment.Center) {
             if (avatar != null) {
-                AnimatedPortrait(avatar, expression, panel.open)
+                AnimatedPortrait(avatar, panel.owner, expression, panel.open)
             } else {
                 var failed by remember(expression) { mutableStateOf(false) }
                 Crossfade(
@@ -248,6 +255,7 @@ private fun PortraitDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     val hasNeutral = PortraitSlot.NEUTRAL in album.files
+    val wearingOutfit = album.wardrobe.selected != null
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var confirmRemoveAvatar by rememberSaveable { mutableStateOf(false) }
     V9PMDialogSurface(onDismissRequest = onDismiss) {
@@ -269,7 +277,7 @@ private fun PortraitDialog(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            if (hasNeutral || album.avatar != null) {
+            if (hasNeutral || album.avatar != null || wearingOutfit) {
                 Row(
                     Modifier.fillMaxWidth().toggleable(album.visible, enabled = !busy, role = Role.Switch,
                         onValueChange = onVisible),
@@ -279,9 +287,13 @@ private fun PortraitDialog(
                     Switch(checked = album.visible, onCheckedChange = null, enabled = !busy)
                 }
             }
+            if (wearingOutfit) {
+                Text("当前穿戴了衣橱服装。取消穿戴后，聊天中才会使用这里的立绘或动态形象。",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
             Text("Live2D 动态形象", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
             val supported = android.os.Process.is64Bit()
-            Text(if (supported) "导入含一个 .model3.json、.moc3 和 PNG 贴图的 ZIP，最大 64 MiB。动作与表情取决于模型。"
+            Text(if (supported) "导入含一个 .model3.json、.moc3 和 PNG 贴图的 ZIP，最大 64 MiB。轻触头部或身体，长按管理形象。视线、表情与朗读口型取决于模型、语音服务和动效设置。"
                 else "动态形象需要 64 位应用环境，当前可使用静态立绘。",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (album.avatar != null && hasNeutral) {

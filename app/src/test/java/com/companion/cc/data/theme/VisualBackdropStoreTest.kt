@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.util.Base64
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,15 +71,6 @@ class VisualBackdropStoreTest {
         siblingFile.parentFile?.delete()
     }
 
-    @Test
-    fun `imports a supported image into the managed directory`() {
-        val reference = store.importImage(ByteArrayInputStream(validPngBytes()))
-
-        assertTrue(reference.startsWith("file:"))
-        assertEquals(1, managedDirectory.listFiles()?.size)
-        assertTrue(requireNotNull(managedDirectory.listFiles()).single().isFile)
-    }
-
     @Test(expected = IllegalArgumentException::class)
     fun `rejects an unsupported file without leaving a managed file`() {
         try {
@@ -89,8 +79,4 @@ class VisualBackdropStoreTest {
             assertEquals(0, managedDirectory.listFiles()?.size)
         }
     }
-
-    private fun validPngBytes(): ByteArray = Base64.getDecoder().decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
 }

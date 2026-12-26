@@ -21,11 +21,12 @@ class ProactiveContentPolicyTest {
     }
 
     @Test
-    fun `allows model generation when the character has an unfinished thought`() {
-        assertTrue(
-            ProactiveContentPolicy.continuity(
-                InnerState(unfinishedThought = "想把昨晚没说完的电影结局讲完"), recent = true
-            ).contains("电影结局")
+    fun `uses the type of thread without replaying a subsequently suppressed detail`() {
+        val cue = ProactiveContentPolicy.continuity(
+            InnerState(unfinishedThought = "想把昨晚没说完的电影结局讲完", caringAbout = "私事"), recent = true
         )
+        assertTrue(cue.isNotBlank())
+        assertFalse(cue.contains("电影结局") || cue.contains("私事"))
+        assertTrue(ProactiveContentPolicy.parseGenerated("你上次说过考试成功了。", emptyList()) == null)
     }
 }

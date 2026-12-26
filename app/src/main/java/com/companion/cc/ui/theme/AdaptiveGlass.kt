@@ -1,6 +1,9 @@
 package com.companion.cc.ui.theme
 
 import androidx.compose.ui.draw.drawWithCache
+import com.companion.cc.ui.designsystem.MaterialStyle
+import com.companion.cc.ui.designsystem.materialBacking
+import com.companion.cc.ui.designsystem.materialFill
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -139,7 +142,8 @@ fun AppBackdropHost(
 
     val scene = remember { FluxScene() }
     val custom = backdrop.userBackdrop.managedImageReference != null
-    val animate = !custom && effectTier == GlassEffectTier.IMMERSIVE
+    val animate = backdrop.motionScale > 0f
+    RunFluxClock(scene, animate)
     CompositionLocalProvider(LocalFluxScene provides scene) {
         Box(modifier = modifier.fillMaxSize().then(if (animate) Modifier.fluxTouch(scene) else Modifier)) {
             if (custom) {
@@ -271,13 +275,14 @@ fun GlassSurface(
     var surfaceOffset by remember { mutableStateOf(Offset.Zero) }
     val glass = visualTheme.tokens.glass
     // The live field is drawn once. Never create another frame clock for a glass replica.
-    val matte = LocalMatteSurfaces.current
-    val shouldBlur = !matte && enableBackdropBlur && !useStrongFill && glass.usesBackdropBlur &&
+    val material = LocalSurfaceMaterial.current
+    val matte = material == MaterialStyle.MATTE
+    val shouldBlur = material == MaterialStyle.GLASS && enableBackdropBlur && !useStrongFill && glass.usesBackdropBlur &&
         visualTheme.tokens.backdrop.userBackdrop.managedImageReference != null &&
         effectProfile.backdropBackend != GlassBackdropBackend.NONE &&
         scene != null && scene.size != IntSize.Zero
     val fill = when {
-        matte -> MaterialTheme.colorScheme.surface
+        material != MaterialStyle.GLASS -> materialFill(strong = useStrongFill)
         useStrongFill -> glass.strongFill
         shouldBlur -> glass.fill
         visualTheme.tokens.backdrop.userBackdrop.managedImageReference == null &&
@@ -286,7 +291,8 @@ fun GlassSurface(
     }
     val resolvedFill = fillOverride ?: fill
     val edge = borderOverride ?: glass.border
-    val optical = !matte && visualTheme.effectTier != GlassEffectTier.STEADY && !useStrongFill
+    val optical = (material == MaterialStyle.GLASS || material == MaterialStyle.LIQUID) &&
+        visualTheme.effectTier != GlassEffectTier.STEADY && !useStrongFill
     val rim = remember(edge, optical) {
         if (optical) Brush.linearGradient(listOf(Color.White.copy(alpha = .56f), edge, edge.copy(alpha = .08f), edge))
         else androidx.compose.ui.graphics.SolidColor(edge)
@@ -311,7 +317,7 @@ fun GlassSurface(
                 Modifier.shadow(3.dp, shape, clip = false, ambientColor = glass.shadow, spotColor = glass.shadow)
             } else Modifier)
             .clip(shape)
-            .background(resolvedFill)
+            .materialBacking(resolvedFill)
             .border(1.dp, rim, shape)
             .then(if (optical) Modifier.drawWithCache {
                 val sheen = Brush.linearGradient(listOf(glass.highlight, Color.Transparent, glass.highlight.copy(alpha = .04f)))
@@ -419,14 +425,13 @@ fun CompactGlassSurface(
     content: @Composable () -> Unit
 ) {
     val visualTheme = LocalVisualTheme.current
-    val fill = fillOverride ?: color ?: if (LocalMatteSurfaces.current) MaterialTheme.colorScheme.surface
-        else visualTheme.tokens.glass.compactFill
+    val fill = fillOverride ?: color ?: materialFill()
     val border = borderOverride ?: visualTheme.tokens.glass.border
 
     Box(
         modifier = modifier
             .clip(shape)
-            .background(fill)
+            .materialBacking(fill)
             .border(0.5.dp, border, shape)
             .then(
                 if (onClick != null) {

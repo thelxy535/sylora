@@ -14,6 +14,14 @@ class InferenceHeatTest {
         assertEquals(1, InferenceHeat.WARM.threads(1))
     }
 
+    @Test fun resourceLimitsNeverIncreaseTheThermalBudget() {
+        val normal = InferenceConditions(8, InferenceHeat.NORMAL, 330)
+        assertEquals(2, normal.copy(powerSave = true).threads)
+        assertEquals(2, normal.copy(lowRam = true).threads)
+        assertEquals(1, normal.copy(heat = InferenceHeat.HOT, lowRam = true, powerSave = true).threads)
+        assertEquals(1, normal.copy(processors = 1, powerSave = true).threads)
+        assertEquals(6, normal.threads)
+    }
     @Test fun hotterSignalWinsAndCoolingRestoresCapacity() {
         fun threads(status: Int?, tenths: Int?) = InferenceHeat.from(status, tenths).threads(8)
         assertEquals(6, threads(null, 399))

@@ -6,6 +6,7 @@ import com.companion.cc.domain.inference.InferenceMessage
 import com.companion.cc.domain.inference.LocalBenchmarkResult
 import com.companion.cc.domain.inference.LocalGenerationOptions
 import com.companion.cc.domain.inference.LocalInferenceEngine
+import com.companion.cc.domain.inference.localInferenceWorkload
 import com.companion.cc.domain.model.LocalModel
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
@@ -26,9 +27,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** One model and at most one bounded prompt cache. Each collection gets a new sampler. */
-class LlamaCppInferenceEngine private constructor(private val threadCount: () -> Int) : LocalInferenceEngine {
-    @Inject constructor(device: LocalInferenceDevice) : this({ device.conditions().threads })
-    constructor() : this({ InferenceHeat.UNKNOWN.threads(Runtime.getRuntime().availableProcessors()) })
+class LlamaCppInferenceEngine private constructor(private val lowRam: Boolean, private val threadCount: () -> Int) : LocalInferenceEngine {
+    @Inject constructor(device: LocalInferenceDevice) : this(device.lowRam, { device.conditions().threads })
+    constructor() : this(false, { InferenceHeat.UNKNOWN.threads(Runtime.getRuntime().availableProcessors()) })
     private val operationMutex = Mutex()
     private var handle = 0L
     private val tokenCounts = IntArray(3)
@@ -46,8 +47,10 @@ class LlamaCppInferenceEngine private constructor(private val threadCount: () ->
         options: LocalGenerationOptions
     ): Flow<String> = flow<String> {
         operationMutex.withLock {
-            generateLocked(modelPath, messages, options, benchmark = false) {
-                emitPieces(handle) { emit(it) }
+            localInferenceWorkload.duringGeneration {
+                generateLocked(modelPath, messages, options, benchmark = false) {
+                    emitPieces(handle) { emit(it) }
+                }
             }
         }
     }.flowOn(Dispatchers.IO)
@@ -55,7 +58,7 @@ class LlamaCppInferenceEngine private constructor(private val threadCount: () ->
     override suspend fun benchmark(model: LocalModel): LocalBenchmarkResult = withContext(Dispatchers.IO) {
         val prompt = listOf(InferenceMessage("user", "请用一百字讲一个关于小猫和月亮的故事。"))
         val options = LocalGenerationOptions(model.contextSize, 32, 0f, 1f, 0f, 0f)
-        operationMutex.withLock {
+        operationMutex.withLock { localInferenceWorkload.duringGeneration {
             // Exclude queue time, include any model load and prefill in the first visible text latency.
             val started = SystemClock.elapsedRealtimeNanos()
             var firstText = 0L
@@ -73,7 +76,7 @@ class LlamaCppInferenceEngine private constructor(private val threadCount: () ->
             val generated = tokenCounts[2]
             check(firstText != 0L && generated > 0 && decodeNanos > 0) { "模型没有生成可测量的文字，请更换模型后重试。" }
             LocalBenchmarkResult((firstText - started) / 1e6, generated, generated * 1e9 / decodeNanos, pssBytes)
-        }
+        } }
     }
 
     private suspend fun generateLocked(
@@ -133,16 +136,21 @@ class LlamaCppInferenceEngine private constructor(private val threadCount: () ->
             completed = true
         } finally {
             NativeLlama.finish(handle, completed, tokenCounts)
+            // Do not retain the mmap and KV cache between requests on Android Go devices.
+            if (lowRam) destroyLocked()
         }
+    }
+
+    private fun destroyLocked() {
+        if (handle == 0L) return
+        NativeLlama.destroy(handle)
+        handle = 0L
     }
 
     override suspend fun unload() = withContext(Dispatchers.IO) {
         operationMutex.withLock {
-            if (handle != 0L) {
-                NativeLlama.destroy(handle)
-                handle = 0L
-                tokenCounts.fill(0)
-            }
+            destroyLocked()
+            tokenCounts.fill(0)
         }
     }
 }

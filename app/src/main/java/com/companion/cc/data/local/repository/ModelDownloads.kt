@@ -10,6 +10,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.ByteString.Companion.encodeUtf8
 
 internal fun CatalogModel.partialFile(context: Context) = File(context.filesDir, "$sha256.part")
 
@@ -59,16 +62,18 @@ class ModelDownloads @Inject constructor(
     internal val state = current.asStateFlow()
     private var job: Job? = null
 
-    init {
-        job = scope.launch {
-            current.value = withContext(Dispatchers.IO) {
-                val model = modelCatalog.firstOrNull { it.partialFile(context).isFile } ?: return@withContext null
-                ModelTransfer(model, model.sources.keys.first(), TransferPhase.PAUSED, model.partialFile(context).length())
-            }
+    private val restore = scope.launch {
+        current.value = withContext(Dispatchers.IO) {
+            val model = modelCatalog.firstOrNull { it.partialFile(context).isFile } ?: return@withContext null
+            ModelTransfer(model, model.sources.keys.first(), TransferPhase.PAUSED, model.partialFile(context).length())
         }
     }
 
     internal fun start(model: CatalogModel, source: String) {
+        if (!restore.isCompleted) {
+            scope.launch { restore.join(); start(model, source) }
+            return
+        }
         if (job?.isCompleted == false) return
         val previous = current.value
         if (previous != null && previous.model != model && previous.phase != TransferPhase.COMPLETE) return
@@ -92,6 +97,10 @@ class ModelDownloads @Inject constructor(
                 throw error
             } catch (error: LocalModelException) {
                 failed(transfer, error.message.orEmpty())
+            } catch (_: UnknownHostException) {
+                failed(transfer, "无法连接 $source，请检查网络或更换来源。")
+            } catch (_: SocketTimeoutException) {
+                failed(transfer, "$source 响应超时，请重试或更换来源。")
             } catch (_: IOException) {
                 failed(transfer, "下载或写入中断，请检查网络与存储空间，可重试或更换来源。")
             } catch (_: SQLiteException) {
@@ -125,13 +134,15 @@ class ModelDownloads @Inject constructor(
     }
 }
 
-/** A 200 in response to Range replaces the prefix. Never append an unverified offset or encoded body. */
+private val ggufMagic = "GGUF".encodeUtf8()
+
+/** If Range was ignored, consume the redundant bytes without truncating the saved prefix. */
 internal suspend fun fetchModel(client: OkHttpClient, url: String, file: File, total: Long, progress: (Long) -> Unit) = coroutineScope {
     val directory = checkNotNull(file.parentFile)
     val offset = file.length()
-    if (offset == total) return@coroutineScope
     if (offset > total) throw LocalModelException("临时文件过大，请取消下载后重试。")
     directory.requireSpace(total - offset)
+    if (offset == total) return@coroutineScope
     progress(offset)
     val request = Request.Builder().url(url).header("Accept-Encoding", "identity").apply {
         if (offset > 0) header("Range", "bytes=$offset-")
@@ -142,24 +153,36 @@ internal suspend fun fetchModel(client: OkHttpClient, url: String, file: File, t
     }
     try {
         call.execute().use { response ->
-            val append = when (response.code) {
-                200 -> false
+            val ranges = response.headers("Content-Range")
+            val start = when (response.code) {
+                200 -> {
+                    if (ranges.isNotEmpty()) throw LocalModelException("下载源返回的文件范围异常，请更换来源。")
+                    0L
+                }
                 206 -> {
-                    if (response.header("Content-Range") != "bytes $offset-${total - 1}/$total") {
+                    if (ranges.singleOrNull() != "bytes $offset-${total - 1}/$total") {
                         throw LocalModelException("下载源返回的续传位置不符，请更换来源或取消后重试。")
                     }
-                    true
+                    offset
                 }
                 else -> throw LocalModelException("下载源返回 HTTP ${response.code}，请更换来源或稍后重试。")
             }
             val body = response.body ?: throw IOException("Missing body")
-            var written = if (append) offset else 0L
-            if (body.contentLength() != -1L && body.contentLength() != total - written ||
-                response.header("Content-Encoding", "identity") != "identity" || body.contentType()?.type == "text") {
+            val type = body.contentType()
+            if (body.contentLength() != -1L && body.contentLength() != total - start ||
+                response.headers("Content-Encoding").any { !it.equals("identity", ignoreCase = true) } ||
+                type?.type == "text" || type?.subtype?.let { it.endsWith("json") || it.endsWith("xml") } == true) {
                 throw LocalModelException("下载内容与目录不符，请换一个来源。")
             }
             ensureActive()
-            FileOutputStream(file, append).use { output ->
+            val source = body.source()
+            if (start == 0L && !source.rangeEquals(0, ggufMagic)) {
+                throw LocalModelException("下载源未返回 GGUF 模型，请更换来源。")
+            }
+            if (start < offset) source.skip(offset)
+            ensureActive()
+            var written = offset
+            FileOutputStream(file, true).use { output ->
                 val buffer = ByteArray(256 * 1024)
                 val stream = body.byteStream()
                 var next = written
@@ -168,7 +191,10 @@ internal suspend fun fetchModel(client: OkHttpClient, url: String, file: File, t
                     val count = stream.read(buffer)
                     if (count < 0) break
                     ensureActive()
-                    if (count > total - written) throw LocalModelException("下载内容超出文件大小，请更换来源。")
+                    if (count > total - written) {
+                        output.channel.truncate(offset)
+                        throw LocalModelException("下载内容超出文件大小，请更换来源。")
+                    }
                     output.write(buffer, 0, count)
                     written += count
                     if (written >= next) {
@@ -177,7 +203,8 @@ internal suspend fun fetchModel(client: OkHttpClient, url: String, file: File, t
                         next = written + 2 * 1024 * 1024
                     }
                 }
-                if (written != total) throw IOException("Incomplete model")
+                if (written != total) throw LocalModelException("下载提前中断，已保留进度，请继续下载或更换来源。")
+                ensureActive()
                 output.fd.sync()
                 progress(written)
             }

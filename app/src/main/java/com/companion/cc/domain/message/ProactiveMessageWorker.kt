@@ -10,6 +10,9 @@ import com.companion.cc.data.local.database.AppDatabase
 import com.companion.cc.domain.character.ActionContinuityPolicy
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.CharacterReplyAssembler
+import com.companion.cc.domain.character.CompanionLife
+import com.companion.cc.domain.character.CompanionTimeline
+import com.companion.cc.domain.character.lifeInterests
 import com.companion.cc.domain.character.CompanionMindEngine
 import com.companion.cc.domain.character.CompanionRhythmDefaults
 import com.companion.cc.domain.character.InnerStateRepository
@@ -19,6 +22,8 @@ import com.companion.cc.domain.character.UnknownCharacterException
 import com.companion.cc.domain.engine.EmotionalEngine
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.manager.ApiParameters
+import com.companion.cc.domain.memory.MemoryCapturePreference
+import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.BehaviorRules
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.EmotionalStateCodec
@@ -58,8 +63,9 @@ class ProactiveMessageWorker @AssistedInject constructor(
         if (!settingsManager.isNotificationEnabled()) return Result.success()
         val userId = activeUser() ?: return Result.success()
         val companionId = messageRepository.getLatestCompanionId(userId) ?: return Result.success()
+        if (settingsManager.isConversationMuted(userId, companionId)) return Result.success()
         val custom = characterRepository.getCharacterByIdForUser(companionId, userId)
-        val temperament = custom?.let { TemperamentProfile.fromPersonality(it.personality) } ?: TemperamentProfile.DEFAULT
+        val temperament = custom?.let { TemperamentProfile.fromPersonality(it.personality) } ?: TemperamentProfile.forCharacter(companionId)
         val rhythm = custom?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId)
         val now = clock()
         val nowMs = now.toInstant().toEpochMilli()
@@ -81,6 +87,14 @@ class ProactiveMessageWorker @AssistedInject constructor(
         val recentProactive = messageRepository.getProactiveMessagesOnce(userId, companionId, limit = 10)
         if (!interaction.withinBudget(temperament, nowMs, lastSent, sentToday, recentProactive)) return Result.success()
 
+        val lowDisturbance = when {
+            custom != null -> MemoryCapturePreference.from(custom.personality.customTraits)
+            companionId == "muse" || companionId == "xiaocan" ->
+                settingsManager.builtInMemoryPreference(MemoryScopeKey.forCharacter(userId, companionId)).first()
+            else -> MemoryCapturePreference.ASK_FIRST
+        } == MemoryCapturePreference.LOW_DISTURBANCE
+        if (lowDisturbance && (nowMs - interaction.lastChatAt < 24 * HOUR_MS ||
+                nowMs - lastSent < 72 * HOUR_MS || recentProactive.any { nowMs - it.timestamp < 72 * HOUR_MS })) return Result.success()
         val snapshot = settingsManager.loadEmotionSnapshot(key)
         // Restore on a private engine: a cold worker must not reset the foreground session or its clock.
         val emotion = EmotionalStateCodec.decode(snapshot)?.let { saved ->
@@ -94,8 +108,15 @@ class ProactiveMessageWorker @AssistedInject constructor(
         val projected = CompanionMindEngine.advance(inner, emotion, rhythm, now.hourOfDay, elapsed).state
         val recent = elapsed < 48 * HOUR_MS
         val tone = if (recent) interaction.tone else ProactiveTone.NEUTRAL
+        if (inner.contactPaused) return Result.success()
+        val startOfDay = now.toLocalDate().atStartOfDay(now.zone).toInstant().toEpochMilli()
+        val occasion = if (!lowDisturbance && sentToday == 0 && (tone == ProactiveTone.NEUTRAL || tone == ProactiveTone.WARM) &&
+            recentProactive.none { it.timestamp >= startOfDay }) {
+            ConfirmedOccasion.find(database, userId, companionId, now)
+                ?.takeUnless { it.topic in custom?.behaviorRules?.avoidTopics.orEmpty() }
+        } else null
         val decision = ProactiveEngine.decide(
-            temperament, emotion, elapsed, now.hourOfDay, quietStart, quietEnd, rhythm, projected, tone
+            temperament, emotion, elapsed, now.hourOfDay, quietStart, quietEnd, rhythm, projected, tone, occasion != null
         )
         if (!decision.shouldReachOut) return Result.success()
 
@@ -107,8 +128,11 @@ class ProactiveMessageWorker @AssistedInject constructor(
         }
         val period = ProactivePeriod.at(now.hour)
         val used = recentProactive.asReversed().map { it.content }
+        val life = CompanionLife(inner.relationshipStage, rhythm, custom?.lifeInterests().orEmpty())
+        val summary = CompanionTimeline.project(companionId, life, now.toLocalDateTime(), projected, elapsed)
         val cue = ProactiveContentPolicy.continuity(projected, recent)
-        val generated = if (cue.isNotEmpty()) {
+        val gentle = tone == ProactiveTone.GENTLE || tone == ProactiveTone.BUSY
+        val generated = if (occasion == null && !gentle && cue.isNotEmpty() && !lowDisturbance) {
             val prompt = characterReplyAssembler.assemble(
                 baseSystem = config.prompts.system,
                 userId = userId,
@@ -117,7 +141,7 @@ class ProactiveMessageWorker @AssistedInject constructor(
                 includeTemperament = false
             )
             if (activeUser() != userId || settingsManager.localModelIdFlow.first() != selection ||
-                !settingsManager.isNotificationEnabled()
+                !settingsManager.isNotificationEnabled() || settingsManager.isConversationMuted(userId, companionId)
             ) return Result.success()
             val opening = buildString {
                 if (custom != null) {
@@ -125,11 +149,15 @@ class ProactiveMessageWorker @AssistedInject constructor(
                         custom.personality, custom.behaviorRules ?: BehaviorRules.default(), custom.exampleDialogues
                     ))
                 }
+                appendLine(summary.guidance(continuing = false))
                 append(ProactiveMessageGuidance.opening(period, inner.relationshipStage, tone, decision, cue))
             }
             generate(prompt, opening)?.let { ProactiveContentPolicy.parseGenerated(it, used) }
         } else null
-        val dialogue = generated?.dialogue ?: ProactiveMessagePool.pick(companionId, period, used, tone, inner.relationshipStage)
+        val offline = summary.event + if (companionId == "xiaocan") "！" else "。"
+        val dialogue = occasion?.encouragement(companionId) ?: generated?.dialogue
+            ?: offline.takeIf { !gentle && it !in used }
+            ?: ProactiveMessagePool.pick(companionId, period, used, tone, inner.relationshipStage)
         val action = ActionContinuityPolicy.accept(generated?.action, inner.recentAction)
 
         // Generation can take minutes. A switch, new chat, edited character or quiet period invalidates the draft.
@@ -147,10 +175,12 @@ class ProactiveMessageWorker @AssistedInject constructor(
             if (sent < now || sent.toLocalDate() != now.toLocalDate() || ProactivePeriod.at(sent.hour) != period ||
                 rhythm.isRestingAt(sent.hourOfDay.toFloat()) || ProactiveEngine.isInQuietHours(sent.hourOfDay, start, end)
             ) return@withTransaction null
+            if (occasion != null && ConfirmedOccasion.find(database, userId, companionId, sent) != occasion) return@withTransaction null
+            if (activeUser() != userId || settingsManager.isConversationMuted(userId, companionId)) return@withTransaction null
             currentCoroutineContext().ensureActive()
             val timestamp = sent.toInstant().toEpochMilli()
             val message = Message(
-                id = "${timestamp}_proactive", userId = userId, companionId = companionId,
+                id = "${java.util.UUID.randomUUID()}_proactive", userId = userId, companionId = companionId,
                 role = MessageRole.ASSISTANT, content = dialogue, timestamp = timestamp,
                 action = action, origin = "proactive"
             )
@@ -162,7 +192,10 @@ class ProactiveMessageWorker @AssistedInject constructor(
             .putString("$key:proactive_date", today)
             .putInt("$key:proactive_count_today", sentToday + 1)
             .apply()
-        NotificationHelper.sendProactiveMessageNotification(applicationContext, config.name, dialogue, companionId)
+        if (activeUser() == userId && !settingsManager.isConversationMuted(userId, companionId)) {
+            val preview = if (occasion != null || custom != null) "给你留了一条消息" else dialogue
+            NotificationHelper.sendProactiveMessageNotification(applicationContext, settingsManager, config.name, preview, companionId)
+        }
         return Result.success()
     }
 

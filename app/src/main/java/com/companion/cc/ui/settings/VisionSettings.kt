@@ -10,6 +10,15 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.cc.BuildConfig
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -19,9 +28,14 @@ import com.companion.cc.ui.components.UtilitySection
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMTextField
+import com.companion.cc.ui.components.V9PMSwitch
 
 @Composable
 internal fun VisionApiConfigSection(
+    characterId: String?,
+    characterName: String?,
+    userId: String?,
+    viewModel: SettingsViewModel,
     mode: VisionServiceMode,
     isSelfHostedPaired: Boolean,
     pairingCode: String,
@@ -38,11 +52,29 @@ internal fun VisionApiConfigSection(
 ) {
     UtilitySection(title = "图片理解", icon = Icons.Default.Image) {
         Text(
-            "选择图片理解服务。自建服务器使用本机模型，单张图片通常需要 1-3 分钟。",
+            "服务选择适用于所有已授权角色。发送图片时，图片、附带文字及最近最多三条消息会交给所选服务，分析结果会用于云端对话。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(8.dp))
+        if (userId != null && characterId != null && characterName != null) {
+            key(userId, characterId) {
+                val allowed by remember(viewModel) { viewModel.visionAllowed(userId, characterId) }
+                    .collectAsStateWithLifecycle(initialValue = null)
+                val label = "允许「$characterName」理解图片"
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.weight(1f))
+                    V9PMSwitch(
+                        checked = allowed == true,
+                        enabled = allowed != null,
+                        onCheckedChange = { viewModel.setVisionAllowed(userId, characterId, it) },
+                        modifier = Modifier.semantics { contentDescription = label }
+                    )
+                }
+            }
+        } else {
+            Text("请选择角色后单独授权图片理解。")
+        }
+        UtilityDivider()
         SettingsSelectionRow(
             title = "Gemini",
             description = "使用 Gemini API Key 进行图片理解",
@@ -52,7 +84,7 @@ internal fun VisionApiConfigSection(
         UtilityDivider()
         SettingsSelectionRow(
             title = "我的视觉服务器",
-            description = if (isSelfHostedPaired) "已配对，可使用 Qwen2.5-VL 3B" else "首次使用需要一次性配对码",
+            description = BuildConfig.SELF_HOSTED_VISION_BASE_URL + if (isSelfHostedPaired) " · 已配对" else " · 需要一次性配对码",
             selected = mode == VisionServiceMode.SELF_HOSTED,
             onClick = { onModeChange(VisionServiceMode.SELF_HOSTED) }
         )
@@ -66,6 +98,7 @@ internal fun VisionApiConfigSection(
                 isSaved = isGeminiKeySaved
             )
         } else {
+            LaunchedEffect(isSelfHostedPaired) { if (isSelfHostedPaired) onPairingCodeChange("") }
             SelfHostedPairing(
                 paired = isSelfHostedPaired,
                 pairingCode = pairingCode,
@@ -81,7 +114,7 @@ internal fun VisionApiConfigSection(
             Text(
                 text = it,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isSelfHostedPaired) LocalVisualTheme.current.tokens.status.success else MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -99,7 +132,8 @@ private fun GeminiCredentials(
         onValueChange = onApiKeyChange,
         modifier = Modifier.fillMaxWidth(),
         label = "Gemini API Key",
-        placeholder = "粘贴您的 Gemini API Key",
+        placeholder = if (isSaved) "输入新密钥可替换" else "请粘贴密钥，原密钥无法读取时请重新配置",
+        visualTransformation = PasswordVisualTransformation(),
         leadingIcon = Icons.Default.Key
     )
     Spacer(Modifier.height(12.dp))
@@ -145,7 +179,7 @@ private fun SelfHostedPairing(
                 contentDescription = null,
                 tint = LocalVisualTheme.current.tokens.status.success
             )
-            Text("已连接到我的视觉服务器", color = LocalVisualTheme.current.tokens.status.success)
+            Text("已配对我的视觉服务器", color = LocalVisualTheme.current.tokens.status.success)
         }
         Spacer(Modifier.height(12.dp))
         V9PMActionButton(
@@ -161,6 +195,8 @@ private fun SelfHostedPairing(
             modifier = Modifier.fillMaxWidth(),
             label = "一次性配对码",
             placeholder = "在服务器终端生成后输入",
+            visualTransformation = PasswordVisualTransformation(),
+            enabled = !isPairing,
             leadingIcon = Icons.Default.Key
         )
         Spacer(Modifier.height(12.dp))

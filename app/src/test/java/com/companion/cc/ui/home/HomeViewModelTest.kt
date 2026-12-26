@@ -1,6 +1,7 @@
 package com.companion.cc.ui.home
 
 import com.companion.cc.MainDispatcherRule
+import com.companion.cc.data.local.ConversationPreferences
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.manager.OnlineStatusManager
@@ -51,9 +52,9 @@ class HomeViewModelTest {
         val settings = mock<com.companion.cc.data.local.SettingsManager>()
         whenever(settings.companionAvatarOverridesFlow).thenReturn(flowOf(emptyMap()))
         whenever(settings.localModelIdFlow).thenReturn(flowOf(null))
-        whenever(settings.conversationReadAtFlow("user-real", "muse")).thenReturn(flowOf(0L))
-        whenever(settings.conversationReadAtFlow("user-real", "custom-1")).thenReturn(flowOf(0L))
-        val vm = HomeViewModel(messages, users, onlineStatus, catalog, settings)
+        whenever(settings.conversationPreferences("user-real", "muse")).thenReturn(flowOf(ConversationPreferences(0)))
+        whenever(settings.conversationPreferences("user-real", "custom-1")).thenReturn(flowOf(ConversationPreferences(0)))
+        val vm = HomeViewModel(messages, users, onlineStatus, catalog, settings, mock())
 
         val job = vm.uiState.launchIn(this)
         advanceUntilIdle()
@@ -85,9 +86,9 @@ class HomeViewModelTest {
         val settings = mock<com.companion.cc.data.local.SettingsManager>()
         whenever(settings.companionAvatarOverridesFlow).thenReturn(flowOf(emptyMap()))
         whenever(settings.localModelIdFlow).thenReturn(flowOf(null))
-        whenever(settings.conversationReadAtFlow("user-real", "muse")).thenReturn(flowOf(0L))
-        whenever(settings.conversationReadAtFlow("user-real", "custom-1")).thenReturn(flowOf(0L))
-        val vm = HomeViewModel(messages, users, onlineStatus, catalog, settings)
+        whenever(settings.conversationPreferences("user-real", "muse")).thenReturn(flowOf(ConversationPreferences(0)))
+        whenever(settings.conversationPreferences("user-real", "custom-1")).thenReturn(flowOf(ConversationPreferences(0)))
+        val vm = HomeViewModel(messages, users, onlineStatus, catalog, settings, mock())
         val job = vm.uiState.launchIn(this)
         advanceUntilIdle()
 
@@ -117,6 +118,48 @@ class HomeViewModelTest {
         assertEquals(emptyList<HomeCharacterItem>(), rows.homeSearchResults("unknown"))
     }
 
+    @Test fun `pinning outlasts new replies and switching account clears old rows`() = runTest(main.dispatcher) {
+        val catalog = mock<CharacterCatalog>()
+        val users = mock<CurrentUserProvider>()
+        val messages = mock<MessageRepository>()
+        val online = mock<OnlineStatusManager>()
+        val settings = mock<com.companion.cc.data.local.SettingsManager>()
+        val user = MutableStateFlow("user-real")
+        val pin = MutableStateFlow(ConversationPreferences(0, pinned = true, muted = true))
+        whenever(users.userId).thenReturn(user)
+        whenever(online.onlineCompanions).thenReturn(MutableStateFlow(emptySet()))
+        whenever(catalog.observeCharacters()).thenReturn(flowOf(listOf(TestCharacters.customChat("one"), TestCharacters.muse())))
+        whenever(settings.companionAvatarOverridesFlow).thenReturn(flowOf(emptyMap()))
+        whenever(settings.localModelIdFlow).thenReturn(flowOf(null))
+        whenever(settings.conversationPreferences("user-real", "muse")).thenReturn(pin)
+        whenever(settings.conversationPreferences("user-real", "one")).thenReturn(flowOf(ConversationPreferences(0)))
+        whenever(settings.conversationPreferences("other", "muse")).thenReturn(flowOf(ConversationPreferences(0)))
+        whenever(messages.observeLatestMessage("user-real", "one")).thenReturn(flowOf(TestMessages.message("one", 30)))
+        whenever(messages.observeLatestMessage("user-real", "muse")).thenReturn(flowOf(TestMessages.message("muse", 10)))
+        whenever(messages.observeLatestMessage("other", "muse")).thenReturn(flowOf(null))
+        val vm = HomeViewModel(messages, users, online, catalog, settings, mock())
+        val job = vm.uiState.launchIn(this)
+        fun items() = (vm.uiState.value as HomeUiState.Content).items
+        advanceUntilIdle()
+        assertEquals("muse", items().first().character.id)
+        assertEquals(true, items().first().muted)
+        pin.value = ConversationPreferences(0)
+        advanceUntilIdle()
+        assertEquals("one", items().first().character.id)
+        user.value = "other"
+        advanceUntilIdle()
+        assertEquals("muse", items().single().character.id)
+        assertEquals(null, items().single().lastMessage)
+        job.cancel()
+    }
+    @Test fun `history matches exclude unread foreign and removed character rows`() {
+        val muse = HomeCharacterItem(TestCharacters.muse(), null, true, readAt = 10)
+        val visible = TestMessages.message("muse", 9L)
+        val result = HomeUiState.Content("user-real", listOf(muse)).visibleMatches(listOf(
+            visible, visible.copy(timestamp = 20), visible.copy(userId = "other"), visible.copy(companionId = "deleted")
+        ))
+        assertEquals(listOf(MessageMatch(muse.character, visible)), result)
+    }
     @Test
     fun `recent message labels distinguish midnight and previous years`() {
         val zone = java.time.ZoneId.of("Asia/Shanghai")

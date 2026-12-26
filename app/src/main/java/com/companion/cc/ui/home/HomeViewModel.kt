@@ -2,7 +2,9 @@ package com.companion.cc.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.domain.character.CharacterCatalog
+import com.companion.cc.domain.character.CompanionLifeService
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.manager.OnlineStatusManager
 import com.companion.cc.domain.model.ChatCharacter
@@ -10,31 +12,28 @@ import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.domain.repository.MessageRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import java.time.LocalDateTime
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * Home 页面 UI 状态
- */
 sealed interface HomeUiState {
     data object Loading : HomeUiState
-    data class Content(val items: List<HomeCharacterItem>) : HomeUiState
+    data class Content(val userId: String, val items: List<HomeCharacterItem>) : HomeUiState
     data class Failure(val message: String) : HomeUiState
 }
 
-/**
- * Home 页面角色项
- */
 data class HomeCharacterItem(
     val character: ChatCharacter,
     val lastMessage: Message?,
     val isOnline: Boolean,
     val hasUnreadMessage: Boolean = false,
+    val pinned: Boolean = false,
+    val muted: Boolean = false,
+    val readAt: Long = 0
 )
 
 internal fun List<HomeCharacterItem>.homeSearchResults(query: String?): List<HomeCharacterItem> {
@@ -47,128 +46,86 @@ internal fun List<HomeCharacterItem>.homeSearchResults(query: String?): List<Hom
 }
 
 internal fun hasUnreadAssistantMessage(message: Message?, readAt: Long): Boolean =
-    message?.role == MessageRole.ASSISTANT &&
-        message.timestamp > readAt
+    message?.role == MessageRole.ASSISTANT && message.timestamp > readAt
 
-/**
- * Home 页面 ViewModel
- *
- * 响应式目录投影：从 CharacterCatalog 获取所有角色，
- * 结合每个角色的最新消息和在线状态，生成排序后的 UI 状态
- */
+internal data class MessageMatch(val character: ChatCharacter, val message: Message)
+
+internal fun HomeUiState.Content.visibleMatches(matches: List<Message>): List<MessageMatch> {
+    val byId = items.associateBy { it.character.id }
+    return matches.mapNotNull { message ->
+        val row = byId[message.companionId] ?: return@mapNotNull null
+        if (message.userId != userId || hasUnreadAssistantMessage(message, row.readAt)) null
+        else MessageMatch(row.character, message)
+    }
+}
+
 @HiltViewModel
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel @Inject constructor(
     private val messageRepository: MessageRepository,
     private val currentUserProvider: CurrentUserProvider,
-    val onlineStatusManager: OnlineStatusManager,
+    private val onlineStatusManager: OnlineStatusManager,
     private val characterCatalog: CharacterCatalog,
-    private val settingsManager: com.companion.cc.data.local.SettingsManager,
+    private val settingsManager: SettingsManager,
+    private val life: CompanionLifeService
 ) : ViewModel() {
-
-    fun markConversationRead(companionId: String) {
-        val lastMessage = (uiState.value as? HomeUiState.Content)
-            ?.items
-            ?.firstOrNull { it.character.id == companionId }
-            ?.lastMessage
+    internal fun markConversationRead(userId: String, companionId: String) {
+        val state = uiState.value as? HomeUiState.Content ?: return
+        if (state.userId != userId) return
+        val last = state.items.firstOrNull { it.character.id == companionId }?.lastMessage ?: return
         viewModelScope.launch {
-            val userId = currentUserProvider.requireUserId()
-            settingsManager.saveConversationReadAt(
-                userId = userId,
-                companionId = companionId,
-                // 以打开时刻为准，避免点击后异步回复恰好落库导致旧的“新消息”状态残留。
-                timestamp = maxOf(lastMessage?.timestamp ?: 0L, System.currentTimeMillis())
-            )
+            if (currentUserProvider.requireUserId() == userId) {
+                settingsManager.saveConversationReadAt(userId, companionId, last.timestamp)
+            }
         }
     }
 
-    /**
-     * Home UI 状态
-     *
-     * 实现响应式投影：
-     * 1. 从 CharacterCatalog 获取所有角色（内置+自定义）
-     * 2. 为每个角色获取最新消息
-     * 3. 结合在线状态
-     * 4. 按最新消息时间倒序排序
-     */
-    val uiState: StateFlow<HomeUiState> = combine(
-        currentUserProvider.userId,
-        characterCatalog.observeCharacters(),
-        onlineStatusManager.onlineCompanions,
-    ) { userId, characters, online -> Triple(userId, characters, online) }
-        .flatMapLatest { (userId, characters, online) ->
-            if (userId.isBlank()) {
-                flowOf(HomeUiState.Loading)
-            } else if (characters.isEmpty()) {
-                flowOf(HomeUiState.Content(emptyList()))
-            } else {
-                // 为每个角色获取最新消息，并结合成 HomeCharacterItem
-                combine(characters.map { character ->
-                    combine(
-                        messageRepository.observeLatestMessage(userId, character.id),
-                        settingsManager.conversationReadAtFlow(userId, character.id)
-                    ) { lastMessage, readAt ->
-                            HomeCharacterItem(
-                                character = character,
-                                lastMessage = lastMessage,
-                                hasUnreadMessage = hasUnreadAssistantMessage(lastMessage, readAt),
-                                // 在线 = 显式标记 或 5 分钟内活跃 或 内置角色常驻在线（V7 伴侣语义：AI 永远"在"）
-                                isOnline = online.contains(character.id)
-                                    || character.id in setOf("xiaocan", "muse")
-                                    || (lastMessage?.timestamp?.let {
-                                        System.currentTimeMillis() - it < 5 * 60 * 1000L
-                                    } ?: false)
-                            )
-                    }
-                }) { items ->
-                    // 按最新消息时间倒序排序（没有消息的排在最后）
-                    HomeUiState.Content(
-                        items.sortedByDescending { it.lastMessage?.timestamp ?: Long.MIN_VALUE }
-                    )
-                }
+    internal fun update(userId: String, character: String, pinned: Boolean? = null, muted: Boolean? = null) {
+        viewModelScope.launch {
+            if (currentUserProvider.requireUserId() == userId) {
+                settingsManager.updateConversation(userId, character, pinned, muted)
             }
         }
-        .catch { error ->
-            emit(HomeUiState.Failure(error.message ?: "加载失败"))
-        }
-        .stateIn(
-            scope = viewModelScope,
-            // V7：Lazily 常驻内存——切 Tab 回来直接显示缓存数据，不再闪 Loading
-            started = SharingStarted.Lazily,
-            initialValue = HomeUiState.Loading
-        )
+    }
+
+    internal suspend fun search(state: HomeUiState.Content, query: String): List<MessageMatch> {
+        if (query.isBlank()) return emptyList()
+        val matches = messageRepository.searchMessagesOnce(state.userId, null, query.trim(), limit = 40)
+        return if (currentUserProvider.requireUserId() == state.userId) state.visibleMatches(matches) else emptyList()
+    }
+
+    internal suspend fun today(userId: String, characterId: String, now: LocalDateTime) = withContext(Dispatchers.IO) {
+        life.summary(userId, characterId, now)
+    }
+
+    val uiState: StateFlow<HomeUiState> = currentUserProvider.userId.flatMapLatest { userId ->
+        characterCatalog.observeCharacters().flatMapLatest catalogScope@{ catalog ->
+            val characters = catalog.filter { it !is ChatCharacter.Custom || it.userId == userId }
+            if (characters.isEmpty()) return@catalogScope flowOf(HomeUiState.Content(userId, emptyList()))
+            val rows = combine(characters.map { character ->
+                combine(
+                    messageRepository.observeLatestMessage(userId, character.id),
+                    settingsManager.conversationPreferences(userId, character.id)
+                ) { message, prefs ->
+                    HomeCharacterItem(character, message, false, hasUnreadAssistantMessage(message, prefs.readAt),
+                        prefs.pinned, prefs.muted, prefs.readAt)
+                }
+            }) { items -> items.sortedWith(compareByDescending<HomeCharacterItem> { it.pinned }
+                .thenByDescending { it.lastMessage?.timestamp ?: Long.MIN_VALUE }) }
+            // Presence changes must not tear down all Room/DataStore subscriptions.
+            combine(rows, onlineStatusManager.onlineCompanions) { items, online ->
+                val recent = System.currentTimeMillis() - 5 * 60 * 1000L
+                HomeUiState.Content(userId, items.map {
+                    it.copy(isOnline = it.character.id in online || it.character.isBuiltIn() ||
+                        (it.lastMessage?.timestamp ?: 0) > recent)
+                })
+            }
+        }.map<HomeUiState.Content, HomeUiState> { it }
+            .onStart { emit(HomeUiState.Loading) }
+            .catch { emit(HomeUiState.Failure("消息加载失败，请重新打开消息页。")) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), HomeUiState.Loading)
 
     internal val isLocalModel = settingsManager.localModelIdFlow.map { it != null }.distinctUntilChanged()
-    val avatarOverrides: StateFlow<Map<String, String>> = settingsManager.companionAvatarOverridesFlow
-        .stateIn(scope = viewModelScope, started = SharingStarted.Lazily, initialValue = emptyMap())
-
-    suspend fun getUserId(): String {
-        return currentUserProvider.requireUserId()
-    }
-
-    private var prewarmJob: Job? = null
-    private val prewarmedCompanions = mutableSetOf<String>()
-
-    fun prewarmMessageCaches(items: List<HomeCharacterItem>) {
-        val companionIds = items.mapTo(linkedSetOf()) { it.character.id }
-        if (companionIds.isEmpty()) return
-        prewarmJob?.cancel()
-        prewarmJob = viewModelScope.launch {
-            val userId = getUserId()
-            companionIds.forEach { cid ->
-                currentCoroutineContext().ensureActive()
-                val cacheKey = com.companion.cc.domain.character.CharacterSessionCaches.messageKey(userId, cid)
-                if (cid in prewarmedCompanions || com.companion.cc.domain.character.CharacterSessionCaches.messages[cacheKey] != null) {
-                    prewarmedCompanions += cid
-                    return@forEach
-                }
-                runCatching {
-                    messageRepository.getMessages(userId, cid).first()
-                }.getOrNull()?.let { list ->
-                    com.companion.cc.domain.character.CharacterSessionCaches.messages[cacheKey] = list
-                    prewarmedCompanions += cid
-                }
-            }
-        }
-    }
+    val avatarOverrides = settingsManager.companionAvatarOverridesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 }

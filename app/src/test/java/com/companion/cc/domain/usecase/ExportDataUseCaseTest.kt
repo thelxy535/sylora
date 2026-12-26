@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -21,21 +23,18 @@ class ExportDataUseCaseTest {
     @Test
     fun exportIncludesFormalMemoryForEveryMessageCompanion() = runTest {
         whenever(settings.userIdFlow).thenReturn(flowOf("user-1"))
-        whenever(settings.apiKeyFlow).thenReturn(flowOf(""))
         whenever(settings.baseUrlFlow).thenReturn(flowOf("https://example.test"))
         whenever(settings.modelFlow).thenReturn(flowOf("model"))
         whenever(memoryCapsules.scopesForUser("user-1")).thenReturn(emptyList())
-        whenever(repository.getAllMessages("user-1")).thenReturn(
-            flowOf(
-                listOf(
-                    com.companion.cc.domain.model.Message(
-                        id = "message-1",
-                        userId = "user-1",
-                        companionId = "xiaocan",
-                        role = com.companion.cc.domain.model.MessageRole.USER,
-                        content = "hello",
-                        timestamp = 1L
-                    )
+        whenever(repository.backupMessages("user-1")).thenReturn(
+            listOf(
+                com.companion.cc.domain.model.Message(
+                    id = "message-1",
+                    userId = "user-1",
+                    companionId = "xiaocan",
+                    role = com.companion.cc.domain.model.MessageRole.USER,
+                    content = "hello",
+                    timestamp = 1L
                 )
             )
         )
@@ -57,21 +56,23 @@ class ExportDataUseCaseTest {
             "user:user-1:companion:xiaocan",
             payload.memoryCapsules.single().scopeKey
         )
+        assertEquals("", payload.settings.baseURL)
+        assertEquals("", payload.settings.model)
     }
 
     @Test
-    fun exportDoesNotIncludeApiKey() = runTest {
+    fun exportNeverWritesApiKeyOrOtherCredentials() = runTest {
         whenever(settings.userIdFlow).thenReturn(flowOf("user-1"))
         whenever(settings.apiKeyFlow).thenReturn(flowOf("secret-api-key"))
         whenever(settings.baseUrlFlow).thenReturn(flowOf("https://example.test"))
         whenever(settings.modelFlow).thenReturn(flowOf("model"))
         whenever(memoryCapsules.scopesForUser("user-1")).thenReturn(emptyList())
-        whenever(repository.getAllMessages("user-1")).thenReturn(flowOf(emptyList()))
+        whenever(repository.backupMessages("user-1")).thenReturn(emptyList())
         whenever(characters.getCharactersByUser("user-1")).thenReturn(flowOf(emptyList()))
 
         val export = useCase()
-        val payload = Json.decodeFromString(ExportData.serializer(), export)
-
-        assertEquals("", payload.settings.apiKey)
+        assertFalse(export.contains("secret-api-key"))
+        assertFalse(export.contains("apiKey"))
+        assertFalse(export.contains("https://example.test"))
     }
 }

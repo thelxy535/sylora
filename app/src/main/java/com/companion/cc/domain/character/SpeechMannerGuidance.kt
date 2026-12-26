@@ -10,6 +10,14 @@ import com.companion.cc.domain.model.naturalDescription
 
 /** Converts character configuration into flexible speech texture, never fixed lines. */
 object SpeechMannerGuidance {
+    internal fun builtIn(id: String): String = when (id) {
+        "muse" -> "缪斯：先给判断，短句，字词准确，偶尔一本正经地说冷笑话；聊推理才顺着线索多说。" +
+            "不撒娇索宠。分歧时点出具体不同意的地方，留一点停顿；自己错了就直说，不讥讽人。"
+        "xiaocan" -> "小璨：先接住情绪，再用一个鲜活的感官细节，短句连起来说；偶尔夸张比喻或自嘲，不刷语气词。" +
+            "昵称要对方接受。分歧时先听清顾虑，再温和说出自己的底线，不靠玩笑糊弄。"
+        else -> ""
+    }
+
     fun build(
         personality: PersonalityTraits,
         rules: BehaviorRules,
@@ -24,10 +32,18 @@ object SpeechMannerGuidance {
             lines += "整体表达更外向有活气，愿意把细节和联想到的小事带进来"
         }
         when (rules.responseStyle) {
-            ResponseStyle.PLAYFUL -> lines += "语气活泼，可以有轻微调侃或俏皮感，但别每句都卖萌"
-            ResponseStyle.SERIOUS, ResponseStyle.PROFESSIONAL -> lines += "语气稳一点，先说真正想说的，不用堆热情"
-            ResponseStyle.ROMANTIC -> lines += "语气柔和亲近，但保留一点自然含蓄，不写成情话模板"
-            else -> Unit
+            ResponseStyle.PLAYFUL -> lines += "语气活泼，短句接小转折，偶尔把日常小事说得夸张有趣，不拿对方开涮"
+            ResponseStyle.SERIOUS, ResponseStyle.PROFESSIONAL -> lines += "用准确的名词和动词，先说判断再给依据；少开玩笑，不堆热情"
+            ResponseStyle.ROMANTIC -> lines += "语气柔和含蓄，用一个具体意象代替情话；玩笑点到为止，别擅自用昵称"
+            ResponseStyle.CASUAL -> lines += "说家常话，偶尔省略主语、顺手自嘲，不用段子收尾"
+            ResponseStyle.FRIENDLY -> lines += "先接住一个具体细节，再说自己的感受；偶尔轻松打趣，不替对方下结论"
+        }
+        if (custom[CharacterNuanceKeys.CONFLICT_STYLE].isNullOrBlank()) {
+            lines += when {
+                personality.agreeableness >= 0.65f -> "意见不同先承认能理解的那一部分，再温和说清自己的边界，不盲从"
+                personality.extraversion <= 0.35f -> "意见不同时可以停一下，用一句话说清顾虑，不靠消失惩罚对方"
+                else -> "有分歧就直说具体分歧和理由，对事不对人；说错了主动修正"
+            }
         }
         when (rules.formalityLevel) {
             FormalityLevel.VERY_FORMAL, FormalityLevel.FORMAL -> lines += "用词相对完整有分寸，避免过度网络化"

@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.domain.manager.bearerAuthorization
+import com.companion.cc.domain.manager.normalizeApiBaseUrl
 import com.companion.cc.domain.model.VisionAnalysis
 import com.companion.cc.domain.model.VisionError
 import com.companion.cc.domain.vision.VisionProvider
@@ -12,6 +14,7 @@ import com.companion.cc.util.Logger
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -41,9 +44,9 @@ class OpenAIVisionProvider @Inject constructor(
     override val maxImageSize: Long = 20 * 1024 * 1024  // 20MB
 
     override suspend fun isAvailable(): Boolean {
-        val apiKey = settingsManager.apiKeyFlow.first()
-        val baseUrl = settingsManager.baseUrlFlow.first()
-        return !apiKey.isNullOrBlank() && baseUrl.isNotBlank()
+        if (settingsManager.localModelIdFlow.first() != null) return false
+        val config = settingsManager.cloudConfigFlow.first()
+        return !config.apiKey.isNullOrBlank() && config.baseUrl.isNotBlank()
     }
 
     override suspend fun analyzeImage(
@@ -51,13 +54,10 @@ class OpenAIVisionProvider @Inject constructor(
         userText: String,
         conversationContext: List<String>
     ): VisionAnalysis = withContext(Dispatchers.IO) {
-        val apiKey = settingsManager.apiKeyFlow.first()
-            ?: throw VisionError.ApiError("API Key 未配置")
-        val baseUrl = settingsManager.baseUrlFlow.first().trimEnd('/')
-
-        if (apiKey.isBlank()) {
-            throw VisionError.ApiError("API Key 未配置")
-        }
+        check(settingsManager.localModelIdFlow.first() == null) { "本机模型不发送图片" }
+        val config = settingsManager.cloudConfigFlow.first()
+        val baseUrl = normalizeApiBaseUrl(config.baseUrl)
+        val authorization = bearerAuthorization(config.apiKey)
 
         try {
             // 1. 将图片转换为 Base64
@@ -68,7 +68,7 @@ class OpenAIVisionProvider @Inject constructor(
 
             // 3. 构建请求
             val request = VisionRequest(
-                model = "gpt-4-vision-preview",  // 或 "gpt-4-turbo" (2024年后支持视觉)
+                model = config.model,
                 messages = listOf(
                     VisionMessage(
                         role = "user",
@@ -90,26 +90,23 @@ class OpenAIVisionProvider @Inject constructor(
 
             val httpRequest = Request.Builder()
                 .url("$baseUrl/chat/completions")
-                .header("Authorization", "Bearer $apiKey")
+                .header("Authorization", authorization)
                 .header("Content-Type", "application/json")
                 .post(requestBody)
                 .build()
 
             // 4. 执行请求
-            val response = okHttpClient.newBuilder()
-                .readTimeout(60, TimeUnit.SECONDS)  // 视觉模型响应较慢
+            if (settingsManager.localModelIdFlow.first() != null) throw VisionError.ApiError("本机模型不发送图片")
+            val responseBody = okHttpClient.newBuilder()
+                .readTimeout(60, TimeUnit.SECONDS)
                 .build()
                 .newCall(httpRequest)
-                .execute()
-
-            if (!response.isSuccessful) {
-                Logger.e("OpenAIVisionProvider", "API 请求失败: ${response.code}")
-                throw VisionError.ApiError("视觉模型调用失败: ${response.code}", response.code.toString())
-            }
-
-            // 5. 解析响应
-            val responseBody = response.body?.string()
-                ?: throw VisionError.ApiError("响应为空")
+                .execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw VisionError.ApiError("视觉模型调用失败: ${response.code}", response.code.toString())
+                    }
+                    response.body?.string() ?: throw VisionError.ApiError("响应为空")
+                }
 
             val visionResponse = gson.fromJson(responseBody, VisionResponse::class.java)
             val rawAnalysis = visionResponse.choices.firstOrNull()?.message?.content
@@ -120,9 +117,11 @@ class OpenAIVisionProvider @Inject constructor(
 
         } catch (e: VisionError) {
             throw e
-        } catch (e: Exception) {
-            Logger.e("OpenAIVisionProvider", "视觉理解失败", e)
-            throw VisionError.Unknown("图片理解失败: ${e.message}", e)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Logger.e("OpenAIVisionProvider", "视觉理解失败")
+            throw VisionError.Unknown("图片理解失败，请检查模型和服务配置。")
         }
     }
 

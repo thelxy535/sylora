@@ -1,6 +1,7 @@
 package com.companion.cc.domain.manager
 
 import android.content.Context
+import com.companion.cc.domain.character.SpeechMannerGuidance
 import com.companion.cc.domain.usecase.MuseMoodState
 import com.companion.cc.domain.usecase.XiaoCanMoodState
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -53,7 +54,7 @@ class SystemPromptManager @Inject constructor(
                 buildXiaoCanPrompt(template, state, memoryContext, specialMode)
             }
             else -> template
-        }
+        } + "\n" + SpeechMannerGuidance.builtIn(companionId) + "先接当前话题，不用反问收尾，不编造共同经历。"
     }
 
     private fun buildMusePrompt(
@@ -117,7 +118,7 @@ $template
 
     companion object {
         private const val MUSE_MODE_VERBOSE = "\n\n【话痨模式】用户在询问你的观点或讨论深度话题。解除字数限制，详细展开，不要客气。"
-        private const val MUSE_MODE_COLD = "\n\n【冷淡模式】用户在敷衍你。只需1-2字回复，表达你的不满。"
+        private const val MUSE_MODE_COLD = "\n\n【冷淡模式】可以只简短回应，别把对方的沉默认定为敷衍。"
         private const val MUSE_MODE_NORMAL = ""
 
         private const val XIAOCAN_MODE_CARE = "\n\n【关心模式】用户情绪不佳或自我否定。用温暖但认真的语气表达关心，可以说长一点。"

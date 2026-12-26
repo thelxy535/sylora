@@ -29,7 +29,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -37,11 +36,12 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.domain.model.MessagesByDate
 import com.companion.cc.domain.memory.GraphSnapshot
-import com.companion.cc.data.local.entity.MemoryNodeEntity
 import com.companion.cc.ui.theme.GlassDialogSurface
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMChoiceRow
@@ -71,12 +71,34 @@ fun MemoryTreeScreen(
     onNavigateToDetail: (String) -> Unit = {},
     viewModel: MemoryTreeViewModel = hiltViewModel()
 ) {
+    val scope = hiltViewModel<MemoryScopeViewModel>()
+    val account by scope.account.collectAsStateWithLifecycle(initialValue = null)
+    val userId = account ?: return
+    key(userId, companionId) {
+        MemoryTreeContent(userId, companionId, onNavigateBack, onNavigateToReview, onNavigateToLibrary,
+            onNavigateToDetail, viewModel, scope)
+    }
+}
+
+@Composable
+private fun MemoryTreeContent(
+    userId: String, companionId: String, onNavigateBack: () -> Unit,
+    onNavigateToReview: () -> Unit, onNavigateToLibrary: () -> Unit, onNavigateToDetail: (String) -> Unit,
+    viewModel: MemoryTreeViewModel, owner: MemoryScopeViewModel
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val messagesByDate by viewModel.messagesByDate.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val totalMessages by viewModel.totalMessages.collectAsState()
     val totalDays by viewModel.totalDays.collectAsState()
+    val snapshot by viewModel.graph.collectAsState()
+    val scopeKey = remember { MemoryScopeKey.forCharacter(userId, companionId) }
+    val inScope = remember(messagesByDate, snapshot) {
+        (snapshot == null || snapshot?.query?.scopeKey == scopeKey) && messagesByDate.all { day ->
+            day.messages.all { it.userId == userId && it.companionId == companionId && !it.origin.startsWith("branch:") }
+        }
+    }
 
     var showSearchDialog by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
@@ -96,11 +118,9 @@ fun MemoryTreeScreen(
 
     // 监听生命周期，每次页面恢复（RESUMED）时重新加载数据
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, viewModel, companionId, userId) {
         val observer = LifecycleEventObserver { _, event ->
-            android.util.Log.d("MemoryTreeScreen", "生命周期事件: $event")
             if (event == Lifecycle.Event.ON_RESUME) {
-                android.util.Log.d("MemoryTreeScreen", "页面恢复，重新加载消息")
                 viewModel.loadMessages(companionId)
             }
         }
@@ -110,20 +130,27 @@ fun MemoryTreeScreen(
         }
     }
 
+    if (!inScope) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            V9PMTopBar(title = { Text("记忆树") }, onNavigateBack = onNavigateBack)
+            if (isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else V9PMActionButton("重新加载", { viewModel.loadMessages(companionId) })
+        }
+        return
+    }
+    val ids = remember(snapshot) { snapshot?.nodes.orEmpty().map { it.id } }
+    val visibility = if (ids.isEmpty()) null else key(ids) {
+        remember { owner.visibleNodes(userId, companionId, ids) }.collectAsStateWithLifecycle(initialValue = null).value
+    }
+    val graph = remember(snapshot, visibility) {
+        (visibility as? MemoryScopeViewModel.Visibility.Current)?.let { snapshot?.visibleGraph(it.ids) }
+    }
+
     Scaffold(
         modifier = Modifier.auroraScreenBackground(LocalVisualTheme.current.tokens.backdrop.isDark),
         topBar = {
             V9PMTopBar(
-                title = {
-                    Column {
-                        Text("记忆树", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "$totalMessages 条消息 · $totalDays 天",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
+                title = { Text("记忆树", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
                 onNavigateBack = onNavigateBack,
                 actions = listOf(
                     SceneTopBarAction(Icons.Default.Search, "搜索", { showSearchDialog = true }),
@@ -144,15 +171,6 @@ fun MemoryTreeScreen(
                 .padding(padding)
                 .navigationBarsPadding()
         ) {
-            MemoryTreeShortcuts(
-                selectedFilterLabel = selectedFilterLabel,
-                onOpenLibrary = onNavigateToLibrary,
-                onOpenReview = onNavigateToReview,
-                onOpenFilter = {
-                    showMoreMenu = false
-                    showFilterMenu = true
-                }
-            )
             val wideLabels = with(LocalDensity.current) { MaterialTheme.typography.labelLarge.fontSize.toDp() > 18.dp }
             val modeLayout = if (wideLabels) Modifier.horizontalScroll(rememberScrollState()) else Modifier
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).then(modeLayout),
@@ -174,15 +192,24 @@ fun MemoryTreeScreen(
                 }
             }
             Divider(color = MaterialTheme.colorScheme.outlineVariant, thickness = .5.dp)
+            if (viewMode == MemoryTreeMode.RECORDS) {
+                TextButton(onClick = { showFilterMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.FilterList, null)
+                    Text("筛选 · $selectedFilterLabel", Modifier.padding(horizontal = 8.dp))
+                }
+            }
 
             when {
-                isLoading -> Box(
+                isLoading || (viewMode != MemoryTreeMode.RECORDS && ids.isNotEmpty() && visibility == null) -> Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator()
+                }
+                viewMode != MemoryTreeMode.RECORDS && visibility == MemoryScopeViewModel.Visibility.Error -> {
+                    Text("暂时看不到这些回忆，请稍后再试。", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
                 }
                 messagesByDate.isEmpty() && viewMode == MemoryTreeMode.RECORDS -> Box(
                     modifier = Modifier
@@ -197,12 +224,12 @@ fun MemoryTreeScreen(
                 }
                 else -> when (viewMode) {
                     MemoryTreeMode.GRAPH -> MemoryGraphView(
-                        graph = viewModel.graph.collectAsState().value,
+                        graph = graph,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         onNodeClick = onNavigateToDetail
                     )
                     MemoryTreeMode.TIMELINE -> MemoryTimelineView(
-                        graph = viewModel.graph.collectAsState().value,
+                        graph = graph,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         onNodeClick = onNavigateToDetail
                     )
@@ -248,6 +275,7 @@ fun MemoryTreeScreen(
         SearchDialog(
             onSearch = { query ->
                 viewModel.searchMessages(query)
+                viewMode = MemoryTreeMode.RECORDS
                 showSearchDialog = false
             },
             onDismiss = { showSearchDialog = false }
@@ -333,6 +361,14 @@ fun MemoryTreeScreen(
             title = "记忆操作",
             onDismiss = { showMoreMenu = false }
         ) {
+            MemoryTreeActionItem(Icons.Default.MenuBook, "记忆库", onClick = {
+                showMoreMenu = false
+                onNavigateToLibrary()
+            })
+            MemoryTreeActionItem(Icons.Default.Inbox, "记忆偏好与确认", onClick = {
+                showMoreMenu = false
+                onNavigateToReview()
+            })
             MemoryTreeActionItem(
                 icon = Icons.Default.BarChart,
                 label = "记忆统计",
@@ -390,71 +426,13 @@ fun MemoryTreeScreen(
     }
 }
 
-@Composable
-private fun MemoryTreeShortcuts(
-    selectedFilterLabel: String,
-    onOpenLibrary: () -> Unit,
-    onOpenReview: () -> Unit,
-    onOpenFilter: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        MemoryTreeShortcut(
-            icon = Icons.Default.MenuBook,
-            label = "记忆库",
-            onClick = onOpenLibrary,
-            modifier = Modifier.weight(1f)
-        )
-        MemoryTreeShortcut(
-            icon = Icons.Default.Verified,
-            label = "待审核",
-            onClick = onOpenReview,
-            modifier = Modifier.weight(1f)
-        )
-        MemoryTreeShortcut(
-            icon = Icons.Default.FilterList,
-            label = "筛选 · $selectedFilterLabel",
-            onClick = onOpenFilter,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun MemoryTreeShortcut(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val visualTheme = LocalVisualTheme.current
-    Column(
-        modifier = modifier
-            .pressableV5(
-                onClick = onClick,
-                isNight = visualTheme.tokens.backdrop.isDark
-            )
-            .padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+internal fun GraphSnapshot.visibleGraph(visible: Set<String>): GraphSnapshot {
+    if (nodes.all { it.id in visible }) return this
+    return copy(
+        nodes = nodes.filter { it.id in visible },
+        edges = edges.filter { it.fromNodeId in visible && it.toNodeId in visible },
+        roots = roots.filter { it in visible }, orphans = orphans.filter { it in visible }
+    )
 }
 
 @Composable
@@ -477,7 +455,7 @@ private fun MemoryTreeActionPopup(
         GlassDialogSurface(
             modifier = Modifier.width(224.dp)
         ) {
-            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
                 Text(
                     text = title,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -508,6 +486,7 @@ private fun MemoryTreeActionItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .pressableV5(
                 onClick = onClick,
                 isNight = visualTheme.tokens.backdrop.isDark
@@ -830,6 +809,7 @@ private fun SearchDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -930,6 +910,7 @@ private fun ImportMemoryDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

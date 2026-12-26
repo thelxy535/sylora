@@ -67,7 +67,10 @@ class CommitmentRepository @Inject constructor(
         context?.let { appContext ->
             val request = OneTimeWorkRequestBuilder<ScheduleWorker>()
                 .setInitialDelay((dueAt - now).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
-                .setInputData(workDataOf(ScheduleWorker.KEY_CHARACTER_ID to characterId))
+                .setInputData(workDataOf(
+                    ScheduleWorker.KEY_CHARACTER_ID to characterId,
+                    ScheduleWorker.KEY_USER_ID to userId
+                ))
                 .build()
             WorkManager.getInstance(appContext).enqueueUniqueWork(
                 "commitment:$id",

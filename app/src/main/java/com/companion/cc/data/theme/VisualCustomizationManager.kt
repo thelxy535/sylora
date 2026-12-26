@@ -50,13 +50,20 @@ class VisualCustomizationManager @Inject constructor(
             next
         }
 
+    internal suspend fun applyMaterial(style: String, opacity: Float?) = edits.withLock {
+        val serialized = opacity?.let { codec.encode(customizationFlow.first().copy(glassOpacity = it.coerceIn(.28f, .88f))) }
+        settingsManager.saveMaterialStyle(style, serialized)
+    }
+
     suspend fun replaceBackdrop(target: BackdropTarget, source: Uri): VisualCustomization =
         edits.withLock {
             val current = customizationFlow.first()
             // Once a private file is published, either commit its reference or discard it.
             withContext(NonCancellable + Dispatchers.IO) {
                 val staged = backdropStore.stage(source)
-                val next = current.withBackdrop(target, current.backdropFor(target).copy(
+                val previous = current.backdropFor(target)
+                val appearance = if (previous.kind == BackdropKind.IMAGE) previous else VisualBackdrop()
+                val next = current.withBackdrop(target, appearance.copy(
                     kind = BackdropKind.IMAGE,
                     managedImageReference = staged
                 ))
@@ -72,10 +79,7 @@ class VisualCustomizationManager @Inject constructor(
         }
 
     suspend fun clearBackdrop(target: BackdropTarget): VisualCustomization = update { current ->
-        current.withBackdrop(target, current.backdropFor(target).copy(
-            kind = BackdropKind.NONE,
-            managedImageReference = null
-        ))
+        current.withBackdrop(target, VisualBackdrop())
     }
 
     suspend fun reset(): VisualCustomization = update { VisualCustomization.default() }

@@ -14,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
@@ -36,6 +35,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.companion.cc.R
+import com.companion.cc.domain.inference.localInferenceWorkload
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.max
@@ -44,6 +45,10 @@ import kotlin.math.min
 // One field for the whole window. NavHost may keep two destinations alive during a transition.
 internal class FluxScene {
     var immersiveLayers by mutableIntStateOf(0)
+    var visibleCores by mutableIntStateOf(0)
+    var coreNanos by mutableLongStateOf(0L)
+    var elapsedNanos by mutableLongStateOf(0L)
+    var offset by mutableStateOf(Offset.Zero)
     var target = Offset.Zero
 }
 
@@ -78,9 +83,40 @@ internal fun Modifier.fluxTouch(scene: FluxScene): Modifier = pointerInput(scene
     } finally { scene.target = Offset.Zero }
 }
 
-private class FluxClock {
-    var elapsedNanos by mutableLongStateOf(0L)
-    var offset by mutableStateOf(Offset.Zero)
+/** Keep the expensive field frozen during inference; only the small core gets a slower tick. */
+@Composable
+internal fun RunFluxClock(scene: FluxScene, animate: Boolean) {
+    val cores = scene.visibleCores > 0
+    if (!animate && !cores) return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, scene, animate, cores) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var last = 0L
+            while (isActive) {
+                val busy = localInferenceWorkload.sessions.value > 0
+                if (busy && !cores) {
+                    localInferenceWorkload.sessions.first { it == 0 }
+                    last = 0L
+                    continue
+                }
+                val now = withFrameNanos { it }
+                if (last != 0L) {
+                    val elapsed = (now - last).coerceIn(0L, 120_000_000L)
+                    if (cores) scene.coreNanos += elapsed
+                    if (animate && !busy) {
+                        val delta = scene.target - scene.offset
+                        if (delta != Offset.Zero) {
+                            scene.offset = if (delta.getDistanceSquared() < 1e-7f) scene.target
+                                else scene.offset + delta * (elapsed * 3e-9f)
+                        }
+                        scene.elapsedNanos += elapsed
+                    }
+                }
+                last = now
+                delay(if (busy) 82L else 32L)
+            }
+        }
+    }
 }
 
 internal fun fluxArtwork(mode: String, dark: Boolean, immersive: Boolean): Int = when {
@@ -115,31 +151,8 @@ internal fun FluxField(scene: FluxScene, backdrop: BackdropSpec, route: VisualRo
         else -> if (backdrop.isDark) .16f else .22f
     }
     // Compounding full-strength highlights on quiet pages washes out secondary text.
-    val motionStrength = if (immersive || route == VisualRoute.HOME) intensity else intensity * intensity
-    val clock = remember(animate) { FluxClock() }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    if (animate) {
-        LaunchedEffect(clock, lifecycle, scene) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                var last = 0L
-                while (isActive) {
-                    val now = withFrameNanos { it }
-                    if (last != 0L) {
-                        val elapsed = (now - last).coerceIn(0L, 120_000_000L)
-                        val dt = elapsed * 1e-9f
-                        val delta = scene.target - clock.offset
-                        if (delta != Offset.Zero) {
-                            clock.offset = if (delta.getDistanceSquared() < 1e-7f) scene.target
-                                else clock.offset + delta * (dt * 3f)
-                        }
-                        clock.elapsedNanos += elapsed
-                    }
-                    last = now
-                    delay(32L)
-                }
-            }
-        }
-    }
+    val strength = if (immersive || route == VisualRoute.HOME) intensity else intensity * intensity
+    val motionStrength = strength * backdrop.motionScale
     Box(Modifier.fillMaxSize().background(backdrop.baseStart)) {
         AsyncImage(
             model = artwork, contentDescription = null, alpha = intensity, contentScale = FieldScale,
@@ -148,8 +161,8 @@ internal fun FluxField(scene: FluxScene, backdrop: BackdropSpec, route: VisualRo
                 // Keep the plate stationary between gestures. Only the optics tick.
                 scaleX = overscan
                 scaleY = scaleX
-                translationX = size.width * .012f * clock.offset.x
-                translationY = size.height * .009f * clock.offset.y
+                translationX = size.width * .012f * scene.offset.x
+                translationY = size.height * .009f * scene.offset.y
             } else Modifier)
         )
         if (animate) {
@@ -163,12 +176,12 @@ internal fun FluxField(scene: FluxScene, backdrop: BackdropSpec, route: VisualRo
                 val top = (h - height) * anchor + h * (overscan - 1f) * (anchor - .5f)
                 val motion = fieldMotion(artwork, immersive)
                 onDrawBehind {
-                    val shift = clock.offset
+                    val shift = scene.offset
                     val canvas = drawContext.canvas.nativeCanvas
                     val save = canvas.save()
                     canvas.translate(left + w * .012f * shift.x, top + h * .009f * shift.y)
                     canvas.scale(width / 1000f, height / 2000f)
-                    motion.draw(canvas, clock.elapsedNanos, motionStrength, shift)
+                    motion.draw(canvas, scene.elapsedNanos, motionStrength, shift)
                     canvas.restoreToCount(save)
                 }
             })

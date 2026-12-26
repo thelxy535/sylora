@@ -5,6 +5,11 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.repository.ChatHistoryRepository
+import com.companion.cc.domain.chat.ChatTurn
+import com.companion.cc.domain.chat.requestHistory
+import com.companion.cc.domain.model.CompleteMemoryContext
+import java.util.UUID
 import com.companion.cc.data.local.repository.MemoryCaptureResult
 import com.companion.cc.data.local.repository.MemoryCaptureSettings
 import com.companion.cc.data.local.repository.MemoryRepository
@@ -14,7 +19,6 @@ import com.companion.cc.di.ApplicationScope
 import com.companion.cc.domain.manager.*
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.character.CharacterCatalog
-import com.companion.cc.domain.character.CharacterVoiceResolver
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.CharacterSessionCaches
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
@@ -69,25 +73,7 @@ data class ActiveStreamState(
     val sequence: Long = 0L,
 )
 
-private sealed interface FailedChatRequest {
-    val userId: String
-    val companionId: String
-
-    data class Text(
-        override val userId: String,
-        override val companionId: String,
-        val content: String,
-        val persisted: Boolean
-    ) : FailedChatRequest
-
-    data class Image(
-        override val userId: String,
-        override val companionId: String,
-        val content: String,
-        val imageUri: Uri,
-        val userMessage: Message? = null
-    ) : FailedChatRequest
-}
+internal data class FailedDraft(val text: String, val image: String?, val isRevision: Boolean)
 
 /**
  * 完整集成版 ChatViewModel
@@ -107,6 +93,7 @@ class ChatViewModel @Inject constructor(
     private val streamSendMessageUseCase: StreamSendMessageUseCase,
     private val detectEmotionUseCase: DetectEmotionUseCase,
     private val messageRepository: MessageRepository,
+    private val history: ChatHistoryRepository,
     private val memoryManagementUseCase: MemoryManagementUseCase,
     private val memoryRepository: MemoryRepository,
     private val captureSettings: MemoryCaptureSettings,
@@ -118,7 +105,7 @@ class ChatViewModel @Inject constructor(
     private val emotionalEngine: EmotionalEngine,
     private val personalityManager: PersonalityManager,
     private val contextManager: ContextManager,
-    private val voiceManager: VoiceManager,
+    internal val voiceManager: VoiceManager,
     private val settingsManager: SettingsManager,
     private val networkMonitor: NetworkMonitor,
     private val onlineStatusManager: OnlineStatusManager,
@@ -145,7 +132,20 @@ class ChatViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
-    private val stateCache = mutableMapOf<String, Any>()
+    private var characterJob: Job? = null
+    private var historyJob: Job? = null
+    private var searchJob: Job? = null
+    private var revisionJob: Job? = null
+    private var streamJob: Job? = null
+    private var turn: ChatTurn? = null
+    private val _failedDraft = MutableStateFlow<FailedDraft?>(null)
+    internal val failedDraft = _failedDraft.asStateFlow()
+    private val _window = MutableStateFlow<List<Message>?>(null)
+    internal val window = _window.asStateFlow()
+    private val _focusId = MutableStateFlow<String?>(null)
+    internal val focusId = _focusId.asStateFlow()
+    private val _canAppend = MutableStateFlow(false)
+    internal val canAppend = _canAppend.asStateFlow()
 
     // 使用 CurrentUserProvider 提供的真实用户ID
     private val userIdFlow: StateFlow<String> = currentUserProvider.userId.stateIn(
@@ -173,57 +173,17 @@ class ChatViewModel @Inject constructor(
         _messages.value = currentMessages
     }
 
-    private fun commitActiveStreamMessage(message: Message): Message {
-        upsertMessageInState(message)
-        clearActiveStream(removePlaceholder = false)
-        return message
-    }
-
-    private fun activeStreamText(messageId: String): String =
-        _activeStream.value?.takeIf { it.assistantMessageId == messageId }?.text.orEmpty()
-
-    /** Clears the transient stream without leaving an empty assistant row behind. */
-    private fun clearActiveStream(removePlaceholder: Boolean) {
-        val messageId = activeAssistantMessageId
-        if (removePlaceholder && messageId != null) {
-            _messages.value = _messages.value.filterNot { it.id == messageId }
-        }
-        activeAssistantMessageId = null
-        activePartialResponse = ""
+    private fun clearStream() {
+        val id = _activeStream.value?.assistantMessageId
+        if (id != null) _messages.value = _messages.value.filterNot { it.id == id && it.content.isEmpty() }
         _activeStream.value = null
-    }
-
-    /**
-     * A transport-level empty response is not a conversation turn. Remove the transient
-     * placeholder and expose a retryable failure without writing synthetic assistant text
-     * to Room or the memory source pipeline.
-     */
-    private fun finishEmptyResponse(companionId: String) {
-        val partialResponse = activePartialResponse.takeIf { it.isNotBlank() }.orEmpty()
-        clearActiveStream(removePlaceholder = true)
         _latestStreamingMessageId.value = null
-        if (_error.value == null) {
-            _error.value = ChatError.UnknownError(
-                message = "The model returned an empty response",
-                userMessage = "服务暂时无响应，请稍后重试",
-                canRetry = true
-            )
-        }
-        typingStateManager.stopTyping(companionId)
-        onlineStatusManager.setOffline(companionId)
-        _isLoading.value = false
-        _sendState.value = ChatSendState.RetryableFailure(
-            companionId = companionId,
-            partialResponse = partialResponse,
-            message = "服务暂时无响应"
-        )
-        activeSendJob = null
     }
 
     private val emotionLock = Mutex()
 
     // Opening a chat and retrying a request must not move the last interaction clock.
-    private suspend fun updateEmotion(userId: String, companionId: String, incoming: Message? = null) = emotionLock.withLock {
+    private suspend fun updateEmotion(userId: String, companionId: String, incoming: Message? = null, request: ChatTurn? = null) = emotionLock.withLock {
         val key = "$userId:$companionId"
         val character = customCharacterRepository.getCharacterByIdForUser(companionId, userId)
         val temperament = character?.let { TemperamentProfile.fromPersonality(it.personality) } ?: TemperamentProfile.DEFAULT
@@ -234,25 +194,26 @@ class ChatViewModel @Inject constructor(
         val state = if (incoming == null) restored else {
             val next = emotionalEngine.nextState(restored, incoming.content, temperament)
             val savedMessage = incoming.copy(emotion = next.mood.name.lowercase())
-            messageRepository.saveMessage(savedMessage)
-            lastFailedRequest = when (val request = lastFailedRequest) {
-                is FailedChatRequest.Text -> request.copy(persisted = true)
-                is FailedChatRequest.Image -> request.copy(userMessage = savedMessage)
-                null -> null
+            requireCurrent(requireNotNull(request))
+            // A stop may race Room's return. Advance the retry cursor only alongside the write.
+            withContext(NonCancellable) {
+                messageRepository.saveMessage(savedMessage)
+                request.saved(savedMessage)
             }
+            requireCurrent(request)
             emotionalEngine.setEmotionalState(userId, companionId, next)
             settingsManager.saveEmotionSnapshot(key, EmotionalStateCodec.encode(next))
             upsertMessageInState(savedMessage)
             retainMemorySource(savedMessage)
             next
         }
-        if (_currentCompanionId.value == companionId) {
+        if (_currentCompanionId.value == companionId && userIdFlow.value == userId) {
             _emotionalState.value = state
             if (incoming == null) {
                 val inner = innerStateRepository.load(userId, companionId)
                 val interests = character?.behaviorRules?.topicPreferences
                     ?: personalityManager.getCompanionConfig(companionId)?.personality?.interests.orEmpty()
-                if (_currentCompanionId.value == companionId) {
+                if (_currentCompanionId.value == companionId && userIdFlow.value == userId) {
                     _life.value = CompanionLife(inner.relationshipStage,
                         character?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId), interests)
                 }
@@ -263,7 +224,8 @@ class ChatViewModel @Inject constructor(
 
     internal suspend fun proposeMemory(message: Message): MemoryCaptureResult {
         require(message.role == MessageRole.USER && message.origin == "chat" && message.userId == getUserId() &&
-            message.companionId == _currentCompanionId.value && _messages.value.any { it.id == message.id && it.content == message.content })
+            message.companionId == _currentCompanionId.value && selectedRow(message.id) == message &&
+            history.visible(message.userId, message.companionId, listOf(message.id)).singleOrNull() == message)
         val source = memorySourceWriter.retain(message)
         val preference = captureSettings.observe(message.userId, message.companionId).first()
         return memoryRepository.proposeFromMessage(source.scopeKey, source.id, preference)
@@ -296,6 +258,7 @@ class ChatViewModel @Inject constructor(
 
     // V9PM 第 7 项：当前角色的语音音色（VoiceConfig），TTS 按角色朗读
     private val _characterVoice = MutableStateFlow<VoiceConfig?>(null)
+    internal val characterVoice get() = _characterVoice.value
 
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
     private var loadingCompanionId: String? = null
@@ -308,8 +271,6 @@ class ChatViewModel @Inject constructor(
     private val _sendState = MutableStateFlow<ChatSendState>(ChatSendState.Idle)
     val sendState: StateFlow<ChatSendState> = _sendState.asStateFlow()
     private var activeSendJob: Job? = null
-    private var activePartialResponse: String = ""
-    private var activeAssistantMessageId: String? = null
 
     private val _error = MutableStateFlow<ChatError?>(null)
     val error: StateFlow<ChatError?> = _error.asStateFlow()
@@ -318,7 +279,6 @@ class ChatViewModel @Inject constructor(
     val latestMemoryRetrievalTrace: StateFlow<MemoryRetrievalTraceReference?> =
         _latestMemoryRetrievalTrace.asStateFlow()
 
-    private var lastFailedRequest: FailedChatRequest? = null
 
     // 网络状态
     val networkState: StateFlow<NetworkState> = networkMonitor.networkState.stateIn(
@@ -373,12 +333,6 @@ class ChatViewModel @Inject constructor(
     val activeStream: StateFlow<ActiveStreamState?> = _activeStream.asStateFlow()
 
     // 头像状态
-    // V7 五材质风格（GLASS/MATTE/LIQUID/FABRIC/SANDBLASTED），设置页可切
-    val materialStyle: StateFlow<String> = settingsManager.materialStyleFlow.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        "GLASS"
-    )
     val userAvatar: StateFlow<String?> = settingsManager.userAvatarFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -402,8 +356,6 @@ class ChatViewModel @Inject constructor(
 
     // 语音状态
     val isListening: StateFlow<Boolean> = voiceManager.isListening
-    val recognitionResult: StateFlow<String?> = voiceManager.recognitionResult
-    val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
 
     // TTS 设置
     private val _autoPlayTTS = MutableStateFlow(false)
@@ -423,20 +375,48 @@ class ChatViewModel @Inject constructor(
     private val _characterMissing = MutableStateFlow(false)
     val characterMissing: StateFlow<Boolean> = _characterMissing.asStateFlow()
 
-    init {
-    android.util.Log.i("ChatPerf", "vm-init-start " + System.currentTimeMillis())
-        // 初始化语音管理器
-        voiceManager.initialize()
+    internal val owner = userIdFlow
 
-        // 监听识别结果
+    init {
+        voiceManager.initialize()
         viewModelScope.launch {
-            voiceManager.recognitionResult.collect { result ->
-                result?.let {
-                    // 自动填充识别的文字
-                    Logger.d("ChatViewModel", "语音识别结果: $it")
-                }
+            userIdFlow.filter(String::isNotBlank).drop(1).collect {
+                val character = _currentCharacterId.value
+                resetSession()
+                if (character != null) setCharacter(character)
             }
         }
+    }
+
+    private fun resetSession() {
+        characterJob?.cancel()
+        messageObserver?.cancel()
+        revisionJob?.cancel()
+        turn?.let {
+            typingStateManager.stopTyping(it.character)
+            onlineStatusManager.setOffline(it.character)
+        }
+        activeSendJob?.cancel()
+        activeSendJob = null
+        streamJob = null
+        turn = null
+        _failedDraft.value = null
+        _isLoading.value = false
+        _canAppend.value = false
+        _sendState.value = ChatSendState.Idle
+        clearStream()
+        _error.value = null
+        _latestMemoryRetrievalTrace.value = null
+        _currentCharacter.value = null
+        _customCharacterName.value = null
+        _characterVoice.value = null
+        _autoPlayTTS.value = false
+        _messages.value = emptyList()
+        _emotionalState.value = EmotionalState.default()
+        _life.value = null
+        _conversationStats.value = ConversationStats()
+        clearSearch()
+        showLatest()
     }
 
     /**
@@ -444,6 +424,8 @@ class ChatViewModel @Inject constructor(
      * @param characterId 角色ID（内置或自定义）
      */
     fun setCharacter(characterId: String) {
+        if (_currentCharacterId.value != null && _currentCharacterId.value != characterId) resetSession()
+        characterJob?.cancel()
         _currentCharacterId.value = characterId
         _currentCompanionId.value = characterId
         _characterMissing.value = false
@@ -452,7 +434,7 @@ class ChatViewModel @Inject constructor(
         loadMessages(characterId)
 
         // 通过 CharacterCatalog 加载角色信息
-        viewModelScope.launch {
+        characterJob = viewModelScope.launch {
             try {
                 // V9PM：目录/解析重活移出主线程（首次进聊天必卡的根源），逻辑顺序不变
                 val (userId, character, resolved) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -462,6 +444,7 @@ class ChatViewModel @Inject constructor(
                     Triple(uid, ch, res)
                 }
 
+                if (userId != getUserId() || _currentCharacterId.value != characterId) return@launch
                 if (character != null) {
                     val config = resolved?.config
                     if (config != null) personalityManager.cacheResolvedConfig(config)
@@ -476,9 +459,7 @@ class ChatViewModel @Inject constructor(
                             _isCustomCharacter.value = true
                             _customCharacterName.value = character.name
                             // V9PM 第 7 项：加载角色音色配置，TTS 按角色朗读
-                            _characterVoice.value = runCatching {
-                                customCharacterRepository.getCharacterByIdForUser(characterId, userId)?.voiceConfig
-                            }.getOrNull()
+                            _characterVoice.value = customCharacterRepository.getCharacterByIdForUser(characterId, userId)?.voiceConfig
                             Logger.d("ChatViewModel", "加载自定义角色成功: ${character.name}")
                         }
                         is ChatCharacter.BuiltIn -> {
@@ -496,6 +477,8 @@ class ChatViewModel @Inject constructor(
                     _characterMissing.value = true
                     _error.value = ChatError.CharacterNotFound
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: UnknownCharacterException) {
                 Logger.w("ChatViewModel", "Character prompt not found: $characterId")
                 _currentCharacter.value = null
@@ -520,113 +503,123 @@ class ChatViewModel @Inject constructor(
 
     // ==================== 草稿功能 ====================
 
+    private fun draftKey(companionId: String) = CharacterSessionCaches.messageKey(userIdFlow.value, companionId)
+
     fun saveDraft(companionId: String, text: String) {
-        CharacterSessionCaches.saveDraft(companionId, text)
+        if (userIdFlow.value.isBlank()) return
+        if (text.isEmpty()) clearDraft(companionId) else CharacterSessionCaches.saveDraft(draftKey(companionId), text)
     }
 
-    fun getDraft(companionId: String): String = CharacterSessionCaches.draft(companionId)
+    fun getDraft(companionId: String): String = CharacterSessionCaches.draft(draftKey(companionId))
 
-    fun clearDraft(companionId: String) {
-        CharacterSessionCaches.clearDraft(companionId)
-    }
-
-    // ==================== 消息重试 ====================
+    fun clearDraft(companionId: String) = CharacterSessionCaches.clearDraft(draftKey(companionId))
 
     fun stopSending() {
-        activeSendJob?.cancel()
+        if (turn?.committing != true) activeSendJob?.cancel()
     }
 
-    /**
-     * 重试最后一次失败的消息
-     */
     fun retryLastMessage() {
-        val request = lastFailedRequest ?: run {
-            Logger.w("ChatViewModel", "【重试】没有可重试的消息")
-            return
-        }
-        Logger.d("ChatViewModel", "【重试】重试发送消息")
-        discardActivePartialResponse()
-        _error.value = null
-        when (request) {
-            is FailedChatRequest.Text -> sendMessage(
-                request.companionId,
-                request.content,
-                persistUserMessage = !request.persisted,
-                expectedUserId = request.userId
-            )
-            is FailedChatRequest.Image -> sendMessageWithImageInternal(
-                companionId = request.companionId,
-                text = request.content,
-                imageUri = request.imageUri,
-                existingUserMessage = request.userMessage,
-                expectedUserId = request.userId,
-                isRetry = true
-            )
-        }
+        val failed = turn ?: return
+        if (_failedDraft.value == null || activeSendJob != null || failed.user != userIdFlow.value ||
+            _currentCompanionId.value?.let { it != failed.character } == true) return
+        startTurn(failed)
     }
 
-    /**
-     * 清除错误状态
-     */
-    private fun discardActivePartialResponse() {
-        clearActiveStream(removePlaceholder = true)
-        _latestStreamingMessageId.value = null
+    fun discardFailure() {
+        if (activeSendJob != null) return
+        turn = null
+        _failedDraft.value = null
+        _sendState.value = ChatSendState.Idle
+        clearError()
     }
 
-    fun clearError() {
-        _error.value = null
-    }
+    fun clearError() { _error.value = null }
 
-    // ==================== 消息搜索 ====================
-
-    /**
-     * 搜索消息
-     *
-     * @param query 搜索关键词
-     * @param companionId 限定伴侣ID（可选，为空则搜索所有对话）
-     */
-    fun searchMessages(query: String, companionId: String? = null) {
-        if (query.isBlank()) {
-            _searchResults.value = emptyList()
-            _searchQuery.value = ""
-            _isSearching.value = false
-            return
-        }
-
+    fun searchMessages(query: String, companionId: String? = _currentCompanionId.value, more: Boolean = false) {
+        searchJob?.cancel()
+        val user = userIdFlow.value
         _searchQuery.value = query
+        if (!more) {
+            _searchResults.value = emptyList()
+            _hasMoreResults.value = false
+        }
+        _isSearching.value = false
+        if (query.isBlank() || user.isBlank() || companionId == null || companionId != _currentCompanionId.value) return
         _isSearching.value = true
-
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             try {
-                val userId = getUserId()
-                messageRepository.searchMessages(userId, companionId, query).collect { results ->
-                    _searchResults.value = results
-                }
+                if (!more) delay(220)
+                val results = history.search(user, companionId, query.trim(), _searchResults.value.size, 41)
+                ensureActive()
+                _searchResults.value = (_searchResults.value + results.take(40)).distinctBy { it.id }
+                _hasMoreResults.value = results.size > 40
             } catch (e: CancellationException) {
-                // 协程取消是正常的
                 throw e
             } catch (e: Exception) {
-                Logger.e("ChatViewModel", "搜索消息失败", e)
-                _searchResults.value = emptyList()
+                _error.value = ChatError.LocalStorageError("搜索失败")
             } finally {
-                _isSearching.value = false
+                if (isActive) _isSearching.value = false
             }
         }
     }
 
-    /**
-     * 清除搜索结果
-     */
+    private val _hasMoreResults = MutableStateFlow(false)
+    internal val hasMoreResults = _hasMoreResults.asStateFlow()
+
     fun clearSearch() {
+        searchJob?.cancel()
         _searchQuery.value = ""
         _searchResults.value = emptyList()
         _isSearching.value = false
+        _hasMoreResults.value = false
+    }
+
+    fun showLatest() {
+        historyJob?.cancel()
+        _window.value = null
+        _focusId.value = null
+    }
+
+    fun locate(id: String) {
+        val user = userIdFlow.value
+        val character = _currentCompanionId.value ?: return
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
+            try {
+                val rows = history.around(user, character, id)
+                ensureActive()
+                if (rows.isEmpty()) {
+                    _error.value = ChatError.ConfigError("原消息不在当前对话中")
+                } else {
+                    _window.value = rows
+                    _focusId.value = id
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = ChatError.LocalStorageError("无法定位消息")
+            }
+        }
+    }
+
+    internal suspend fun quotes(rows: List<Message>): Map<String, Message> {
+        val character = _currentCompanionId.value ?: return emptyMap()
+        val user = userIdFlow.value
+        val ids = rows.mapNotNull { it.replyToId }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        return history.visible(user, character, ids).associateBy { it.id }
+    }
+
+    internal suspend fun alternatives(row: Message): List<Message> {
+        if (row.userId != getUserId() || row.companionId != _currentCompanionId.value) return emptyList()
+        return history.alternatives(row)
     }
 
     // ==================== 加载消息 ====================
 
     fun loadMessages(companionId: String) {
         if (loadingCompanionId == companionId && messageObserver?.isActive == true) return
+        _currentCompanionId.value = companionId
         messageObserver?.cancel()
         loadingCompanionId = companionId
         _messages.value = emptyList()
@@ -634,21 +627,8 @@ class ChatViewModel @Inject constructor(
         _emotionalState.value = EmotionalState.default()
         messageObserver = viewModelScope.launch {
             try {
-                // 设置当前 companionId，用于加载对应的头像
-                _currentCompanionId.value = companionId
-                android.util.Log.i("ChatPerf", "load-start " + System.currentTimeMillis())
-                val userId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    val uid0 = getUserId()
-                    // 设置当前会话
-                    contextManager.setCurrentSession(uid0, companionId)
-                    uid0
-                }
-                val cacheKey = "$userId:$companionId"
-                // V9PM：缓存优先——重进聊天立即显示上次内容，消除空白期
-                CharacterSessionCaches.messages[cacheKey]?.let { cached ->
-                    if (_messages.value.isEmpty()) _messages.value = cached
-                }
-
+                val userId = getUserId()
+                contextManager.setCurrentSession(userId, companionId)
                 try {
                     updateEmotion(userId, companionId)
                 } catch (e: CancellationException) {
@@ -660,8 +640,12 @@ class ChatViewModel @Inject constructor(
                 // Room Flow 自动监听数据库变化，无需轮询
                 var lastMarkedReadAt = 0L
                 getMessagesUseCase(userId, companionId).collect { messageList ->
-                    _messages.value = messageList
-                    CharacterSessionCaches.messages[cacheKey] = messageList
+                    if (userId != userIdFlow.value || companionId != _currentCompanionId.value) return@collect
+                    val stream = _activeStream.value
+                    val placeholder = stream?.let { active -> _messages.value.lastOrNull { it.id == active.assistantMessageId } }
+                    _messages.value = if (placeholder != null && messageList.none { it.id == placeholder.id }) {
+                        messageList + placeholder
+                    } else messageList
 
                     // 进入聊天后同步已读游标，覆盖首页点击和异步回复之间的竞态。
                     val latestTimestamp = messageList.lastOrNull()?.timestamp ?: 0L
@@ -683,689 +667,288 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    // ==================== 发送消息（完整集成版）====================
+    fun sendMessage(companionId: String, content: String, replyToId: String? = null): Boolean =
+        submit(companionId, content, null, replyToId)
 
-    /**
-     * 发送带图片的消息（多模态）
-     *
-     * 流程：
-     * 1. 调用 VisionManager 理解图片
-     * 2. 将视觉理解结果注入到用户消息
-     * 3. 调用主对话模型（结合人格 + 记忆 + 视觉信息）
-     */
-    fun sendMessageWithImage(companionId: String, text: String, imageUri: Uri): Boolean =
-        sendMessageWithImageInternal(companionId, text, imageUri)
+    fun sendMessageWithImage(companionId: String, text: String, imageUri: Uri, replyToId: String? = null): Boolean =
+        submit(companionId, text, imageUri, replyToId)
 
-    private fun sendMessageWithImageInternal(
-        companionId: String,
-        text: String,
-        imageUri: Uri,
-        existingUserMessage: Message? = null,
-        expectedUserId: String? = null,
-        isRetry: Boolean = false
-    ): Boolean {
-        if (_isLoading.value || activeSendJob?.isActive == true) return false
-        if (_characterMissing.value) {
-            _error.value = ChatError.CharacterNotFound
-            return false
+    private fun submit(character: String, text: String, image: Uri?, replyTo: String?): Boolean {
+        val user = userIdFlow.value
+        if (user.isBlank() || text.isBlank() && image == null || _characterMissing.value || _failedDraft.value != null ||
+            activeSendJob?.isActive == false ||
+            _currentCompanionId.value?.let { it != character } == true || revisionJob?.isActive == true) return false
+        if (_currentCharacterId.value != null && _currentCharacter.value == null) return false
+        val request = turn ?: ChatTurn(user, character)
+        if (!request.accepts(user, character) || image != null && request.size > 0) return false
+        val previous = if (request.size > 0) request.last else _messages.value.lastOrNull()
+        val now = maxOf(System.currentTimeMillis(), (previous?.timestamp ?: 0) + 1)
+        request.append(Message(
+            id = "${now}_${UUID.randomUUID()}_user", userId = user, companionId = character,
+            role = MessageRole.USER, content = text, timestamp = now, imageUrl = image?.toString(),
+            replyToId = replyTo ?: previous?.takeIf { it.origin == "proactive" }?.id
+        ))
+        showLatest()
+        if (activeSendJob == null) startTurn(request) else {
+            // Cancel only speculative model work. Never cancel a user write or replay a committed input.
+            streamJob?.cancel()
+            clearStream()
+            _sendState.value = ChatSendState.Sending(character)
         }
-        Logger.d("ChatViewModel", "========== 开始发送带图片的消息 ==========")
+        return true
+    }
 
-        if (!isRetry) lastFailedRequest = null
-        activePartialResponse = ""
-        _sendState.value = ChatSendState.Sending(companionId)
-        activeSendJob = applicationScope.launch(Dispatchers.Main) {
-            _isLoading.value = true
-            _error.value = null
+    private suspend fun requireCurrent(request: ChatTurn) {
+        currentCoroutineContext().ensureActive()
+        if (turn !== request || request.user != getUserId() ||
+            _currentCompanionId.value?.let { it != request.character } == true) throw CancellationException("对话已切换")
+    }
 
-            // 标记该角色正在回复
-            typingStateManager.startTyping(companionId)
-            onlineStatusManager.setOnline(companionId)
-
+    private fun startTurn(request: ChatTurn) {
+        val character = request.character
+        turn = request
+        request.committing = false
+        _failedDraft.value = null
+        _isLoading.value = true
+        _canAppend.value = request.anchor == null
+        _error.value = null
+        _latestMemoryRetrievalTrace.value = null
+        _sendState.value = ChatSendState.Sending(character)
+        // Application scope preserves a reply when navigating back. Identity changes still cancel it.
+        // Install the job and cancellation handler before the caller can tap Stop.
+        applicationScope.launch(Dispatchers.Main.immediate, start = CoroutineStart.UNDISPATCHED) {
+            activeSendJob = coroutineContext.job
+            val parent = this
+            val identity = launch {
+                currentUserProvider.userId.firstOrNull { it != request.user }?.let { parent.cancel() }
+            }
+            typingStateManager.startTyping(character)
+            onlineStatusManager.setOnline(character)
             try {
-                val userId = getUserId()
-                require(expectedUserId == null || expectedUserId == userId) {
-                    "当前账户已变化，不能重试其他账户的图片消息"
-                }
-                if (settingsManager.localModelIdFlow.first() != null) {
+                requireCurrent(request)
+                val selectedImage = request.snapshot().firstOrNull()?.imageUrl
+                if (request.anchor == null && selectedImage != null && settingsManager.localModelIdFlow.first() != null) {
                     _error.value = ChatError.ConfigError("本机模型仅支持文字，图片未发送。")
-                    typingStateManager.stopTyping(companionId)
-                    onlineStatusManager.setOffline(companionId)
-                    _isLoading.value = false
                     _sendState.value = ChatSendState.Idle
+                    retainFailure(request)
+                    return@launch
+                }
+                val resolved = resolvePromptForRequest(request.user, character)
+                processTurn(request, resolved)
+                if (turn === request) {
+                    _sendState.value = ChatSendState.Idle
+                    turn = null
+                }
+            } catch (e: CancellationException) {
+                if (turn === request) {
+                    _sendState.value = ChatSendState.Cancelled(character, _activeStream.value?.text.orEmpty())
+                    retainFailure(request)
+                }
+                throw e
+            } catch (e: Exception) {
+                if (turn === request) {
+                    val error = if (e is EmptyReply) ChatError.UnknownError("Empty response", "没有收到有效回复，请重试")
+                        else e.toChatError()
+                    if (e !is EmptyReply || _error.value == null) _error.value = error
+                    _sendState.value = ChatSendState.RetryableFailure(character, _activeStream.value?.text.orEmpty(), error.message)
+                    retainFailure(request)
+                }
+            } finally {
+                identity.cancel()
+                if (activeSendJob === coroutineContext.job) {
+                    clearStream()
+                    _isLoading.value = false
+                    _canAppend.value = false
                     activeSendJob = null
-                    return@launch
+                    streamJob = null
+                    typingStateManager.stopTyping(character)
+                    onlineStatusManager.setOffline(character)
                 }
-                lastFailedRequest = FailedChatRequest.Image(
-                    userId = userId,
-                    companionId = companionId,
-                    content = text,
-                    imageUri = imageUri,
-                    userMessage = existingUserMessage
-                )
-                val resolvedPrompt = resolvePromptForRequest(userId, companionId)
-                val timestamp = System.currentTimeMillis()
-                val sessionId = "${userId}_${companionId}_${timestamp}"
-
-                // === 1. 记录事件（首次图片消息）===
-                if (!isRetry) {
-                    eventTracker.trackEvent(
-                        userId = userId,
-                        companionId = companionId,
-                        eventType = com.companion.cc.domain.model.EventType.MESSAGE_WITH_IMAGE,
-                        metadata = mapOf(
-                            "textLength" to text.length.toString(),
-                            "hasText" to text.isNotBlank().toString()
-                        )
-                    )
-                }
-
-                // === 2. 视觉理解 ===
-                Logger.d("ChatViewModel", "开始视觉理解...")
-                val conversationContext = _messages.value.takeLast(3).map { it.content }
-                Logger.d("ChatViewModel", "对话上下文: ${conversationContext.size} 条")
-
-                val visionAnalysis = try {
-                    visionManager.analyzeImage(
-                        imageUri = imageUri,
-                        userText = text,
-                        conversationContext = conversationContext,
-                        characterId = companionId
-                    )
-                } catch (e: VisionError) {
-                    // 视觉理解失败时，继续流程但不带分析结果
-                    Logger.e("ChatViewModel", "视觉理解失败，继续发送不带分析的消息", e)
-                    null
-                }
-
-                check(settingsManager.localModelIdFlow.first() == null) { "对话模型已切换，已停止图片消息。" }
-                val analysisText = visionAnalysis?.toNaturalLanguage()
-
-                // === 2. 组装完整的用户消息（文字 + 图片引用 + 视觉理解）===
-                val userMessage = existingUserMessage ?: Message(
-                    id = "${timestamp}_${java.util.UUID.randomUUID()}_user",
-                    userId = userId,
-                    companionId = companionId,
-                    role = MessageRole.USER,
-                    content = text,
-                    timestamp = timestamp,
-                    imageUrl = imageUri.toString(),
-                    imageAnalysis = analysisText
-                )
-                require(
-                    userMessage.userId == userId &&
-                        userMessage.companionId == companionId &&
-                        userMessage.role == MessageRole.USER &&
-                        userMessage.imageUrl == imageUri.toString()
-                ) { "重试图片消息与原始会话不匹配" }
-                updateEmotion(userId, companionId, userMessage.takeIf { existingUserMessage == null })
-
-                // === 3. 构建增强的对话内容（注入视觉信息）===
-                val enhancedUserMessage = if (visionAnalysis != null) {
-                    buildEnhancedMessageWithVision(text, visionAnalysis)
-                } else {
-                    // 视觉理解失败时，使用纯文字 + 简单的图片提示
-                    if (text.isNotBlank()) {
-                        "用户发送了一张图片，并说：「$text」"
-                    } else {
-                        "用户发送了一张图片"
-                    }
-                }
-
-                // === 4. 调用主对话系统（复用现有逻辑）===
-
-                // 上下文管理
-                contextManager.setCurrentSession(userId, companionId)
-                contextManager.addMessage(enhancedUserMessage, MessageRole.USER)
-
-                // 多层记忆系统
-                val memoryContext = memoryLayerManager.getMemoryContext(
-                    userId = userId,
-                    companionId = companionId
-                )
-
-                // 人格配置 + 统一组装（长期记忆 + 自我叙事 + 情绪指令）
-                val baseSystem = personalityManager.generateSystemPrompt(
-                    companionId = companionId,
-                    userId = userId,
-                    memoryContext = memoryContext
-                )
-                _latestMemoryRetrievalTrace.value = null
-                val systemPrompt = characterReplyAssembler.assemble(
-                    baseSystem = baseSystem,
-                    userId = userId,
-                    companionId = companionId,
-                    query = text,
-                    onTrace = { traceId ->
-                        _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(userId, companionId, traceId)
-                    },
-                    onRetrievalError = { error ->
-                        Logger.w("ChatViewModel", "Memory 2.0 retrieval fallback: " + (error.message ?: "unknown"))
-                        _error.value = ChatError.UnknownError(
-                            message = "Memory retrieval unavailable: " + (error.message ?: "unknown"),
-                            userMessage = "长期记忆暂不可用，本次回复未使用长期记忆",
-                            canRetry = false
-                        )
-                    }
-                )
-
-                // API 参数来自本次请求刚解析的持久化配置
-                val apiParams = com.companion.cc.domain.manager.ApiParameters(
-                    temperature = resolvedPrompt.config.apiParameters.temperature.toDouble(),
-                    topP = resolvedPrompt.config.apiParameters.topP.toDouble(),
-                    frequencyPenalty = resolvedPrompt.config.apiParameters.frequencyPenalty.toDouble(),
-                    presencePenalty = resolvedPrompt.config.apiParameters.presencePenalty.toDouble(),
-                    maxTokens = resolvedPrompt.config.apiParameters.maxTokens
-                )
-
-                // 图片消息走与普通消息相同的上下文策略，避免两条发送路径记忆不一致。
-                val persistedMessages = runCatching {
-                    messageRepository.getLatestMessagesOnce(userId, companionId, limit = 100)
-                }.getOrNull().orEmpty()
-                val proactiveMessages = runCatching {
-                    messageRepository.getProactiveMessagesOnce(userId, companionId)
-                }.getOrNull().orEmpty()
-                val relevantMessages = runCatching {
-                    messageRepository.searchMessagesOnce(userId, companionId, enhancedUserMessage)
-                }.getOrNull().orEmpty()
-                val contextSource = (_messages.value + persistedMessages + proactiveMessages + relevantMessages)
-                    .distinctBy { it.id }
-                val conversationHistory = com.companion.cc.domain.chat.ConversationContextBuilder.build(
-                    messages = contextSource,
-                    maxMessages = 24,
-                    maxCharacters = 12_000,
-                    maxTokens = 3_000,
-                    relevantMessageIds = relevantMessages.map { it.id }.toSet()
-                )
-
-                // === 5. 流式调用主对话模型 ===
-                val assistantMessageId = "${System.currentTimeMillis()}_${java.util.UUID.randomUUID()}_assistant"
-                activeAssistantMessageId = assistantMessageId
-                val assistantContent = StringBuilder()
-                activePartialResponse = ""
-
-                _latestStreamingMessageId.value = assistantMessageId
-                _activeStream.value = ActiveStreamState(assistantMessageId, companionId, "")
-                _messages.value = _messages.value + Message(
-                    id = assistantMessageId,
-                    userId = userId,
-                    companionId = companionId,
-                    role = MessageRole.ASSISTANT,
-                    content = "",
-                    timestamp = System.currentTimeMillis()
-                )
-
-                streamSendMessageUseCase(
-                    systemPrompt = systemPrompt,
-                    conversationHistory = conversationHistory,
-                    apiParams = apiParams,
-                    userId = userId,
-                    characterId = companionId
-                ).catch { e ->
-                    Logger.e("ChatViewModel", "API调用失败", e)
-                    throw e
-                }.collect { chunk ->
-                    assistantContent.append(chunk)
-                    val currentContent = assistantContent.toString()
-                    activePartialResponse = currentContent
-                    _activeStream.value = ActiveStreamState(
-                        assistantMessageId = assistantMessageId,
-                        companionId = companionId,
-                        text = currentContent,
-                        sequence = (_activeStream.value?.sequence ?: 0L) + 1L
-                    )
-                    _sendState.value = ChatSendState.Streaming(companionId, currentContent)
-                }
-
-                if (assistantContent.isBlank()) {
-                    Logger.e("ChatViewModel", "图片 API 返回空响应，丢弃临时助手占位消息")
-                    finishEmptyResponse(companionId)
-                    return@launch
-                }
-
-                // === 6. 保存助手消息（应用风格调整 + 对白/动作分离）===
-                val finalAssistantMessage = _messages.value
-                    .find { it.id == assistantMessageId }
-                    ?.copy(content = activeStreamText(assistantMessageId))
-                finalAssistantMessage?.let { msg ->
-                    contextManager.addMessage(msg.content, MessageRole.ASSISTANT)
-
-                    val adjustedContent = personalityManager.adjustResponse(
-                        response = msg.content,
-                        companionId = companionId
-                    )
-
-                    val parsed = parseMessageContent(adjustedContent)
-                    val dialogue = parsed.dialogue
-                    val parsedAction = parsed.action
-                    val previousState = runCatching {
-                        innerStateRepository.load(userId, companionId)
-                    }.getOrNull() ?: InnerState()
-                    val action = ActionContinuityPolicy.accept(parsedAction, previousState.recentAction)
-
-                    val finalMessage = msg.copy(content = dialogue, action = action, timestamp = System.currentTimeMillis())
-
-                    messageRepository.saveMessage(finalMessage)
-                    rememberConversationThread(userId, companionId, userMessage.content, finalMessage.content, finalMessage.action, parsed.scene)
-                    retainMemorySource(finalMessage)
-                    enqueueReflectionJob(finalMessage)
-                    commitActiveStreamMessage(finalMessage)
-                    NotificationHelper.sendIncomingReplyNotification(
-                        context = appContext,
-                        companionName = _currentCharacter.value?.name ?: "弦曜",
-                        content = finalMessage.content,
-                        companionId = companionId
-                    )
-                }
-
-                // === 7. TTS 播报 ===
-                if (_autoPlayTTS.value && finalAssistantMessage != null) {
-                    speakAsCharacter(finalAssistantMessage.content)
-                }
-
-                // 更新统计
-                updateConversationStats(companionId, _messages.value)
-
-                // === 8. 记录交互时间（成功完成后才记录）===
-                timeContextManager.recordInteraction(
-                    userId = userId,
-                    companionId = companionId,
-                    sessionId = sessionId
-                )
-                lastFailedRequest = null
-
-                // 延迟清空流式标记
-                val animationDelay = (finalAssistantMessage?.content?.length ?: 0) * 30L + 500L
-                launch {
-                    delay(animationDelay)
-                    _latestStreamingMessageId.value = null
-                }
-
-                _activeStream.value = null
-                typingStateManager.stopTyping(companionId)
-                onlineStatusManager.setOffline(companionId)
-                _isLoading.value = false
-                _sendState.value = ChatSendState.Idle
-                activeSendJob = null
-
-            } catch (e: CancellationException) {
-                val partialResponse = activePartialResponse
-                clearActiveStream(removePlaceholder = true)
-                _latestStreamingMessageId.value = null
-                typingStateManager.stopTyping(companionId)
-                onlineStatusManager.setOffline(companionId)
-                _isLoading.value = false
-                _sendState.value = ChatSendState.Cancelled(companionId, partialResponse)
-                activeSendJob = null
-                throw e
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel", "发送带图片消息失败", e)
-                val partialResponse = activePartialResponse
-                _latestStreamingMessageId.value = null
-                _error.value = e.toChatError()
-                clearActiveStream(removePlaceholder = true)
-                typingStateManager.stopTyping(companionId)
-                onlineStatusManager.setOffline(companionId)
-                _isLoading.value = false
-                _sendState.value = ChatSendState.Idle
-                activeSendJob = null
-                _sendState.value = ChatSendState.RetryableFailure(
-                    companionId = companionId,
-                    partialResponse = partialResponse,
-                    message = e.message ?: "发送失败"
-                )
-                activeSendJob = null
             }
         }
-        return true
     }
 
-    /**
-     * 构建增强的用户消息（注入视觉理解结果）
-     *
-     * 格式：用户原话 + [图片中看到的内容: 视觉理解]
-     */
-    private fun buildEnhancedMessageWithVision(userText: String, visionAnalysis: com.companion.cc.domain.model.VisionAnalysis): String {
-        val visionPart = visionAnalysis.toNaturalLanguage()
-
-        return if (userText.isNotBlank()) {
-            "$userText\n\n[图片中看到的内容: $visionPart]"
-        } else {
-            "[发送了一张图片]\n\n[图片中看到的内容: $visionPart]"
-        }
+    private fun retainFailure(request: ChatTurn) {
+        request.committing = false
+        _failedDraft.value = FailedDraft(request.text, request.snapshot().firstOrNull()?.imageUrl, request.anchor != null)
     }
 
-    fun sendMessage(companionId: String, content: String): Boolean =
-        sendMessage(companionId, content, persistUserMessage = true)
+    private class EmptyReply : Exception()
 
-    private fun sendMessage(
-        companionId: String,
-        content: String,
-        persistUserMessage: Boolean,
-        expectedUserId: String? = null
-    ): Boolean {
-        if (content.isBlank() || _isLoading.value || activeSendJob?.isActive == true) return false
-        if (_characterMissing.value) {
-            _error.value = ChatError.CharacterNotFound
-            return false
+    private suspend fun processTurn(request: ChatTurn, resolved: ResolvedCharacterPrompt) = supervisorScope {
+        val user = request.user
+        val character = request.character
+        val anchor = request.anchor
+        val expectedLast = if (anchor != null) messageRepository.getLatestMessagesOnce(user, character, 1).single().id else null
+        val prior = if (anchor != null) history.before(anchor, 100) else emptyList()
+        if (anchor?.role == MessageRole.ASSISTANT && request.size == 0) {
+            val prompts = prior.takeLastWhile { it.role == MessageRole.USER }
+            check(prompts.isNotEmpty()) { "没有找到对应的提问" }
+            prompts.forEach(request::append)
         }
-
-        // 应用级 scope：切换页面不打断已开始的回复，stopSending()/清空会话时显式取消。
-        if (expectedUserId == null) lastFailedRequest = null
-        activePartialResponse = ""
-        _sendState.value = ChatSendState.Sending(companionId)
-        activeSendJob = applicationScope.launch(Dispatchers.Main) {
-            _isLoading.value = true
-            _error.value = null
-
-            // 标记该角色正在回复（持久化状态）
-            typingStateManager.startTyping(companionId)
-            onlineStatusManager.setOnline(companionId)  // 同步到全局状态
-
-            Logger.d("ChatViewModel", "=== 开始发送消息 ===")
-
+        var imageAnalysis: String? = null
+        val image = request.snapshot().firstOrNull()?.imageUrl
+        if (image != null && anchor == null) {
+            check(settingsManager.localModelIdFlow.first() == null) { "本机模型不发送图片" }
+            val input = request.snapshot().first()
+            val recent = messageRepository.getLatestMessagesOnce(user, character, 4).filterNot { it.id == input.id }.takeLast(3)
+            requireCurrent(request)
+            imageAnalysis = try {
+                visionManager.analyzeImage(Uri.parse(image), input.content, recent.map { it.content }, character).toNaturalLanguage()
+            } catch (_: VisionError) {
+                null
+            }
+            check(settingsManager.localModelIdFlow.first() == null) { "对话模型已切换，已停止图片消息。" }
+        }
+        while (true) {
+            requireCurrent(request)
+            if (anchor == null) {
+                while (request.pending != null) {
+                    var input = requireNotNull(request.pending)
+                    if (input.imageUrl != null) input = input.copy(imageAnalysis = imageAnalysis)
+                    if (request.persisted == 0 && input.replyToId == null) {
+                        val latest = messageRepository.getLatestMessagesOnce(user, character, 1).lastOrNull()
+                        if (latest?.origin == "proactive") input = input.copy(replyToId = latest.id)
+                    }
+                    updateEmotion(user, character, input, request)
+                    contextManager.setCurrentSession(user, character)
+                    contextManager.addMessage(input.content, MessageRole.USER)
+                    eventTracker.trackEvent(user, character, if (input.imageUrl == null)
+                        com.companion.cc.domain.model.EventType.MESSAGE_SENT else com.companion.cc.domain.model.EventType.MESSAGE_WITH_IMAGE,
+                        metadata = mapOf("contentLength" to input.content.length.toString()))
+                }
+                delay(380)
+                if (request.pending != null) continue
+            }
+            requireCurrent(request)
+            val inputs = request.snapshot().let { rows ->
+                if (imageAnalysis == null || rows.first().imageAnalysis == imageAnalysis) rows
+                else listOf(rows.first().copy(imageAnalysis = imageAnalysis)) + rows.drop(1)
+            }
+            val generation = async(start = CoroutineStart.LAZY) { generate(request, inputs, prior, resolved) }
+            streamJob = generation
+            val raw = try {
+                generation.await()
+            } catch (cancelled: CancellationException) {
+                ensureActive()
+                if (request.size != inputs.size) continue else throw cancelled
+            }
+            requireCurrent(request)
+            if (request.size != inputs.size) continue
+            request.committing = true
+            _canAppend.value = false
+            val parsed = parseMessageContent(personalityManager.adjustResponse(raw, character))
+            if (parsed.dialogue.isBlank()) throw EmptyReply()
+            val previous = if (anchor == null) innerStateRepository.load(user, character).recentAction else ""
+            val message = Message(
+                id = requireNotNull(_activeStream.value).assistantMessageId, userId = user, companionId = character,
+                role = MessageRole.ASSISTANT, content = parsed.dialogue,
+                timestamp = maxOf(System.currentTimeMillis(), request.last.timestamp + 1, (anchor?.timestamp ?: 0) + 1),
+                action = ActionContinuityPolicy.accept(parsed.action, previous)
+            )
+            requireCurrent(request)
+            if (anchor != null) {
+                val replacement = if (anchor.role == MessageRole.USER) inputs + message else listOf(message)
+                withContext(NonCancellable) {
+                    history.replace(anchor, requireNotNull(expectedLast), replacement)
+                    try {
+                        invalidateHistory(user, character)
+                    } catch (e: Exception) {
+                        Logger.w("ChatViewModel", "分支已保存，无法刷新角色状态", e)
+                    }
+                }
+                if (turn === request) {
+                    clearSearch()
+                    showLatest()
+                    _messages.value = (prior + replacement).takeLast(50)
+                }
+                if (anchor.role == MessageRole.USER) retainMemorySource(request.last)
+            } else {
+                messageRepository.saveMessage(message)
+                if (turn === request) upsertMessageInState(message)
+            }
+            // Persistence is the commit point; notification/TTS/metrics failures are never a send retry.
+            if (turn === request) clearStream()
             try {
-                val userId = getUserId()
-                require(expectedUserId == null || expectedUserId == userId) {
-                    "当前账户已变化，不能重试其他账户的消息"
+                requireCurrent(request)
+                if (turn === request) voiceManager.onReply(message, characterVoice, _autoPlayTTS.value)
+                rememberConversationThread(user, character, request.text, message.content, message.action, parsed.scene)
+                enqueueReflectionJob(message)
+                requireCurrent(request)
+                updateConversationStats(character, _messages.value)
+                timeContextManager.recordInteraction(user, character, "${user}_${character}_${message.timestamp}")
+                if (!settingsManager.isConversationMuted(user, character)) {
+                    requireCurrent(request)
+                    NotificationHelper.sendIncomingReplyNotification(appContext, settingsManager, _currentCharacter.value?.name ?: "弦曜", message.content, character)
                 }
-                lastFailedRequest = FailedChatRequest.Text(userId, companionId, content, persisted = !persistUserMessage)
-                val resolvedPrompt = resolvePromptForRequest(userId, companionId)
-                val timestamp = System.currentTimeMillis()
-                val sessionId = "${userId}_${companionId}_${timestamp}"
-
-                // === 1. 记录事件（不记录交互时间，因为需要先获取"之前"的时间上下文）===
-                eventTracker.trackEvent(
-                    userId = userId,
-                    companionId = companionId,
-                    eventType = com.companion.cc.domain.model.EventType.MESSAGE_SENT,
-                    metadata = mapOf("contentLength" to content.length.toString())
-                )
-
-                // === 3. 上下文管理 ===
-                contextManager.setCurrentSession(userId, companionId)
-                contextManager.addMessage(content, MessageRole.USER)
-
-                val replyTargetId = runCatching {
-                    messageRepository.getLatestMessagesOnce(userId, companionId, limit = 20)
-                        .lastOrNull()
-                        ?.takeIf { it.origin == "proactive" }
-                        ?.id
-                }.getOrNull()
-
-                // === 4. 创建用户消息 ===
-                val userMessage = Message(
-                    id = "${timestamp}_${java.util.UUID.randomUUID()}_user",
-                    userId = userId,
-                    companionId = companionId,
-                    role = MessageRole.USER,
-                    content = content,
-                    timestamp = timestamp,
-                    replyToId = replyTargetId
-                )
-
-                // 保存用户消息（重试沿用已入库的那条）
-                updateEmotion(userId, companionId, userMessage.takeIf { persistUserMessage })
-
-                // === 4. 多层记忆系统 ===
-                val memoryContext = memoryLayerManager.getMemoryContext(
-                    userId = userId,
-                    companionId = companionId
-                )
-
-                // === 5. 人格配置 + 统一组装（长期记忆 + 自我叙事 + 情绪指令）===
-                val local = settingsManager.localModelIdFlow.first() != null
-                val baseSystem = if (local) resolvedPrompt.localBase(memoryContext) else personalityManager.generateSystemPrompt(
-                    companionId = companionId,
-                    userId = userId,
-                    memoryContext = memoryContext
-                )
-                _latestMemoryRetrievalTrace.value = null
-                val systemPrompt = characterReplyAssembler.assemble(
-                    baseSystem = baseSystem,
-                    userId = userId,
-                    companionId = companionId,
-                    query = content,
-                    local = local,
-                    onTrace = { traceId ->
-                        _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(userId, companionId, traceId)
-                    },
-                    onRetrievalError = { error ->
-                        Logger.w("ChatViewModel", "Memory 2.0 retrieval fallback: " + (error.message ?: "unknown"))
-                        _error.value = ChatError.UnknownError(
-                            message = "Memory retrieval unavailable: " + (error.message ?: "unknown"),
-                            userMessage = "长期记忆暂不可用，本次回复未使用长期记忆",
-                            canRetry = false
-                        )
-                    }
-                )
-
-                // 使用本次角色配置的采样参数，不再额外请求一次未被使用的分析。
-                val apiParams = com.companion.cc.domain.manager.ApiParameters(
-                    temperature = resolvedPrompt.config.apiParameters.temperature.toDouble(),
-                    topP = resolvedPrompt.config.apiParameters.topP.toDouble(),
-                    frequencyPenalty = resolvedPrompt.config.apiParameters.frequencyPenalty.toDouble(),
-                    presencePenalty = resolvedPrompt.config.apiParameters.presencePenalty.toDouble(),
-                    maxTokens = resolvedPrompt.config.apiParameters.maxTokens
-                )
-
-                // === 8. 构建对话历史（智能筛选）===
-                // The UI intentionally keeps a small window, but request context must use
-                // a fresh Room snapshot so a proactive message cannot be lost in Flow timing.
-                val persistedMessages = runCatching {
-                    messageRepository.getLatestMessagesOnce(
-                        userId = userId,
-                        companionId = companionId,
-                        limit = 100
-                    )
-                }.getOrNull().orEmpty()
-                val proactiveMessages = runCatching {
-                    messageRepository.getProactiveMessagesOnce(userId, companionId)
-                }.getOrNull().orEmpty()
-                val relevantMessages = runCatching {
-                    messageRepository.searchMessagesOnce(userId, companionId, content)
-                }.getOrNull().orEmpty()
-                val contextSource = (_messages.value + persistedMessages + proactiveMessages)
-                    .plus(relevantMessages)
-                    .distinctBy { it.id }
-                val conversationHistory = com.companion.cc.domain.chat.ConversationContextBuilder.build(
-                    messages = contextSource,
-                    maxMessages = 24,
-                    maxCharacters = 12_000,
-                    maxTokens = 3_000,
-                    relevantMessageIds = relevantMessages.map { it.id }.toSet()
-                )
-
-                // === 9. 调用API（流式）===
-                val assistantMessageId = "${System.currentTimeMillis()}_${java.util.UUID.randomUUID()}_assistant"
-                activeAssistantMessageId = assistantMessageId
-                val assistantContent = StringBuilder()
-                activePartialResponse = ""
-                _latestStreamingMessageId.value = assistantMessageId
-                _activeStream.value = ActiveStreamState(assistantMessageId, companionId, "")
-                _messages.value = _messages.value + Message(
-                    id = assistantMessageId,
-                    userId = userId,
-                    companionId = companionId,
-                    role = MessageRole.ASSISTANT,
-                    content = "",
-                    timestamp = System.currentTimeMillis()
-                )
-
-                streamSendMessageUseCase(
-                    systemPrompt = systemPrompt,
-                    conversationHistory = conversationHistory,
-                    apiParams = apiParams,
-                    userId = userId,
-                    characterId = companionId
-                ).catch { e ->
-                    Logger.e("ChatViewModel", "API调用失败: ${e.message}", e)
-                    throw e
-                }.collect { chunk ->
-                    assistantContent.append(chunk)
-                    val currentContent = assistantContent.toString()
-                    activePartialResponse = currentContent
-                    _activeStream.value = ActiveStreamState(
-                        assistantMessageId = assistantMessageId,
-                        companionId = companionId,
-                        text = currentContent,
-                        sequence = (_activeStream.value?.sequence ?: 0L) + 1L
-                    )
-                    _sendState.value = ChatSendState.Streaming(companionId, currentContent)
-                }
-
-                // === 10. 空响应检测 ===
-                if (assistantContent.isBlank()) {
-                    Logger.e("ChatViewModel", "API 返回空响应，丢弃临时助手占位消息")
-                    finishEmptyResponse(companionId)
-                    return@launch
-                }
-
-                // === 11. 保存助手消息（风格调整 + 对白/动作分离）===
-                val finalAssistantMessage = _messages.value
-                    .find { it.id == assistantMessageId }
-                    ?.copy(content = activeStreamText(assistantMessageId))
-                finalAssistantMessage?.let { msg ->
-                    // 添加到上下文管理器
-                    contextManager.addMessage(msg.content, MessageRole.ASSISTANT)
-
-                    // 应用说话风格调整
-                    val adjustedContent = personalityManager.adjustResponse(
-                        response = msg.content,
-                        companionId = companionId
-                    )
-
-                    // 解析对白和动作
-                    val parsed = parseMessageContent(adjustedContent)
-                    val dialogue = parsed.dialogue
-                    val parsedAction = parsed.action
-                    val previousState = runCatching {
-                        innerStateRepository.load(userId, companionId)
-                    }.getOrNull() ?: InnerState()
-                    val action = ActionContinuityPolicy.accept(parsedAction, previousState.recentAction)
-
-                    val finalMessage = msg.copy(content = dialogue, action = action, timestamp = System.currentTimeMillis())
-
-                    // 保存调整后的消息并一次性提交到历史快照
-                    messageRepository.saveMessage(finalMessage)
-                    rememberConversationThread(userId, companionId, userMessage.content, finalMessage.content, finalMessage.action, parsed.scene)
-                     retainMemorySource(finalMessage)
-                     enqueueReflectionJob(finalMessage)
-                     commitActiveStreamMessage(finalMessage)
-                     NotificationHelper.sendIncomingReplyNotification(
-                         context = appContext,
-                         companionName = _currentCharacter.value?.name ?: "弦曜",
-                         content = finalMessage.content,
-                         companionId = companionId
-                     )
-                 }
-
-                // === 12. 语音输出 ===
-                if (_autoPlayTTS.value && finalAssistantMessage != null) {
-                    speakAsCharacter(finalAssistantMessage.content)
-                }
-
-                // === 13. 更新统计 ===
-                updateConversationStats(companionId, _messages.value)
-
-                // === 14. 记录交互时间（成功完成后才记录）===
-                timeContextManager.recordInteraction(
-                    userId = userId,
-                    companionId = companionId,
-                    sessionId = sessionId
-                )
-
-                Logger.d("ChatViewModel", "=== 消息发送完成 ===")
-
-                // 延迟清空流式显示标记，给 UI 时间播放完打字机动画
-                // 延迟时间：30ms * 字符数 + 500ms 缓冲
-                val animationDelay = (finalAssistantMessage?.content?.length ?: 0) * 30L + 500L
-                viewModelScope.launch {
-                    delay(animationDelay)
-                    _latestStreamingMessageId.value = null
-                }
-
-                // 移除正在回复标记
-                activeAssistantMessageId = null
-                activePartialResponse = ""
-                lastFailedRequest = null
-                _sendState.value = ChatSendState.Idle
-                _activeStream.value = null
-                typingStateManager.stopTyping(companionId)
-                onlineStatusManager.setOffline(companionId)  // 同步到全局状态
-
-                _isLoading.value = false
-                activeSendJob = null
-
-            } catch (e: CancellationException) {
-                val partialResponse = activePartialResponse
-                clearActiveStream(removePlaceholder = true)
-                _latestStreamingMessageId.value = null
-                typingStateManager.stopTyping(companionId)
-                onlineStatusManager.setOffline(companionId)
-                _isLoading.value = false
-                _sendState.value = ChatSendState.Cancelled(companionId, partialResponse)
-                activeSendJob = null
-                throw e
             } catch (e: Exception) {
-                Logger.e("ChatViewModel", "发送消息异常", e)
-                val partialResponse = activePartialResponse
+                if (e !is CancellationException) Logger.w("ChatViewModel", "回复已保存，未能完成附加处理", e)
+            }
+            break
+        }
+    }
 
-                // 清空流式标记
-                _latestStreamingMessageId.value = null
-
-                // The original request was recorded before sending; preserve its resolved user ID for retry.
-
-                // 使用类型化的错误处理
-                _error.value = e.toChatError()
-
-                // 发生错误时也要移除标记
-                clearActiveStream(removePlaceholder = true)
-                typingStateManager.stopTyping(companionId)
-                onlineStatusManager.setOffline(companionId)
-
-                _isLoading.value = false
-                _sendState.value = ChatSendState.RetryableFailure(
-                    companionId = companionId,
-                    partialResponse = partialResponse,
-                    message = e.message ?: "发送失败"
-                )
-                activeSendJob = null
+    private suspend fun generate(request: ChatTurn, inputs: List<Message>, prior: List<Message>, resolved: ResolvedCharacterPrompt): String {
+        val user = request.user
+        val character = request.character
+        val local = settingsManager.localModelIdFlow.first() != null
+        val query = request.text
+        val revision = request.anchor != null
+        _latestMemoryRetrievalTrace.value = null
+        // A revision is speculative: the old suffix is still in Room until a complete reply exists.
+        val isolated = revision || history.hasDetachedEvidence(user, character)
+        val memory = if (isolated) CompleteMemoryContext(emptyList(), emptyList(), emptyList())
+            else memoryLayerManager.getMemoryContext(user, character)
+        val base = when {
+            local -> resolved.localBase(memory)
+            isolated -> resolved.config.prompts.system
+            else -> personalityManager.generateSystemPrompt(character, user, memory.copy(shortTerm = emptyList()))
+        }
+        val prompt = if (isolated) base else characterReplyAssembler.assemble(
+            baseSystem = base, userId = user, companionId = character, query = query, local = local,
+            onTrace = { id -> if (turn === request && request.size == inputs.size) {
+                _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(user, character, id)
+            } },
+            onRetrievalError = { cause ->
+                if (turn === request && request.size == inputs.size) _error.value = ChatError.UnknownError(
+                    "Memory retrieval unavailable: ${cause.message}", "长期记忆暂不可用，本次回复未使用长期记忆", false)
+            }
+        )
+        val relevant = if (revision || query.isBlank()) emptyList() else messageRepository.searchMessagesOnce(user, character, query)
+        val recent = if (revision) prior else messageRepository.getLatestMessagesOnce(user, character, 100) +
+            messageRepository.getProactiveMessagesOnce(user, character) + relevant
+        val targetIds = inputs.mapNotNull { it.replyToId }.distinct()
+        val targets = if (targetIds.isEmpty()) emptyList() else history.visible(user, character, targetIds).filter {
+            val anchor = request.anchor
+            anchor == null || it.timestamp < anchor.timestamp || it.timestamp == anchor.timestamp && it.id < anchor.id
+        }
+        val context = requestHistory(recent, inputs, targets, relevant.mapTo(hashSetOf()) { it.id })
+        val params = resolved.config.apiParameters.let {
+            ApiParameters(temperature = it.temperature.toDouble(), topP = it.topP.toDouble(),
+                frequencyPenalty = it.frequencyPenalty.toDouble(), presencePenalty = it.presencePenalty.toDouble(), maxTokens = it.maxTokens)
+        }
+        requireCurrent(request)
+        val id = "${System.currentTimeMillis()}_${UUID.randomUUID()}_assistant"
+        _latestStreamingMessageId.value = id
+        _activeStream.value = ActiveStreamState(id, character, "")
+        upsertMessageInState(Message(id, user, character, MessageRole.ASSISTANT, "", System.currentTimeMillis()))
+        val response = StringBuilder()
+        streamSendMessageUseCase(
+            prompt + "\n需要分段时按自然语意换行，不要编号或重复称呼。", context, params, user, character
+        ).collect { chunk ->
+            currentCoroutineContext().ensureActive()
+            if (chunk.isNotEmpty()) {
+                response.append(chunk)
+                val text = response.toString()
+                _activeStream.value = ActiveStreamState(id, character, text, response.length.toLong())
+                _sendState.value = ChatSendState.Streaming(character, text)
             }
         }
-        return true
+        if (response.isBlank()) throw EmptyReply()
+        return response.toString()
     }
 
     // ==================== 语音功能 ====================
-
-    fun startVoiceInput() {
-        voiceManager.startVoiceInput()
-    }
-
-    fun stopVoiceInput() {
-        voiceManager.stopVoiceInput()
-    }
-
-    fun speak(text: String, pitch: Float = 1.0f, speed: Float = 1.0f) {
-        // V9PM 第 7 项：未显式指定时使用当前角色音色
-        val cfg = _characterVoice.value
-        val p = if (pitch == 1.0f) CharacterVoiceResolver.pitch(cfg) else pitch
-        val s = if (speed == 1.0f) CharacterVoiceResolver.speed(cfg) else speed
-        voiceManager.speak(text, p, s)
-    }
-
-    /** 以当前角色音色朗读（回复完成后的自动 TTS 使用）。 */
-    private fun speakAsCharacter(text: String) {
-        voiceManager.speak(
-            text,
-            CharacterVoiceResolver.pitch(_characterVoice.value),
-            CharacterVoiceResolver.speed(_characterVoice.value)
-        )
-    }
-
-    fun stopSpeaking() {
-        voiceManager.stopSpeaking()
-    }
 
     fun setAutoPlayTTS(enabled: Boolean) {
         _autoPlayTTS.value = enabled
@@ -1421,157 +1004,113 @@ class ChatViewModel @Inject constructor(
      * 删除消息
      */
     fun deleteMessage(messageId: String) {
-        viewModelScope.launch {
+        val row = selectedRow(messageId) ?: return
+        if (turn != null || revisionJob?.isActive == true) return
+        revisionJob = viewModelScope.launch {
             try {
-                // 从数据库删除
+                if (history.alternatives(row).isNotEmpty()) {
+                    _error.value = ChatError.ConfigError("此消息连接其他分支，无法单独删除")
+                    return@launch
+                }
+                check(row.userId == getUserId())
                 messageRepository.deleteMessage(messageId)
-
-                // 从 UI 列表移除
-                val currentMessages = _messages.value.toMutableList()
-                currentMessages.removeAll { it.id == messageId }
-                _messages.value = currentMessages
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel", "删除消息失败", e)
-                _error.value = ChatError.LocalStorageError("删除消息失败: ${e.message}")
+                _messages.value = _messages.value.filterNot { it.id == messageId }
+                if (_focusId.value == messageId) showLatest()
+                else _window.value = _window.value?.filterNot { it.id == messageId }
+                clearSearch()
+                invalidateHistory(row.userId, row.companionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = ChatError.LocalStorageError("无法完成消息删除或刷新上下文")
             }
         }
     }
 
     fun updateMessageImportance(messageId: String, importance: Int) {
-        viewModelScope.launch {
-            try {
-                messageRepository.updateMessageImportance(messageId, importance)
-
-                // 更新 UI 列表中的消息
-                val currentMessages = _messages.value.toMutableList()
-                val index = currentMessages.indexOfFirst { it.id == messageId }
-                if (index != -1) {
-                    currentMessages[index] = currentMessages[index].copy(importance = importance)
-                    _messages.value = currentMessages
-                }
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel", "更新消息重要度失败", e)
-            }
-        }
+        val row = selectedRow(messageId) ?: return
+        changeMetadata(row.copy(importance = importance)) { messageRepository.updateMessageImportance(messageId, importance) }
     }
 
     fun toggleMessageFavorite(messageId: String) {
+        val row = selectedRow(messageId) ?: return
+        changeMetadata(row.copy(isFavorited = !row.isFavorited)) { messageRepository.toggleMessageFavorite(messageId, !row.isFavorited) }
+    }
+
+    private fun changeMetadata(row: Message, write: suspend () -> Unit) {
         viewModelScope.launch {
             try {
-                // 获取当前消息状态
-                val currentMessage = _messages.value.find { it.id == messageId }
-                val newFavoriteState = !(currentMessage?.isFavorited ?: false)
-
-                messageRepository.toggleMessageFavorite(messageId, newFavoriteState)
-
-                // 更新 UI 列表中的消息
-                val currentMessages = _messages.value.toMutableList()
-                val index = currentMessages.indexOfFirst { it.id == messageId }
-                if (index != -1) {
-                    currentMessages[index] = currentMessages[index].copy(isFavorited = newFavoriteState)
-                    _messages.value = currentMessages
-                }
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel", "切换收藏状态失败", e)
+                if (getUserId() != row.userId) return@launch
+                write()
+                if (selectedRow(row.id) == null) return@launch
+                _window.value = _window.value?.map { if (it.id == row.id) row else it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = ChatError.LocalStorageError("消息状态更新失败")
             }
         }
     }
 
-    /**
-     * 编辑消息（重新发送）
-     */
-    fun editMessage(messageId: String, newContent: String, companionId: String) {
-        viewModelScope.launch {
-            try {
-                // 找到要编辑的消息
-                val message = _messages.value.find { it.id == messageId }
-                if (message == null || message.role != MessageRole.USER) {
-                    _error.value = ChatError.ConfigError("只能编辑用户消息")
-                    return@launch
-                }
-
-                // 删除该消息及之后的所有消息
-                val messageIndex = _messages.value.indexOf(message)
-                val messagesToDelete = _messages.value.subList(messageIndex, _messages.value.size)
-                messagesToDelete.forEach { msg ->
-                    messageRepository.deleteMessage(msg.id)
-                }
-
-                // 更新 UI
-                _messages.value = _messages.value.take(messageIndex)
-
-                // 重新发送新内容
-                sendMessage(companionId, newContent)
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel", "编辑消息失败", e)
-                _error.value = ChatError.LocalStorageError("编辑消息失败: ${e.message}")
-            }
+    private suspend fun invalidateHistory(user: String, character: String) {
+        if (userIdFlow.value == user && _currentCompanionId.value == character) _latestMemoryRetrievalTrace.value = null
+        memoryLayerManager.invalidateCharacter(user, character, clearMidTerm = true)
+        contextManager.reset(user, character)
+        innerStateRepository.save(user, character, InnerState(relationshipStage = "初识"))
+        emotionalEngine.resetEmotionalState(user, character)
+        val state = EmotionalState.default()
+        settingsManager.saveEmotionSnapshot("$user:$character", EmotionalStateCodec.encode(state))
+        if (userIdFlow.value == user && _currentCompanionId.value == character) {
+            _emotionalState.value = state
+            _life.value = _life.value?.copy(stage = "初识")
         }
     }
 
-    /**
-     * 重发消息
-     */
-    fun resendMessage(messageId: String, companionId: String) {
-        viewModelScope.launch {
-            try {
-                val message = _messages.value.find { it.id == messageId }
-                if (message == null || message.role != MessageRole.USER) {
-                    _error.value = ChatError.ConfigError("只能重发用户消息")
-                    return@launch
-                }
+    private fun selectedRow(id: String) = (_window.value ?: _messages.value).find {
+        it.id == id && it.userId == userIdFlow.value && it.companionId == _currentCompanionId.value
+    }
 
-                // 删除原消息及之后的消息并重新发送
-                editMessage(messageId, message.content, companionId)
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel", "重发消息失败", e)
-                _error.value = ChatError.LocalStorageError("重发消息失败: ${e.message}")
-            }
+    fun editMessage(messageId: String, newContent: String, companionId: String): Boolean {
+        val row = selectedRow(messageId) ?: return false
+        if (row.role != MessageRole.USER || row.companionId != companionId || row.origin != "chat" ||
+            newContent.isBlank() || turn != null || revisionJob?.isActive == true) return false
+        val now = maxOf(System.currentTimeMillis(), row.timestamp + 1)
+        val request = ChatTurn(row.userId, companionId, row)
+        request.append(row.copy(id = "${now}_${UUID.randomUUID()}_user", content = newContent,
+            timestamp = now, createdAt = now, emotion = null, isFavorited = false, importance = 50))
+        showLatest()
+        startTurn(request)
+        return true
+    }
+
+    fun regenerate(id: String) {
+        val row = selectedRow(id) ?: return
+        if (row.role == MessageRole.ASSISTANT && row.origin == "chat" && turn == null && revisionJob?.isActive != true) {
+            showLatest()
+            startTurn(ChatTurn(row.userId, row.companionId, row))
         }
     }
 
-    // ==================== 辅助方法 ====================
-
-    /**
-     * 构建智能对话历史
-     *
-     * 优先级：
-     * 1. 最近3条消息（保持连贯）
-     * 2. 重要的历史消息（根据 importance）
-     * 3. 填充到 maxMessages 条
-     */
-    private fun buildSmartConversationHistory(
-        messages: List<Message>,
-        maxMessages: Int = 10
-    ): List<Map<String, String>> {
-        if (messages.isEmpty()) return emptyList()
-
-        val result = mutableListOf<Message>()
-
-        // 1. 最近3条消息（必须包含）
-        val recentMessages = messages.takeLast(3)
-        result.addAll(recentMessages)
-
-        // 2. 如果还有空间，添加重要的历史消息
-        val remainingSlots = maxMessages - recentMessages.size
-        if (remainingSlots > 0) {
-            val olderMessages = messages.dropLast(3)
-
-            // 按重要性排序
-            val importantMessages = olderMessages
-                .sortedByDescending { it.importance }
-                .take(remainingSlots)
-                .sortedBy { it.timestamp } // 恢复时间顺序
-
-            result.addAll(0, importantMessages)
-        }
-
-        // 3. 转换为 API 格式
-        return result.map { msg ->
-            mapOf(
-                "role" to if (msg.role == MessageRole.USER) "user" else "assistant",
-                "content" to msg.content
-            )
+    fun switchBranch(id: String, alternative: String) {
+        val row = selectedRow(id) ?: return
+        if (turn != null || revisionJob?.isActive == true) return
+        revisionJob = viewModelScope.launch {
+            try {
+                val last = _messages.value.last().id
+                check(row.userId == getUserId())
+                withContext(NonCancellable) {
+                    history.switch(row, last, alternative)
+                    invalidateHistory(row.userId, row.companionId)
+                }
+                ensureActive()
+                clearSearch()
+                showLatest()
+                locate(alternative)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = ChatError.LocalStorageError("对话已变化，请重新选择分支")
+            }
         }
     }
 
@@ -1775,8 +1314,9 @@ class ChatViewModel @Inject constructor(
      * 保存 AI 伴侣头像
      */
     fun saveCompanionAvatar(companionId: String, avatarUrl: String?) {
+        val owner = userIdFlow.value
         viewModelScope.launch {
-            settingsManager.saveCompanionAvatar(companionId, avatarUrl)
+            settingsManager.saveCompanionAvatar(owner, companionId, avatarUrl)
             Logger.d("ChatViewModel", "伴侣 $companionId 头像已保存")
         }
     }
@@ -1838,14 +1378,18 @@ class ChatViewModel @Inject constructor(
                     declaredScene
                 )
             )
-            if (_currentCompanionId.value == companionId) {
+            if (_currentCompanionId.value == companionId && userIdFlow.value == userId) {
                 _life.value = _life.value?.copy(stage = transitioned.relationshipStage, rhythm = rhythm)
             }
         }.onFailure { Logger.w("ChatViewModel", "更新角色内在状态失败", it) }
     }
 
     override fun onCleared() {
+        val failed = turn
+        if (failed != null && _failedDraft.value != null && failed.anchor == null && failed.pending != null &&
+            failed.user == userIdFlow.value && getDraft(failed.character).isBlank()) {
+            saveDraft(failed.character, failed.snapshot().drop(failed.persisted).joinToString("\n") { it.content })
+        }
         super.onCleared()
-        // VoiceManager 会自动清理
     }
 }

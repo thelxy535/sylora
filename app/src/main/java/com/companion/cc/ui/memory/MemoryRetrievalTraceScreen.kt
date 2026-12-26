@@ -1,6 +1,8 @@
 package com.companion.cc.ui.memory
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,16 +18,21 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.ui.components.UtilityDivider
 import com.companion.cc.ui.components.UtilitySection
 import com.companion.cc.ui.components.V9PMActionButton
 import com.companion.cc.ui.components.V9PMTopBar
 import com.companion.cc.ui.memory.MemoryRetrievalTraceState.Content
 import com.companion.cc.ui.memory.MemoryRetrievalTraceState.Loading
+import com.companion.cc.ui.memory.MemoryScopeViewModel.Visibility
 
 @Composable
 fun MemoryRetrievalTraceScreen(
@@ -39,15 +46,37 @@ fun MemoryRetrievalTraceScreen(
     val state = viewModel.state
     // Route arguments can change one composition before the new load starts.
     val changed = state is Content && (state.companionId != companionId || state.traceId != traceId)
+    val display = when {
+        changed -> Loading
+        state !is Content -> state
+        else -> key(state.userId, companionId, traceId) {
+            val scope = hiltViewModel<MemoryScopeViewModel>()
+            val visibility by remember(scope, state.selections, state.query) {
+                scope.visibleNodes(state.userId, companionId, state.selections.map { it.nodeId }, state.query)
+            }.collectAsStateWithLifecycle(initialValue = null)
+            when (val current = visibility) {
+                null -> Loading
+                Visibility.Hidden -> MemoryRetrievalTraceState.Missing
+                Visibility.Error -> MemoryRetrievalTraceState.Error
+                is Visibility.Current -> state.visibleTrace(current.ids)
+            }
+        }
+    }
     MemoryRetrievalTraceContent(
-        state = if (changed) Loading else state,
+        state = display,
         onNavigateBack = onNavigateBack,
-        onOpenDetail = onOpenDetail,
+        onOpenDetail = { if (viewModel.state === state) onOpenDetail(it) },
         onRetry = { viewModel.load(companionId, traceId) },
         onFeedback = { nodeId, vote ->
             if (viewModel.state === state) viewModel.submitFeedback(nodeId, vote)
         }
     )
+}
+
+internal fun Content.visibleTrace(ids: Set<String>): MemoryRetrievalTraceState {
+    if (selections.all { it.nodeId in ids }) return this
+    val visible = selections.filter { it.nodeId in ids }
+    return if (visible.isEmpty()) MemoryRetrievalTraceState.Missing else copy(selections = visible)
 }
 
 @Composable
@@ -60,7 +89,7 @@ internal fun MemoryRetrievalTraceContent(
 ) {
     Scaffold(topBar = {
         V9PMTopBar(
-            title = { Text("记忆召回记录", fontWeight = FontWeight.SemiBold) },
+            title = { Text("为什么记得？", fontWeight = FontWeight.SemiBold) },
             onNavigateBack = onNavigateBack,
             modifier = Modifier.padding(top = 44.dp)
         )
@@ -74,42 +103,36 @@ internal fun MemoryRetrievalTraceContent(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                UtilitySection(title = "本次召回") {
+                UtilitySection(title = "这次聊天") {
                     when (state) {
                         Loading -> {
-                            Text("正在加载召回记录…")
+                            Text("正在查看这次回复参考了什么…")
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                         }
-                        MemoryRetrievalTraceState.Missing -> Text("召回记录不存在或不属于当前角色")
+                        MemoryRetrievalTraceState.Missing -> Text("当前对话里已找不到这条记录。")
                         MemoryRetrievalTraceState.Error -> {
-                            Text("召回记录加载失败，请重试", color = MaterialTheme.colorScheme.error)
+                            Text("暂时看不到这条记录，请重试。", color = MaterialTheme.colorScheme.error)
                             V9PMActionButton("重新加载", onRetry, Modifier.padding(top = 8.dp))
                         }
                         is Content -> {
-                            Text("查询：${state.query}")
-                            Text("耗时：${state.durationMs} ms")
+                            if (state.query.isNotBlank()) {
+                                Text("你说：“${state.query}”", style = MaterialTheme.typography.bodyLarge)
+                            }
+                            Text(if (state.selections.isEmpty()) "这次回复没有参考以前的回忆。"
+                                else "这次回复参考了下面 ${state.selections.size} 条回忆。你的反馈会影响以后优先参考哪些回忆。",
+                                Modifier.padding(top = 8.dp))
                         }
                     }
                 }
             }
             if (state is Content) {
-                item {
-                    UtilitySection(title = "相关记忆 · ${state.selections.size} 条") {
-                        Text(if (state.selections.isEmpty()) "没有匹配到已确认的细节，本轮不额外引用。"
-                            else "反馈会影响后续排序。内容有误时，可在记忆详情里选择「禁止召回」。")
-                    }
-                }
                 items(state.selections, key = { it.nodeId }) { selection ->
                     val nodeId = selection.nodeId
                     val vote = state.feedback[nodeId]
-                    val heading = selection.title.takeUnless { it.isBlank() || selection.content.startsWith(it) } ?: "记忆内容"
+                    val heading = selection.title.takeUnless { it.isBlank() || selection.content.startsWith(it) } ?: "相关回忆"
                     UtilitySection(title = heading) {
                         if (selection.content.isNotBlank()) {
                             Text(selection.content)
-                            UtilityDivider()
-                        }
-                        if (selection.explanation.isNotBlank()) {
-                            Text(selection.explanation)
                             UtilityDivider()
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -139,9 +162,23 @@ internal fun MemoryRetrievalTraceContent(
                         }
                         OutlinedButton(
                             onClick = { onOpenDetail(nodeId) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)
                         ) {
                             Text("查看记忆详情")
+                        }
+                    }
+                }
+                item {
+                    key(state.userId, state.companionId, state.traceId) {
+                        Column(Modifier.fillMaxWidth()) {
+                            MemoryDisclosure("技术详情") {
+                                Text("查找耗时：${state.durationMs} ms")
+                                state.selections.forEachIndexed { index, selection ->
+                                    if (selection.explanation.isNotBlank()) {
+                                        Text("第 ${index + 1} 条：${selection.explanation}", Modifier.padding(top = 8.dp))
+                                    }
+                                }
+                            }
                         }
                     }
                 }

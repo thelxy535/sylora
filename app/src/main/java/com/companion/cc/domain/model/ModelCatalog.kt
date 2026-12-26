@@ -10,11 +10,13 @@ class CatalogModel internal constructor(
     val fileName: String,
     val bytes: Long,
     val sha256: String,
-    mirrored: Boolean = false
+    mirrored: Boolean = false,
+    hfMirror: Boolean = false
 ) {
     val page = "https://huggingface.co/$repo"
     val sources = buildMap {
         if (mirrored) put("魔搭", "https://www.modelscope.cn/models/$repo/resolve/master/$fileName")
+        if (hfMirror) put("HF-Mirror（第三方）", "https://hf-mirror.com/$repo/resolve/main/$fileName?download=true")
         put("Hugging Face", "$page/resolve/main/$fileName?download=true")
     }
 }
@@ -31,7 +33,7 @@ internal val lightModel = qwen("0.5B", "入门试跑", "适合中文问候和短
 internal val compactModel = CatalogModel(
     "MiniCPM4 0.5B", "节省空间", "这里体积最小，适合在手机上尝试中文短问答。复杂角色扮演建议换更大的模型。",
     "Apache 2.0", "mradermacher/MiniCPM4-0.5B-GGUF", "MiniCPM4-0.5B.Q4_K_M.gguf",
-    278_689_216, "c77c0e149683e2d29c5537128b7679fa7e3c6205c91021dc11f465b9424ac231"
+    278_689_216, "c77c0e149683e2d29c5537128b7679fa7e3c6205c91021dc11f465b9424ac231", hfMirror = true
 )
 internal val modelCatalog = listOf(
     dailyModel, lightModel,
@@ -40,23 +42,23 @@ internal val modelCatalog = listOf(
     CatalogModel(
         "Qwen3 4B Instruct 2507", "细致人设", "非思考版，适合中文长指令和复杂角色设定。文件较大，建议内存充足时使用。",
         "Apache 2.0", "unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-        2_497_281_120, "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
+        2_497_281_120, "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597", mirrored = true
     ),
     compactModel,
     CatalogModel(
         "Gemma 3 1B IT", "多语言交流", "适合短句练习和多语言闲聊。仅支持文字，中文角色细节建议与千问对比。",
         "Gemma 使用条款", "ggml-org/gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q4_K_M.gguf",
-        806_058_240, "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135"
+        806_058_240, "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135", mirrored = true
     ),
     CatalogModel(
         "Llama 3.2 1B Instruct", "英语陪练", "适合轻量英语对话和场景扮演。中文不在官方支持语言之列，中文聊天优先选千问。",
         "Llama 3.2 社区许可", "bartowski/Llama-3.2-1B-Instruct-GGUF", "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-        807_694_464, "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83"
+        807_694_464, "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83", mirrored = true
     ),
     CatalogModel(
         "DeepSeek R1 蒸馏 1.5B", "推理问答", "适合需要分步分析的中文问题。可能输出思考过程、占用更多词元，不适合追求即时回应的角色对话。",
         "原模型 MIT · 量化仓库 Apache 2.0", "unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
         "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf", 1_117_321_312,
-        "f3bdf9cf31dee4b57ae4e455a1cb0d01b5c2c1b50d72d3112141c195506c2840"
+        "f3bdf9cf31dee4b57ae4e455a1cb0d01b5c2c1b50d72d3112141c195506c2840", mirrored = true
     )
 )

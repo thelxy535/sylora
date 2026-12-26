@@ -13,7 +13,7 @@ import java.util.zip.ZipFile
 private object NativeAvatar {
     init { System.loadLibrary("sylora_avatar") }
     external fun open(archive: AvatarArchive, manifest: ByteArray): Long
-    external fun frame(handle: Long, bitmap: Bitmap, dt: Double, slot: Int, x: Float, y: Float, tap: Boolean): Boolean
+    external fun frame(handle: Long, bitmap: Bitmap, dt: Double, slot: Int, x: Float, y: Float, tap: Boolean, mouth: Float): Boolean
     external fun close(handle: Long)
 }
 
@@ -94,9 +94,9 @@ private class AvatarArchive(private val zip: ZipFile) {
 
 /** Confined to one rendering coroutine. The ZIP is closed before the first frame. */
 internal class AvatarSession private constructor(private var handle: Long) : Closeable {
-    fun draw(bitmap: Bitmap, dt: Double, slot: PortraitSlot, x: Float = 0f, y: Float = 0f, tap: Boolean = false) {
+    fun draw(bitmap: Bitmap, dt: Double, slot: PortraitSlot, x: Float = 0f, y: Float = 0f, tap: Boolean = false, mouth: Float = 0f) {
         check(handle != 0L)
-        checkModel(NativeAvatar.frame(handle, bitmap, dt, slot.ordinal, x, y, tap), "无法渲染动态形象，请切换立绘或更换模型包")
+        checkModel(NativeAvatar.frame(handle, bitmap, dt, slot.ordinal, x, y, tap, mouth), "无法渲染动态形象，请切换立绘或更换模型包")
     }
 
     override fun close() {

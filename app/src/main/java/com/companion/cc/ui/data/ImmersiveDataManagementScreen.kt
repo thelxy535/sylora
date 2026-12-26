@@ -44,7 +44,6 @@ fun ImmersiveDataManagementScreen(
     val resultMessage by viewModel.resultMessage.collectAsState()
     val storageInfo by viewModel.storageInfo.collectAsState()
     val pendingCapsuleExport by viewModel.pendingCapsuleExport.collectAsState()
-    val pendingDataExport by viewModel.pendingDataExport.collectAsState()
     val capsuleImportReport by viewModel.lastCapsuleImportReport.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -77,53 +76,6 @@ fun ImmersiveDataManagementScreen(
 
     LaunchedEffect(pendingCapsuleExport) {
         pendingCapsuleExport?.let { createDocumentLauncher.launch(it.fileName) }
-    }
-
-    val createDataDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri: Uri? ->
-        val pendingExport = pendingDataExport
-        if (uri != null && pendingExport != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { output ->
-                    output.writer(Charsets.UTF_8).use { writer -> writer.write(pendingExport.json) }
-                } ?: error("无法打开目标文件")
-            }.onSuccess {
-                coroutineScope.launch { snackbarHostState.showSnackbar("数据备份已保存") }
-            }.onFailure { error ->
-                android.util.Log.e("DataManagementScreen", "写入数据备份失败", error)
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar("保存失败：${error.message ?: "无法写入文件"}")
-                }
-            }
-        }
-        viewModel.consumePendingDataExport()
-    }
-
-    LaunchedEffect(pendingDataExport) {
-        pendingDataExport?.let { createDataDocumentLauncher.launch(it.fileName) }
-    }
-
-    val dataFilePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        uri?.let {
-            runCatching {
-                val size = context.contentResolver.openAssetFileDescriptor(it, "r")?.use { descriptor ->
-                    descriptor.length
-                } ?: -1L
-                if (size >= 0L) require(size < MAX_IMPORT_BYTES) { "文件过大，最大支持 10 MB" }
-                context.contentResolver.openInputStream(it)?.use { input ->
-                    readUtf8Limited(input, MAX_IMPORT_BYTES)
-                } ?: error("无法打开源文件")
-            }.onSuccess(viewModel::importData)
-                .onFailure { error ->
-                    android.util.Log.e("DataManagementScreen", "读取数据备份失败", error)
-                    coroutineScope.launch {
-                        snackbarHostState.showSnackbar("读取失败：${error.message ?: "文件无效"}")
-                    }
-                }
-        }
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -164,12 +116,6 @@ fun ImmersiveDataManagementScreen(
 
     val visualTheme = LocalVisualTheme.current
     val accentColor = visualTheme.tokens.accent
-    val requestDataExport = rememberTactileAction(enabled = !isProcessing) {
-        viewModel.exportData()
-    }
-    val importData = rememberTactileAction(enabled = !isProcessing) {
-        dataFilePickerLauncher.launch(arrayOf("application/json"))
-    }
     val requestCapsuleExport = rememberTactileAction(enabled = !isProcessing) {
         showCapsulePrivacyDialog = true
     }
@@ -223,30 +169,10 @@ fun ImmersiveDataManagementScreen(
                 )
             }
 
-            SceneSection(title = "数据传输", icon = Icons.Default.SwapHoriz) {
-                Text(
-                    text = "数据备份包含当前账户的角色、对话、结构化记忆与连接设置；记忆胶囊可导入到当前选择的角色。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
-                SceneAction(
-                    title = "导出数据备份",
-                    description = "将当前账户的对话与连接设置保存为 JSON",
-                    icon = Icons.Default.FileDownload,
-                    onClick = requestDataExport,
-                    enabled = !isProcessing,
-                    tone = SceneActionTone.Primary
-                )
-                Divider()
-                SceneAction(
-                    title = "导入数据备份",
-                    description = "从 JSON 恢复当前账户的数据",
-                    icon = Icons.Default.FileUpload,
-                    onClick = importData,
-                    enabled = !isProcessing
-                )
-                Divider()
+            SceneSection(title = "隐私与备份恢复", icon = Icons.Default.Storage) {
+                com.companion.cc.ui.privacy.PrivacySettingsSection()
+            }
+            SceneSection(title = "当前角色的记忆", icon = Icons.Default.SwapHoriz) {
                 SceneAction(
                     title = "导出记忆胶囊",
                     description = "导出当前角色的结构化记忆",

@@ -52,6 +52,10 @@ class ChatViewModelResolverTest {
     private lateinit var networkMonitor: com.companion.cc.util.NetworkMonitor
     private lateinit var typingStateManager: TypingStateManager
     private lateinit var applicationScope: TestScope
+    private lateinit var history: com.companion.cc.data.repository.ChatHistoryRepository
+    private lateinit var settings: com.companion.cc.data.local.SettingsManager
+    private val account = MutableStateFlow("test-user-123")
+    private val observed = MutableStateFlow<List<Message>>(emptyList())
 
     private val localModelId = MutableStateFlow<String?>(null)
     private val testDispatcher = StandardTestDispatcher()
@@ -67,9 +71,20 @@ class ChatViewModelResolverTest {
         memoryLayerManager = mock()
         characterCatalog = mock()
         streamSendMessageUseCase = mock()
-        messageRepository = mock()
-        visionManager = mock()
-        networkMonitor = mock()
+        messageRepository = mock {
+            onBlocking { getLatestMessagesOnce(any(), any(), any()) } doReturn emptyList()
+            onBlocking { searchMessagesOnce(any(), any(), any(), any()) } doReturn emptyList()
+            onBlocking { getProactiveMessagesOnce(any(), any(), any()) } doReturn emptyList()
+        }
+        history = mock {
+            onBlocking { hasDetachedEvidence(any(), any()) } doReturn false
+        }
+        visionManager = mock {
+            onBlocking { analyzeImage(any(), any(), any(), any()) } doReturn VisionAnalysis(environment = "室外")
+        }
+        networkMonitor = mock {
+            on { networkState } doReturn flowOf(com.companion.cc.util.NetworkState.Online)
+        }
         typingStateManager = mock {
             on { typingCharacters } doReturn MutableStateFlow(emptySet())
         }
@@ -77,18 +92,21 @@ class ChatViewModelResolverTest {
 
         emotionEngine = com.companion.cc.domain.engine.EmotionalEngine()
         val mockSettingsManager = mock<com.companion.cc.data.local.SettingsManager>()
+        settings = mockSettingsManager
+        whenever(mockSettingsManager.baseUrlFlow).thenReturn(flowOf("https://example.invalid"))
+        wheneverBlocking { settings.isConversationMuted(any(), any()) }.thenReturn(true)
         whenever(mockSettingsManager.localModelIdFlow).thenReturn(localModelId)
-        whenever(mockSettingsManager.materialStyleFlow).thenReturn(flowOf("GLASS"))
         whenever(mockSettingsManager.userAvatarFlow).thenReturn(flowOf(null))
         whenever(mockSettingsManager.getCompanionAvatarFlow(any())).thenReturn(flowOf(null))
 
         viewModel = ChatViewModel(
             getMessagesUseCase = mock {
-                onBlocking { invoke(any(), any()) } doReturn flowOf(emptyList())
+                on { invoke(any(), any()) } doReturn observed
             },
             streamSendMessageUseCase = streamSendMessageUseCase,
             detectEmotionUseCase = mock(),
             messageRepository = messageRepository,
+            history = history,
             memoryManagementUseCase = mock(),
             memoryRepository = mock(),
             captureSettings = mock(),
@@ -102,7 +120,7 @@ class ChatViewModelResolverTest {
                 on { conversationRounds } doReturn MutableStateFlow(0)
             },
             voiceManager = mock {
-                on { recognitionResult } doReturn MutableStateFlow(null)
+                on { isListening } doReturn MutableStateFlow(false)
             },
             settingsManager = mockSettingsManager,
             networkMonitor = networkMonitor,
@@ -141,8 +159,8 @@ class ChatViewModelResolverTest {
             customCharacterRepository = mock(),
             characterCatalog = characterCatalog,
             currentUserProvider = mock {
-                onBlocking { requireUserId() } doReturn testUserId
-                on { userId } doReturn flowOf(testUserId)
+                onBlocking { requireUserId() } doAnswer { account.value }
+                on { userId } doReturn account
             },
             characterPromptResolver = characterPromptResolver,
             typingStateManager = typingStateManager,
@@ -161,6 +179,7 @@ class ChatViewModelResolverTest {
             applicationScope = applicationScope,
             appContext = mock()
         )
+        testDispatcher.scheduler.runCurrent()
     }
 
     /** 供"召回失败"场景使用：让 mock 组装器触发 onRetrievalError。 */
@@ -511,7 +530,7 @@ class ChatViewModelResolverTest {
         assertTrue(viewModel.messages.value.none { it.role == MessageRole.ASSISTANT })
         assertTrue(viewModel.sendState.value is ChatSendState.RetryableFailure)
         org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.never()).saveMessage(
-            check { assertEquals(MessageRole.ASSISTANT, it.role) }
+            argThat { role == MessageRole.ASSISTANT }
         )
     }
 
@@ -590,9 +609,9 @@ class ChatViewModelResolverTest {
         assertTrue(viewModel.messages.value.none { it.role == MessageRole.ASSISTANT })
         assertTrue(viewModel.error.value?.canRetry == true)
         assertTrue(viewModel.sendState.value is ChatSendState.RetryableFailure)
-        org.mockito.kotlin.verify(messageRepository).saveMessage(check { assertEquals(MessageRole.USER, it.role) })
+        org.mockito.kotlin.verify(messageRepository).saveMessage(argThat { role == MessageRole.USER })
         org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.never()).saveMessage(
-            check { assertEquals(MessageRole.ASSISTANT, it.role) }
+            argThat { role == MessageRole.ASSISTANT }
         )
 
         val afterFirst = emotionEngine.getEmotionalState(testUserId, testCharacterId)
@@ -605,10 +624,10 @@ class ChatViewModelResolverTest {
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.USER })
         assertEquals(1, viewModel.messages.value.count { it.role == MessageRole.ASSISTANT })
         org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.times(1)).saveMessage(
-            check { assertEquals(MessageRole.USER, it.role) }
+            argThat { role == MessageRole.USER }
         )
         org.mockito.kotlin.verify(messageRepository, org.mockito.kotlin.times(1)).saveMessage(
-            check { assertEquals(MessageRole.ASSISTANT, it.role) }
+            argThat { role == MessageRole.ASSISTANT }
         )
     }
 
@@ -639,6 +658,158 @@ class ChatViewModelResolverTest {
         assertTrue(builtIn.contains("Test background"))
         assertTrue(builtIn.contains("friendly"))
         assertFalse(builtIn.contains(custom.config.prompts.system))
+    }
+
+    private suspend fun prepareGeneration() {
+        whenever(characterPromptResolver.resolve(testCharacterId)).thenReturn(ResolvedCharacterPrompt(testConfig()))
+        whenever(memoryLayerManager.getMemoryContext(any(), any())).thenReturn(
+            CompleteMemoryContext(emptyList(), emptyList(), emptyList()))
+        whenever(personalityManager.generateSystemPrompt(any(), any(), any())).thenReturn("base")
+        whenever(personalityManager.adjustResponse(any(), any())).thenAnswer { it.getArgument(0) }
+    }
+
+    @Test fun `immediate stop retains the input and retry does not duplicate it`() = runTest(testDispatcher) {
+        prepareGeneration()
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(flowOf("回答"))
+        assertTrue(viewModel.sendMessage(testCharacterId, "第一次输入"))
+        viewModel.stopSending()
+        advanceUntilIdle()
+        assertFalse(viewModel.isLoading.value)
+        assertEquals("第一次输入", viewModel.failedDraft.value?.text)
+        verify(messageRepository, never()).saveMessage(argThat { role == MessageRole.ASSISTANT })
+        viewModel.retryLastMessage()
+        advanceUntilIdle()
+        val saved = argumentCaptor<Message>()
+        verify(messageRepository, times(2)).saveMessage(saved.capture())
+        assertEquals(listOf("第一次输入", "回答"), saved.allValues.map { it.content })
+        assertNull(viewModel.failedDraft.value)
+    }
+
+    @Test fun `burst while streaming cancels speculation and commits only one full answer`() = runTest(testDispatcher) {
+        prepareGeneration()
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
+            kotlinx.coroutines.flow.flow { emit("过时回答"); kotlinx.coroutines.awaitCancellation() }, flowOf("新回答"))
+        assertTrue(viewModel.sendMessage(testCharacterId, "周五"))
+        assertTrue(viewModel.sendMessage(testCharacterId, "去公园"))
+        advanceUntilIdle()
+        assertEquals("过时回答", viewModel.activeStream.value?.text)
+        assertTrue(viewModel.sendMessage(testCharacterId, "改成周六"))
+        advanceUntilIdle()
+        val saved = argumentCaptor<Message>()
+        verify(messageRepository, times(4)).saveMessage(saved.capture())
+        assertEquals(listOf("周五", "去公园", "改成周六", "新回答"), saved.allValues.map { it.content })
+        assertTrue(saved.allValues.zipWithNext().all { (a, b) -> a.timestamp < b.timestamp })
+        val calls = argumentCaptor<List<Map<String, String>>>()
+        verify(streamSendMessageUseCase, times(2)).invoke(any(), calls.capture(), any(), any(), any())
+        assertEquals("周五\n去公园\n改成周六", calls.lastValue.single()["content"])
+        verify(settings).isConversationMuted(testUserId, testCharacterId)
+    }
+
+    @Test fun `account change cancels generation and isolates drafts and retry state`() = runTest(testDispatcher) {
+        prepareGeneration()
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
+            kotlinx.coroutines.flow.flow { emit("片段"); kotlinx.coroutines.awaitCancellation() })
+        viewModel.saveDraft(testCharacterId, "私密草稿")
+        viewModel.sendMessage(testCharacterId, "原账号消息")
+        advanceUntilIdle()
+        assertEquals("片段", viewModel.activeStream.value?.text)
+        account.value = "other"
+        advanceUntilIdle()
+        assertTrue(viewModel.messages.value.isEmpty())
+        assertNull(viewModel.activeStream.value)
+        assertNull(viewModel.failedDraft.value)
+        assertEquals("", viewModel.getDraft(testCharacterId))
+        verify(messageRepository).saveMessage(argThat { role == MessageRole.USER && userId == testUserId })
+        account.value = testUserId
+        advanceUntilIdle()
+        assertEquals("私密草稿", viewModel.getDraft(testCharacterId))
+        viewModel.clearDraft(testCharacterId)
+    }
+
+    @Test fun `editing builds only from strict prefix and replaces after successful retry`() = runTest(testDispatcher) {
+        prepareGeneration()
+        val row = Message("old", testUserId, testCharacterId, MessageRole.USER, "旧计划", 10)
+        val prefix = row.copy(id = "before", content = "之前", timestamp = 1, role = MessageRole.ASSISTANT)
+        val tail = row.copy(id = "tail", content = "过期后续", timestamp = 12, role = MessageRole.ASSISTANT)
+        viewModel.loadMessages(testCharacterId)
+        runCurrent()
+        whenever(history.around(testUserId, testCharacterId, row.id)).thenReturn(listOf(prefix, row, tail))
+        viewModel.locate(row.id)
+        runCurrent()
+        whenever(history.before(row, 100)).thenReturn(listOf(prefix))
+        whenever(messageRepository.getLatestMessagesOnce(testUserId, testCharacterId, 1)).thenReturn(listOf(tail))
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
+            kotlinx.coroutines.flow.emptyFlow(), flowOf("新回复"))
+        assertTrue(viewModel.editMessage(row.id, "新计划", testCharacterId))
+        advanceUntilIdle()
+        verify(history, never()).replace(any(), any(), any())
+        assertEquals("新计划", viewModel.failedDraft.value?.text)
+        viewModel.retryLastMessage()
+        advanceUntilIdle()
+        val replacement = argumentCaptor<List<Message>>()
+        verify(history).replace(eq(row), eq(tail.id), replacement.capture())
+        assertEquals(listOf("新计划", "新回复"), replacement.firstValue.map { it.content })
+        val context = argumentCaptor<List<Map<String, String>>>()
+        verify(streamSendMessageUseCase, times(2)).invoke(any(), context.capture(), any(), any(), any())
+        assertEquals(listOf("之前", "新计划"), context.lastValue.map { it["content"] })
+        verify(memoryLayerManager, never()).getMemoryContext(any(), any())
+    }
+
+    @Test fun `search replaces a pending keyword and clears results on account change`() = runTest(testDispatcher) {
+        viewModel.loadMessages(testCharacterId)
+        runCurrent()
+        val hit = Message("found", testUserId, testCharacterId, MessageRole.USER, "新查询", 1)
+        whenever(history.search(testUserId, testCharacterId, "新查询", 0, 41)).thenReturn(listOf(hit))
+        viewModel.searchMessages("旧查询")
+        advanceTimeBy(100)
+        viewModel.searchMessages("新查询")
+        advanceUntilIdle()
+        assertEquals(listOf(hit), viewModel.searchResults.value)
+        assertFalse(viewModel.isSearching.value)
+        verify(history, never()).search(any(), any(), eq("旧查询"), any(), any())
+        account.value = "other"
+        advanceUntilIdle()
+        assertTrue(viewModel.searchResults.value.isEmpty())
+    }
+
+    @Test fun `detached evidence bypasses cached summaries and long term recall`() = runTest(testDispatcher) {
+        prepareGeneration()
+        whenever(history.hasDetachedEvidence(testUserId, testCharacterId)).thenReturn(true)
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(flowOf("可见路径"))
+        viewModel.sendMessage(testCharacterId, "继续")
+        advanceUntilIdle()
+        verify(memoryLayerManager, never()).getMemoryContext(any(), any())
+        assertNull(viewModel.latestMemoryRetrievalTrace.value)
+        assertEquals("可见路径", viewModel.messages.value.last().content)
+    }
+
+    @Test fun `regenerate only sends the preceding burst even if Room refreshes during a stream`() = runTest(testDispatcher) {
+        prepareGeneration()
+        val first = Message("one", testUserId, testCharacterId, MessageRole.USER, "海边", 10)
+        val second = first.copy(id = "two", content = "改成山里")
+        val answer = first.copy(id = "answer", role = MessageRole.ASSISTANT, content = "旧回答", timestamp = 11)
+        val suffix = first.copy(id = "later", content = "后续消息", timestamp = 12)
+        viewModel.loadMessages(testCharacterId)
+        runCurrent()
+        whenever(history.around(testUserId, testCharacterId, answer.id)).thenReturn(listOf(first, second, answer, suffix))
+        viewModel.locate(answer.id)
+        runCurrent()
+        whenever(history.before(answer, 100)).thenReturn(listOf(first, second))
+        whenever(messageRepository.getLatestMessagesOnce(testUserId, testCharacterId, 1)).thenReturn(listOf(suffix))
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(kotlinx.coroutines.flow.flow {
+            emit("新")
+            observed.value = listOf(first, second, answer, suffix)
+            kotlinx.coroutines.yield()
+            emit("回答")
+        })
+        viewModel.regenerate(answer.id)
+        advanceUntilIdle()
+        val calls = argumentCaptor<List<Map<String, String>>>()
+        verify(streamSendMessageUseCase).invoke(any(), calls.capture(), any(), any(), any())
+        assertEquals("海边\n改成山里", calls.firstValue.single()["content"])
+        val replacement = argumentCaptor<List<Message>>()
+        verify(history).replace(eq(answer), eq(suffix.id), replacement.capture())
+        assertEquals("新回答", replacement.firstValue.single().content)
     }
 
     private fun testConfig() = CompanionConfig(

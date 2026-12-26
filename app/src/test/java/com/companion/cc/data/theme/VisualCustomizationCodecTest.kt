@@ -20,6 +20,7 @@ class VisualCustomizationCodecTest {
             accentHex = "#7A6FF0",
             effectsPreference = VisualEffectsPreference.ENHANCED,
             glassOpacity = 0.74f,
+            dynamicBackground = false,
             backdrops = mapOf(
                 BackdropTarget.CHAT to VisualBackdrop(
                     kind = BackdropKind.IMAGE,
@@ -80,6 +81,7 @@ class VisualCustomizationCodecTest {
         )
 
         assertEquals("#AABBCC", decoded.accentHex)
+        assertEquals(true, decoded.dynamicBackground)
         assertEquals(0.88f, decoded.glassOpacity)
         val backdrop = requireNotNull(decoded.backdrops[BackdropTarget.CHAT])
         assertEquals(1f, backdrop.imageOpacity)

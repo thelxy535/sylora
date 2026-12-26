@@ -26,6 +26,9 @@ fun CCApp(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    if (currentRoute == com.companion.cc.ui.navigation.Screen.Home.route) {
+        com.companion.cc.ui.update.HomeUpdateNotice()
+    }
     val visibleEntries by navController.visibleEntries.collectAsState()
     val showMainBottomBar = shouldShowMainBottomBar(
         currentRoute = currentRoute,

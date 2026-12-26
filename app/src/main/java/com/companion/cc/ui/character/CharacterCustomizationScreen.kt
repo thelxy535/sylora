@@ -4,6 +4,7 @@ import com.companion.cc.domain.memory.MemoryCapturePreference
 import com.companion.cc.ui.memory.MemoryCapturePicker
 import com.companion.cc.ui.designsystem.auroraScreenBackground
 import com.companion.cc.ui.components.V9PMActionButton
+import com.companion.cc.ui.components.V9PMChoiceRow
 import com.companion.cc.ui.components.V9PMDialogSurface
 import com.companion.cc.ui.components.V9PMTextField
 import com.companion.cc.ui.components.V9PMTopBar
@@ -86,12 +87,9 @@ fun CharacterCustomizationScreen(
         }
     }
 
+    // Each create route owns its ViewModel. Do not erase the draft when returning from a test chat.
     LaunchedEffect(characterId) {
-        if (characterId != null) {
-            viewModel.loadCharacterForEdit(characterId)
-        } else {
-            viewModel.startNewCharacter()
-        }
+        if (characterId != null) viewModel.loadCharacterForEdit(characterId)
     }
 
     // 监听保存成功后返回
@@ -173,7 +171,7 @@ fun CharacterCustomizationScreen(
                     .fillMaxWidth()
             ) {
                 when (currentStep) {
-                    CustomizationStep.BASIC_INFO -> BasicInfoStep(viewModel)
+                    CustomizationStep.BASIC_INFO -> BasicInfoStep(viewModel, creating = characterId == null)
                     CustomizationStep.PERSONALITY -> PersonalityStep(viewModel)
                     CustomizationStep.BEHAVIOR -> BehaviorStep(viewModel)
                     CustomizationStep.EXAMPLES -> ExamplesStep(viewModel)
@@ -208,6 +206,13 @@ fun CharacterCustomizationScreen(
                         enabled = navigationEnabled,
                         modifier = Modifier.weight(1f),
                         height = 44.dp
+                    )
+                } else if (characterId == null) {
+                    V9PMActionButton(
+                        label = "直接创建",
+                        onClick = viewModel::saveCharacter,
+                        enabled = isFormValid && !isSaving,
+                        modifier = Modifier.weight(1f)
                     )
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
@@ -346,7 +351,7 @@ fun StepIndicator(
  * 基本信息步骤
  */
 @Composable
-fun BasicInfoStep(viewModel: CharacterCustomizationViewModel) {
+private fun BasicInfoStep(viewModel: CharacterCustomizationViewModel, creating: Boolean) {
     val name by viewModel.name.collectAsState()
     val description by viewModel.description.collectAsState()
     val backstory by viewModel.backstory.collectAsState()
@@ -364,12 +369,29 @@ fun BasicInfoStep(viewModel: CharacterCustomizationViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            "让我们先从基本信息开始",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Bold
-        )
+        if (creating) {
+            val template by viewModel.template.collectAsState()
+            var choosing by rememberSaveable { mutableStateOf(false) }
+            V9PMActionButton(template?.let { "更换模板 · ${it.title}" } ?: "选择角色模板", { choosing = true })
+            Text("选模板后只需取名，就能直接创建。也可以自己填完三项必填内容，点「下一步」细调性格、声音与对话。",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (choosing) {
+                V9PMDialogSurface(onDismissRequest = { choosing = false }) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("选择角色模板", style = MaterialTheme.typography.titleLarge)
+                        Text("填写介绍、背景、问候和相处风格。切换时保留你改写过的内容。",
+                            style = MaterialTheme.typography.bodyMedium)
+                        for (option in CharacterTemplate.entries) {
+                            V9PMChoiceRow(option.title, option.fields.description,
+                                selected = template == option,
+                                onClick = { viewModel.applyTemplate(option); choosing = false })
+                        }
+                        V9PMActionButton("取消", { choosing = false })
+                    }
+                }
+            }
+        }
 
             V9PMTextField(
                 value = name,
@@ -394,7 +416,7 @@ fun BasicInfoStep(viewModel: CharacterCustomizationViewModel) {
                 onValueChange = viewModel::updateBackstory,
                 label = "背景故事 *",
                 placeholder = "详细描述角色的背景、经历、性格等...",
-                modifier = Modifier.fillMaxWidth().height(200.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 singleLine = false,
                 maxLines = 10
             )

@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.Flow
 interface MessageDao {
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp ASC, id ASC
         LIMIT :limit OFFSET :offset
     """)
@@ -21,7 +21,7 @@ interface MessageDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp DESC, id DESC
         LIMIT :limit
     """)
@@ -33,7 +33,7 @@ interface MessageDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp DESC, id DESC
         LIMIT :limit
     """)
@@ -46,7 +46,7 @@ interface MessageDao {
     /** Bounded recent proactive messages; older ones stay reachable through search. */
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId AND origin = 'proactive'
+        WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*' AND origin = 'proactive'
         ORDER BY timestamp DESC, id DESC
         LIMIT :limit
     """)
@@ -58,7 +58,7 @@ interface MessageDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp ASC, id ASC
     """)
     suspend fun getAllMessagesOnce(
@@ -68,7 +68,7 @@ interface MessageDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*'
         AND timestamp BETWEEN :fromInclusive AND :toInclusive
         ORDER BY timestamp ASC, id ASC
         LIMIT :limit
@@ -84,9 +84,9 @@ interface MessageDao {
     /** Bounded substring recall for request context; never streams the whole table. */
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
         AND (:companionId IS NULL OR companion_id = :companionId)
-        AND content LIKE '%' || :query || '%'
+        AND instr(lower(content), lower(:query)) > 0
         ORDER BY timestamp DESC, id DESC
         LIMIT :limit
     """)
@@ -97,12 +97,8 @@ interface MessageDao {
         limit: Int
     ): List<MessageEntity>
 
-    @Query("""
-        SELECT * FROM messages
-        WHERE user_id = :userId
-        ORDER BY timestamp ASC, id ASC
-    """)
-    fun getAllMessages(userId: String): Flow<List<MessageEntity>>
+    @Query("SELECT * FROM messages WHERE user_id = :userId ORDER BY timestamp ASC, id ASC")
+    suspend fun backupMessages(userId: String): List<MessageEntity>
 
 
     /** Runtime message writes are idempotent: a retry must not overwrite user edits or favorites. */
@@ -118,7 +114,7 @@ interface MessageDao {
 
     @Query("""
         SELECT companion_id FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp DESC, id DESC
         LIMIT 1
     """)
@@ -126,10 +122,10 @@ interface MessageDao {
 
 
 
-    @Query("SELECT COUNT(*) FROM messages WHERE user_id = :userId")
+    @Query("SELECT COUNT(*) FROM messages WHERE user_id = :userId AND origin NOT GLOB 'branch:*'")
     suspend fun getMessageCount(userId: String): Int
 
-    @Query("SELECT COUNT(*) FROM messages WHERE user_id = :userId")
+    @Query("SELECT COUNT(*) FROM messages WHERE user_id = :userId AND origin NOT GLOB 'branch:*'")
     fun observeMessageCount(userId: String): Flow<Int>
 
     @Query("DELETE FROM messages WHERE user_id = :userId")
@@ -149,7 +145,7 @@ interface MessageDao {
 
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND is_favorited = 1
+        WHERE user_id = :userId AND is_favorited = 1 AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp DESC, id DESC
     """)
     fun getFavoritedMessages(userId: String): Flow<List<MessageEntity>>
@@ -164,9 +160,9 @@ interface MessageDao {
      */
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId
+        WHERE user_id = :userId AND origin NOT GLOB 'branch:*'
         AND (:companionId IS NULL OR companion_id = :companionId)
-        AND content LIKE '%' || :query || '%'
+        AND instr(lower(content), lower(:query)) > 0
         ORDER BY timestamp DESC, id DESC
         LIMIT 50
     """)
@@ -185,9 +181,95 @@ interface MessageDao {
      */
     @Query("""
         SELECT * FROM messages
-        WHERE user_id = :userId AND companion_id = :companionId
+        WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*'
         ORDER BY timestamp DESC, id DESC
         LIMIT 1
     """)
     fun observeLatestMessage(userId: String, companionId: String): Flow<MessageEntity?>
+
+    @Query("""
+        SELECT * FROM messages WHERE user_id = :user AND companion_id = :character
+        AND origin NOT GLOB 'branch:*' AND id IN (:ids)
+    """)
+    suspend fun visibleRows(user: String, character: String, ids: List<String>): List<MessageEntity>
+
+    @Query("""
+        SELECT * FROM messages WHERE user_id = :user AND companion_id = :character
+        AND origin NOT GLOB 'branch:*' AND (timestamp < :time OR (timestamp = :time AND id < :id))
+        ORDER BY timestamp DESC, id DESC LIMIT :limit
+    """)
+    suspend fun before(user: String, character: String, time: Long, id: String, limit: Int): List<MessageEntity>
+
+    @Query("""
+        SELECT * FROM messages WHERE user_id = :user AND companion_id = :character
+        AND origin NOT GLOB 'branch:*' AND (timestamp > :time OR (timestamp = :time AND id > :id))
+        ORDER BY timestamp ASC, id ASC LIMIT :limit
+    """)
+    suspend fun after(user: String, character: String, time: Long, id: String, limit: Int): List<MessageEntity>
+
+    @Query("""
+        SELECT * FROM messages WHERE user_id = :user AND companion_id = :character
+        AND origin NOT GLOB 'branch:*' AND instr(lower(content), lower(:query)) > 0
+        ORDER BY timestamp DESC, id DESC LIMIT :limit OFFSET :offset
+    """)
+    suspend fun searchPage(user: String, character: String, query: String, limit: Int, offset: Int): List<MessageEntity>
+
+    // A hidden suffix retains every row and its original metadata. Hex length-delimits arbitrary
+    // imported IDs without treating their contents as wildcards. Only the active path is 'chat'.
+    @Query("""
+        SELECT * FROM messages WHERE user_id = :user AND companion_id = :character
+        AND origin GLOB ('branch:' || hex(:active) || ':' || hex(id) || ':*')
+        ORDER BY created_at DESC, id DESC
+    """)
+    suspend fun alternatives(user: String, character: String, active: String): List<MessageEntity>
+
+    @Query("""
+        UPDATE messages SET origin = 'branch:' || hex(:next) || ':' || hex(:active) || ':' || origin
+        WHERE user_id = :user AND companion_id = :character AND origin NOT GLOB 'branch:*'
+        AND (timestamp > :time OR (timestamp = :time AND id >= :active))
+    """)
+    suspend fun archiveSuffix(user: String, character: String, time: Long, active: String, next: String): Int
+
+    @Query("""
+        UPDATE messages SET origin = substr(origin, length('branch:' || hex(:active) || ':' || hex(:next) || ':') + 1)
+        WHERE user_id = :user AND companion_id = :character
+        AND origin GLOB ('branch:' || hex(:active) || ':' || hex(:next) || ':*')
+    """)
+    suspend fun restoreSuffix(user: String, character: String, active: String, next: String): Int
+
+    @Query("""
+        UPDATE messages SET origin = 'branch:' || hex(:next) || substr(origin, length('branch:' || hex(:active)) + 1)
+        WHERE user_id = :user AND companion_id = :character AND origin GLOB ('branch:' || hex(:active) || ':*')
+    """)
+    suspend fun reparentAlternatives(user: String, character: String, active: String, next: String)
+
+    // Fail closed if the memory service still has active facts derived from an inactive path.
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM memory_nodes n
+        JOIN memory_evidence e ON e.nodeId = n.id JOIN memory_sources s ON s.id = e.sourceId
+        WHERE n.scopeKey = :scope AND n.status = 'active' AND s.scopeKey = :scope AND s.messageId IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.user_id = :user AND m.companion_id = :character
+        AND m.id = s.messageId AND m.origin NOT GLOB 'branch:*'))
+    """)
+    suspend fun hasDetachedEvidence(user: String, character: String, scope: String): Boolean
+
+    @Transaction
+    suspend fun replaceSuffix(anchor: MessageEntity, expectedLastId: String, nextId: String, replacement: List<MessageEntity>) {
+        val user = anchor.userId
+        val character = anchor.companionId
+        require(anchor.id != nextId && anchor.origin == "chat")
+        check(visibleRows(user, character, listOf(anchor.id)).singleOrNull() == anchor)
+        check(getLatestMessagesOnce(user, character, 1).singleOrNull()?.id == expectedLastId)
+        check(archiveSuffix(user, character, anchor.timestamp, anchor.id, nextId) > 0)
+        if (replacement.isEmpty()) {
+            check(restoreSuffix(user, character, anchor.id, nextId) > 0)
+            check(visibleRows(user, character, listOf(nextId)).size == 1)
+        } else {
+            require(replacement.first().id == nextId && replacement.all {
+                it.userId == user && it.companionId == character && it.origin == "chat"
+            })
+            check(insertMessagesIgnoringExisting(replacement).none { it == -1L })
+        }
+        reparentAlternatives(user, character, anchor.id, nextId)
+    }
 }

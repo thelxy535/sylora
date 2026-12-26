@@ -1,6 +1,7 @@
 package com.companion.cc.domain.message
 
 import com.companion.cc.domain.character.TemperamentProfile
+import com.companion.cc.domain.character.contactPauseRequest
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
 
@@ -38,9 +39,16 @@ internal data class ProactiveInteraction(
             if (lastChat.role != MessageRole.ASSISTANT || lastChat.content.trimEnd().endsInQuestion()) return null
             val user = messages.lastOrNull { it.role == MessageRole.USER && it.origin == "chat" } ?: return null
             if (messages.any { it.origin == "proactive" && it.timestamp >= user.timestamp }) return null
+            val paused = messages.asReversed().firstNotNullOfOrNull { message ->
+                if (message.role != MessageRole.USER || message.origin != "chat") null
+                else contactPauseRequest(message.content) ?: true.takeIf {
+                    message.content.containsAny("别烦", "别找我", "别打扰", "不要打扰", "不用联系", "不想聊",
+                        "想静静", "先别发", "别追问", "勿扰", "先别联系")
+                }
+            }
+            if (paused == true) return null
             val text = user.content
             val tone = when {
-                text.containsAny("别烦", "别找我", "别再联系", "别打扰", "不要打扰", "不想聊", "想静静", "先别发", "别追问") -> return null
                 text.containsAny("晚安", "睡了", "去睡", "先睡") -> ProactiveTone.REST
                 text.containsAny("在忙", "先忙", "开会", "回头聊", "晚点聊", "下次聊") -> ProactiveTone.BUSY
                 text.containsAny("好累", "很累", "有点累", "难过", "焦虑", "压力大", "没精神", "不开心") -> ProactiveTone.GENTLE
@@ -60,5 +68,8 @@ enum class ProactiveTone(val waitHours: Int, val guidance: String) {
     WARM(2, "上次的回应很温暖，顺着那点愉快分享一句，不夸大亲密程度")
 }
 
-internal fun String.endsInQuestion() = endsWith('？') || endsWith('?')
+internal fun String.endsInQuestion(): Boolean {
+    val last = trimEnd(' ', '。', '！', '!', '~', '～', '”', '」', '…').lastOrNull()
+    return last == '？' || last == '?' || last == '吗' || last == '么'
+}
 private fun String.containsAny(vararg words: String) = words.any { contains(it) }

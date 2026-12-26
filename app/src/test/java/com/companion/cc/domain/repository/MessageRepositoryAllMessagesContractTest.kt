@@ -1,34 +1,43 @@
 package com.companion.cc.domain.repository
 
-import com.companion.cc.domain.model.Message
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
+import androidx.room.Room
+import com.companion.cc.data.local.database.AppDatabase
+import com.companion.cc.data.local.entity.MessageEntity
+import com.companion.cc.data.repository.MessageRepositoryImpl
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
 class MessageRepositoryAllMessagesContractTest {
-    @Test
-    fun allMessagesQueryIsScopedToTheRequestedUser() = runTest {
-        val repository = object : MessageRepository {
-            override fun getMessages(userId: String, companionId: String, limit: Int, offset: Int): Flow<List<Message>> = flowOf(emptyList())
-            override fun getAllMessages(userId: String): Flow<List<Message>> = flowOf(listOf(Message(id = "one", userId = userId, companionId = "custom", role = com.companion.cc.domain.model.MessageRole.USER, content = "saved", timestamp = 1L)))
-            override suspend fun saveMessage(message: Message) = Unit
-            override suspend fun saveMessages(messages: List<Message>) = Unit
-            override suspend fun getLatestCompanionId(userId: String): String? = null
-            override suspend fun getMessageCount(userId: String) = 0
-            override fun observeMessageCount(userId: String): Flow<Int> = flowOf(0)
-            override suspend fun deleteAllMessages(userId: String) = Unit
-            override suspend fun deleteMessage(messageId: String) = Unit
-            override suspend fun deleteMessagesByCompanion(userId: String, companionId: String) = Unit
-            override suspend fun updateMessageImportance(messageId: String, importance: Int) = Unit
-            override suspend fun toggleMessageFavorite(messageId: String, isFavorited: Boolean) = Unit
-            override fun getFavoritedMessages(userId: String): Flow<List<Message>> = flowOf(emptyList())
-            override fun searchMessages(userId: String, companionId: String?, query: String): Flow<List<Message>> = flowOf(emptyList())
-            override fun observeLatestMessage(userId: String, companionId: String): Flow<Message?> = flowOf(null)
+    @Test fun backupRetainsInactiveBranchesAndQuotesWithoutOtherAccounts() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val dao = db.messageDao()
+            val repository = MessageRepositoryImpl(dao)
+            val row = MessageEntity("first", "u", "c", "user", "初稿", 1L)
+            val tail = row.copy(id = "reply", role = "assistant", replyToId = row.id, timestamp = 2L)
+            val edit = row.copy(id = "changed", content = "新话题", timestamp = 3L)
+            dao.insertMessages(listOf(row, tail, row.copy(id = "foreign", userId = "other")))
+            dao.replaceSuffix(row, tail.id, edit.id, listOf(edit))
+            assertEquals(listOf(edit.id), repository.getAllMessagesOnce("u", "c").map { it.id })
+            val archive = repository.backupMessages("u")
+            assertEquals(listOf(row.id, tail.id, edit.id), archive.map { it.id })
+            assertTrue(archive.first().origin.startsWith("branch:"))
+            assertEquals(row.id, archive[1].replyToId)
+            dao.deleteAllMessages("u")
+            assertEquals(3, repository.saveMessagesIgnoringExisting(archive))
+            dao.replaceSuffix(edit, edit.id, row.id, emptyList())
+            assertEquals(listOf(row, tail), dao.getAllMessagesOnce("u", "c"))
+        } finally {
+            db.close()
         }
-
-        assertEquals("user-1", repository.getAllMessages("user-1").first().single().userId)
     }
 }

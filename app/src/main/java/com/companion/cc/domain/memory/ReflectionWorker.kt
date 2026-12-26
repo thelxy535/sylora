@@ -5,7 +5,6 @@ import androidx.hilt.work.HiltWorker
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.companion.cc.data.local.dao.MemoryReviewDao
 import com.companion.cc.data.local.dao.MemorySourceDao
 import com.companion.cc.data.local.dao.ReflectionJobDao
 import com.companion.cc.data.local.database.AppDatabase
@@ -31,11 +30,11 @@ class ReflectionWorker @AssistedInject constructor(
     private val database: AppDatabase,
     private val jobDao: ReflectionJobDao,
     private val sourceDao: MemorySourceDao,
-    private val reviewDao: MemoryReviewDao,
     private val llmClient: ReflectionLlmClient,
     private val proposalWriter: ReflectionProposalWriter,
     private val memoryRepository: MemoryRepository,
-    private val captureSettings: MemoryCaptureSettings
+    private val captureSettings: MemoryCaptureSettings,
+    private val settings: com.companion.cc.data.local.SettingsManager
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val userId = try {
@@ -48,7 +47,7 @@ class ReflectionWorker @AssistedInject constructor(
         val owner = "worker:${UUID.randomUUID()}"
         val requestedScope = inputData.getString("scopeKey")
         val scopes = if (requestedScope != null) listOf(requestedScope) else {
-            sourceDao.findAllInScopePrefix("user:$userId:companion:%").map { it.scopeKey }.distinct()
+            sourceDao.findScopes("user:$userId:companion:%")
         }
         var retryableFailure = false
         for (scopeKey in scopes) {
@@ -66,7 +65,11 @@ class ReflectionWorker @AssistedInject constructor(
                         jobDao.markCompleted(job.id, scopeKey, owner, now)
                         continue
                     }
-                    val cursor = sourceDao.findByIdForScope(scopeKey, job.sourceCursor) ?: error("找不到反思来源")
+                    val cursor = sourceDao.currentSource(scopeKey, job.sourceCursor)
+                    if (cursor == null) {
+                        jobDao.markCompleted(job.id, scopeKey, owner, now)
+                        continue
+                    }
                     val window = sourceDao.findRecentBefore(scopeKey, cursor.occurredAt, WINDOW_SIZE)
                     val statements = ReflectionEvidence.statements(scopeKey, window.asReversed())
                     val candidates = if (statements.isEmpty()) emptyList() else {
@@ -78,9 +81,9 @@ class ReflectionWorker @AssistedInject constructor(
                     val pending = database.withTransaction {
                         // A reclaimed lease or deleted character must not resurrect proposals from stale snapshots.
                         check(jobDao.markCompleted(job.id, scopeKey, owner, System.currentTimeMillis()) == 1)
-                        if (candidates.isEmpty()) return@withTransaction 0
+                        if (candidates.isEmpty() || sourceDao.currentSource(scopeKey, cursor.id) != cursor) return@withTransaction 0
                         val support = statements.mapTo(hashSetOf()) { it.sourceId }
-                        val live = window.filter { it.id in support && sourceDao.findByIdForScope(scopeKey, it.id) == it }
+                        val live = window.filter { it.id in support && sourceDao.currentSource(scopeKey, it.id) == it }
                         val reviews = proposalWriter.write(scopeKey, live, candidates)
                         memoryRepository.captureAllowed(scopeKey, preference, reviews).pending
                     }
@@ -105,10 +108,14 @@ class ReflectionWorker @AssistedInject constructor(
     }
 
     private suspend fun notifyInbox(scopeKey: String, preference: MemoryCapturePreference) {
+        val companionId = MemoryScopeKey.companionId(scopeKey) ?: return
+        val userId = currentUserProvider.requireUserId()
+        if (!MemoryScopeKey.belongsToUser(scopeKey, userId) || settings.isConversationMuted(userId, companionId)) return
         NotificationHelper.sendMemoryInboxNotification(
             context = applicationContext,
+            settings = settings,
             scopeKey = scopeKey,
-            pendingCount = reviewDao.countPending(scopeKey),
+            pendingCount = memoryRepository.countPending(scopeKey),
             threshold = preference.notificationThreshold,
             cooldownMs = preference.notificationCooldownMs,
             now = System.currentTimeMillis()

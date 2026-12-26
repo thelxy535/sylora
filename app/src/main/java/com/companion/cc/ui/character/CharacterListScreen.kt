@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,7 +48,8 @@ fun CharacterListScreen(
     onCreateCharacter: () -> Unit,
     onEditCharacter: (String) -> Unit,
     onDeleteCharacter: (String) -> Unit,
-    onStartChat: (String) -> Unit = {},
+    onStartChat: (String) -> Unit,
+    onOpenDetail: (String) -> Unit,
     viewModel: CharacterCustomizationViewModel = hiltViewModel()
 ) {
     val characters by viewModel.characters.collectAsStateWithLifecycle()
@@ -69,15 +71,8 @@ fun CharacterListScreen(
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytes()
-                require(bytes.size <= 2 * 1024 * 1024) { "角色卡文件过大" }
-                viewModel.importCharacterCard(bytes.toString(Charsets.UTF_8))
-            } ?: error("无法读取角色卡文件")
-        }.onFailure { error ->
-            viewModel.setImportError(error.message ?: "无法读取角色卡文件")
-        }
+        val resolver = context.contentResolver
+        viewModel.importCharacterCard { resolver.openInputStream(uri) }
     }
     val createCharacter = {
         viewModel.startNewCharacter()
@@ -130,6 +125,7 @@ fun CharacterListScreen(
                         character = character,
                         avatarOverride = avatarOverrides[character.id],
                         onStartChat = { onStartChat(character.id) },
+                        onOpenDetail = { onOpenDetail(character.id) },
                         onEdit = { onEditCharacter(character.id) },
                         onDelete = { onDeleteCharacter(character.id) },
                         onExport = { format -> viewModel.exportCharacterCard(character.id, format) }
@@ -166,6 +162,7 @@ fun CharacterRow(
     onStartChat: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onOpenDetail: (() -> Unit)? = null,
     onExport: ((CharacterExportFormat) -> Unit)? = null
 ) {
     val tokens = LocalVisualTheme.current.tokens
@@ -210,6 +207,11 @@ fun CharacterRow(
                         tint = tokens.contentPrimary)
                 }
             }
+        }
+        if (onOpenDetail != null) {
+            TextButton(onClick = onOpenDetail, modifier = Modifier.semantics {
+                contentDescription = "角色详情：${character.name}"
+            }) { Text("详情") }
         }
         if (custom) {
             V9PMIconButton(Icons.Outlined.MoreHoriz, "角色操作：${character.name}", { showActionMenu = true },

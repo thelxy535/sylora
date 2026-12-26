@@ -66,6 +66,8 @@ class ImmersiveChatTest {
         compose.onNodeWithText(requireNotNull(reply.action)).assertIsDisplayed()
         compose.onNodeWithContentDescription("${companion.name} 的星核").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertTextEquals("我带上望远镜。")
+        compose.onNodeWithContentDescription("${companion.name} 的星核").assert(
+            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "等待发送"))
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         File(context.filesDir, "immersive.png").outputStream().use {
@@ -106,7 +108,7 @@ class ImmersiveChatTest {
 
     @Test fun traceAndMessageActionsRemainReachableWithoutAnAssistantBubble() {
         show(withTrace = true)
-        compose.onNodeWithText("本次记忆召回").performClick()
+        compose.onNodeWithText("为什么记得？").performClick()
         compose.runOnIdle { assertEquals(1, traces) }
         compose.onNodeWithText(question.content).performTouchInput { longClick() }
         compose.runOnIdle { assertEquals(question, selected) }
@@ -115,7 +117,7 @@ class ImmersiveChatTest {
         compose.runOnIdle { assertEquals(reply, selected) }
         compose.onNodeWithContentDescription("退出沉浸模式").performClick()
         compose.runOnIdle { user = "another-reader" }
-        compose.onNodeWithText("本次记忆召回").assertDoesNotExist()
+        compose.onNodeWithText("为什么记得？").assertDoesNotExist()
         compose.onNodeWithText(reply.content).assertDoesNotExist()
     }
 
@@ -146,6 +148,8 @@ class ImmersiveChatTest {
             stream = ActiveStreamState(reply.id, companion.id, "好呀[动作:抬头", 1)
         }
         compose.onNodeWithText("好呀").assertIsDisplayed()
+        compose.onNodeWithContentDescription("${companion.name} 的星核").assert(
+            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "回复中"))
         compose.onNodeWithText("动作:", substring = true).assertDoesNotExist()
         compose.runOnIdle {
             messages = listOf(question)
@@ -239,6 +243,7 @@ class ImmersiveChatTest {
                             latestStreamingMessageId = stream?.assistantMessageId,
                             isLoading = stream != null,
                             shouldShowTyping = stream != null,
+                            drafting = input.isNotBlank(),
                             isOffline = false,
                             isLocalModel = true,
                             onNavigateBack = { exits++ },

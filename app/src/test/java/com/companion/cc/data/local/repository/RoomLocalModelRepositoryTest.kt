@@ -3,23 +3,33 @@ package com.companion.cc.data.local.repository
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.MatrixCursor
+import android.database.sqlite.SQLiteFullException
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.Room
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.local.dao.LocalModelDao
 import com.companion.cc.data.local.database.AppDatabase
+import com.companion.cc.data.local.entity.LocalModelEntity
 import com.companion.cc.domain.inference.LocalInferenceEngine
 import com.companion.cc.domain.model.CatalogModel
+import com.companion.cc.domain.model.dailyModel
 import com.companion.cc.domain.repository.LocalModelException
 import dagger.Lazy
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -244,6 +254,10 @@ class RoomLocalModelRepositoryTest {
         val model = CatalogModel("test", "", "", "", "", "new.gguf", bytes.size.toLong(), sha)
         val partial = model.partialFile(context)
         try {
+            val prefix = bytes.copyOf(512)
+            partial.writeBytes(prefix)
+            assertTrue(assertRejected { repository.importDownload(model) }.contains("继续下载"))
+            assertArrayEquals(prefix, partial.readBytes())
             partial.writeBytes(bytes.copyOf().apply { this[lastIndex] = 1 })
             assertTrue(assertRejected { repository.importDownload(model) }.contains("SHA-256"))
             assertFalse(partial.exists())
@@ -262,6 +276,53 @@ class RoomLocalModelRepositoryTest {
             assertEquals(2, repository.observeModels().first().size)
         } finally {
             settings.selectLocalModel(null)
+            partial.delete()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `restore waits for consent and discard never imports the checkpoint`() = runBlocking {
+        val file = dailyModel.partialFile(context)
+        file.writeBytes(gguf())
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val downloads = ModelDownloads(context, repository)
+                val restored = downloads.state.first { it != null }
+                assertEquals(TransferPhase.PAUSED, restored?.phase)
+                assertEquals(file.length(), restored?.bytes)
+                downloads.stop(discard = true)
+                downloads.state.first { it == null }
+                assertFalse(file.exists())
+                assertTrue(repository.observeModels().first().isEmpty())
+            }
+        } finally {
+            Dispatchers.resetMain()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `failed database insert restores a verified download for offline import`() = runTest {
+        val full = object : LocalModelDao by database.localModelDao() {
+            override suspend fun insert(model: LocalModelEntity) = throw SQLiteFullException()
+        }
+        val bytes = gguf()
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val model = CatalogModel("test", "", "", "", "", "new.gguf", bytes.size.toLong(), sha)
+        val partial = model.partialFile(context)
+        try {
+            partial.writeBytes(bytes)
+            val failure = runCatching { RoomLocalModelRepository(context, full, settings).importDownload(model) }
+            assertTrue(failure.exceptionOrNull() is SQLiteFullException)
+            assertArrayEquals(bytes, partial.readBytes())
+            assertTrue(repository.observeModels().first().isEmpty())
+            assertTrue(directory.listFiles().isNullOrEmpty())
+            val added = repository.importDownload(model)
+            assertArrayEquals(bytes, File(added.filePath).readBytes())
+            assertFalse(partial.exists())
+        } finally {
             partial.delete()
         }
     }
