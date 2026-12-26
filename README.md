@@ -57,7 +57,9 @@
 2. 支持 Android 8.0 及以上版本。首次安装时，系统可能要求允许浏览器或文件管理器安装应用。**升级前请先导出备份。** Debug 包名为 `com.companion.cc.debug`，不同构建的签名可能不同；若必须卸载旧版，卸载会清除本地数据。
 3. 首次使用可下载或导入 GGUF 模型并点选启用，本机文字对话无需 API Key。使用云端时，请自行配置 OpenAI 兼容服务的地址、模型和 API Key。
 
-**本版新增：** 在「设置 → 外观 → 材质与星核」实时预览五种材质。沉浸星核会随输入、思考和回复变化。消息页与聊天菜单可直接打开模型下载面板，记忆候选可逐条确认。
+**从 0.0.95-beta.1 升级：** 两版 Debug 签名不同，不能直接覆盖或并排安装。不要先卸载。先导出加密备份，确认备份在应用目录外且口令可用，另存模型、图片和形象文件。
+
+**本版新增：** 在「设置 → 外观与声音 → 主题与阅读 → 材质与星核」实时预览五种材质。沉浸星核会随输入、思考和回复变化。消息页与聊天菜单可直接打开模型下载面板，记忆候选可逐条确认。
 
 ### 从旧体验版迁移到签名版（开发中）
 
@@ -163,12 +165,10 @@ Windows：
 macOS / Linux：
 
 ```bash
-./gradlew :app:testDebugUnitTest
-./gradlew :app:lintDebug
-./gradlew :app:assembleDebug
+sh ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-GitHub Actions 对普通分支运行单元测试、Lint 和 Debug 构建；`v*` 标签构建通用 Release APK。发布前须在 GitHub Actions Secrets 安全配置 `SYLORA_KEYSTORE_BASE64`、`SYLORA_STORE_PASSWORD`、`SYLORA_KEY_ALIAS`、`SYLORA_KEY_PASSWORD`，在变量 `SYLORA_CERT_SHA256` 配置签名证书 SHA-256（64 位十六进制，不带冒号）。长期保存同一签名密钥的离线备份。缺少配置或签名不匹配会阻止发布，不回退到 Debug。签名校验通过后才会将 APK 和校验文件发布到 GitHub Releases 和 GitHub Packages。
+GitHub Actions 在推送到 `main`、提交 PR 或手动运行时执行单元测试、Lint 和 Debug 构建；手动运行还会检查模拟器。`v*` 标签构建通用 Release APK。发布前须在 GitHub Actions Secrets 安全配置 `SYLORA_KEYSTORE_BASE64`、`SYLORA_STORE_PASSWORD`、`SYLORA_KEY_ALIAS`、`SYLORA_KEY_PASSWORD`，在变量 `SYLORA_CERT_SHA256` 配置签名证书 SHA-256（64 位十六进制，不带冒号）。长期保存同一签名密钥的离线备份。缺少配置或签名不匹配会阻止发布，不回退到 Debug。签名校验通过后才会将 APK 和校验文件发布到 GitHub Releases 和 GitHub Packages。
 
 ### 文档
 

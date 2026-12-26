@@ -81,7 +81,7 @@ class AnalyzeRequest(BaseModel):
 @dataclass(frozen=True, slots=True)
 class ValidatedImage:
     mime_type: str
-    data: bytes
+    data_base64: str
     width: int
     height: int
 
@@ -140,12 +140,13 @@ def validate_image(payload: ImagePayload) -> ValidatedImage:
 
     if image_format != expected_format:
         raise InputRejected("Image type does not match its content")
-    return ValidatedImage(payload.mime_type, data, width, height)
+    # Ollama consumes Base64 too. Retain the validated input, not a second image buffer.
+    return ValidatedImage(payload.mime_type, payload.data_base64, width, height)
 
 
 def _parse_model(raw_body: bytes, model_type: type[PairRequest] | type[AnalyzeRequest]):
     try:
-        decoded = json.loads(raw_body, object_pairs_hook=_reject_duplicate_keys)
+        decoded = json.loads(raw_body, object_pairs_hook=reject_duplicate_keys)
         return model_type.model_validate(decoded)
     except (
         UnicodeDecodeError,
@@ -157,7 +158,7 @@ def _parse_model(raw_body: bytes, model_type: type[PairRequest] | type[AnalyzeRe
         raise InputRejected("Invalid request body") from None
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:

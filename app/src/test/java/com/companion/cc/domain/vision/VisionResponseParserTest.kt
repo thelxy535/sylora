@@ -29,6 +29,15 @@ class VisionResponseParserTest {
     }
 
     @Test
+    fun `keeps the first meaningful field and colons inside recognized text`() {
+        val raw = "文字：无\r\n 文字 :  \r\n 文字 ：时间: 18:30\r\n文字: 另一行\r\n环境: 车站"
+        val analysis = VisionResponseParser.parse(raw, 0.8f)
+        assertEquals("时间: 18:30", analysis.textContent)
+        assertEquals("车站", analysis.environment)
+        assertEquals(raw, analysis.rawResponse)
+    }
+
+    @Test
     fun `does not treat a prefixed field name as structured data`() {
         val analysis = VisionResponseParser.parse(
             rawResponse = """

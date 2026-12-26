@@ -1,5 +1,7 @@
 # Quiet Organic Material System
 
+> 历史方案。下文关于禁止光晕和装饰球体的限制不适用于当前沉浸星核。当前版本允许关闭动态背景而保留星核反馈；节电、减弱动态或系统停用动画时应保持静止。回归检查见[测试指南](../../../TESTING_GUIDE.md)。
+
 ## Goal
 
 Rebuild the Android visual system around a restrained, spatial material language inspired by modern mobile materials while preserving the existing layout, navigation, features, and theme customization model.

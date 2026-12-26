@@ -1,5 +1,7 @@
 # Settings Information Architecture Design
 
+> 历史方案。当前版本的材质、动态背景、字号和触感位于「设置 → 外观与声音 → 主题与阅读」。图片理解需单独配置服务并按角色授权。当前入口与使用说明见 [README](../../../README.md#android-体验版)。
+
 ## Goal
 
 Reshape the existing settings screen into a quieter, easier-to-scan utility page while preserving every current setting, validation flow, picker, dialog, and ViewModel action.

@@ -10,22 +10,22 @@ import com.companion.cc.domain.model.VisionAnalysis
  */
 object VisionResponseParser {
     private const val EMPTY_VALUE = "无"
+    private val separators = charArrayOf(':', '：')
+    private val fieldNames = setOf("主要对象", "环境", "动作", "文字", "氛围", "语境理解")
 
     fun parse(rawResponse: String, confidence: Float): VisionAnalysis {
-        val lines = rawResponse.lines().map { it.trim() }
-
-        fun extractValue(key: String): String? {
-            val keyPattern = Regex("^${Regex.escape(key)}\\s*[:：]\\s*(.*)$")
-            return lines.firstNotNullOfOrNull { line ->
-                keyPattern.matchEntire(line)
-                    ?.groupValues
-                    ?.get(1)
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && it != EMPTY_VALUE }
-            }
+        val fields = HashMap<String, String>(8)
+        for (line in rawResponse.lineSequence()) {
+            val separator = line.indexOfAny(separators)
+            if (separator < 0) continue
+            val key = line.substring(0, separator).trim()
+            if (key !in fieldNames || key in fields) continue
+            val value = line.substring(separator + 1).trim()
+            if (value.isNotEmpty() && value != EMPTY_VALUE) fields[key] = value
+            if (fields.size == fieldNames.size) break
         }
 
-        fun extractList(key: String): List<String> = extractValue(key)
+        fun extractList(key: String): List<String> = fields[key]
             ?.split("、", ",", "，")
             ?.map(String::trim)
             ?.filter(String::isNotBlank)
@@ -33,11 +33,11 @@ object VisionResponseParser {
 
         return VisionAnalysis(
             mainSubjects = extractList("主要对象"),
-            environment = extractValue("环境"),
+            environment = fields["环境"],
             actions = extractList("动作"),
-            textContent = extractValue("文字"),
-            mood = extractValue("氛围"),
-            contextualMeaning = extractValue("语境理解"),
+            textContent = fields["文字"],
+            mood = fields["氛围"],
+            contextualMeaning = fields["语境理解"],
             confidence = confidence.coerceIn(0f, 1f),
             rawResponse = rawResponse
         )

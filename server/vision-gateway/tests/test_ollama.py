@@ -69,6 +69,12 @@ def test_parse_analysis_rejects_unstructured_output(content):
         parse_analysis(content)
 
 
+def test_duplicate_analysis_field_is_not_silently_overwritten():
+    content = json.dumps(valid_analysis(), ensure_ascii=False)
+    with pytest.raises(UpstreamUnavailable):
+        parse_analysis(content[:-1] + ', "环境": "第二个值"}')
+
+
 def test_format_analysis_is_exact_six_line_android_contract():
     analysis = valid_analysis() | {"环境": "室内\n伪造字段：值", "文字": ""}
     assert format_analysis(analysis).splitlines() == [
@@ -85,7 +91,8 @@ def test_client_uses_only_fixed_loopback_endpoint_model_and_android_response(mon
     content = json.dumps(valid_analysis(), ensure_ascii=False)
     fake_client = FakeClient(FakeResponse(200, {"message": {"content": content}}))
     monkeypatch.setattr("app.ollama.httpx.AsyncClient", lambda **kwargs: fake_client)
-    image = validate_image(ImagePayload(mime_type="image/png", data_base64=png_image()))
+    original = png_image()
+    image = validate_image(ImagePayload(mime_type="image/png", data_base64=original))
     result = asyncio.run(OllamaClient().analyze(image, "describe", ["context"]))
     assert result == format_analysis(valid_analysis())
     assert fake_client.request is not None
@@ -94,7 +101,7 @@ def test_client_uses_only_fixed_loopback_endpoint_model_and_android_response(mon
     assert payload["model"] == "qwen2.5vl:3b"
     assert payload["stream"] is False
     assert payload["format"] == "json"
-    assert len(payload["messages"][1]["images"]) == 1
+    assert payload["messages"][1]["images"] == [original]
 
 
 def test_client_maps_timeout_without_exposing_transport_details(monkeypatch):

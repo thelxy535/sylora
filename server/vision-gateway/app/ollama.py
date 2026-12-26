@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from typing import Any
 
@@ -14,7 +13,7 @@ from .config import (
     OLLAMA_TIMEOUT_SECONDS,
     OLLAMA_URL,
 )
-from .validation import ValidatedImage
+from .validation import ValidatedImage, reject_duplicate_keys
 
 ANALYSIS_FIELDS = (
     "主要对象",
@@ -58,7 +57,7 @@ class OllamaClient:
                         ensure_ascii=False,
                         separators=(",", ":"),
                     ),
-                    "images": [base64.b64encode(image.data).decode("ascii")],
+                    "images": [image.data_base64],
                 },
             ],
         }
@@ -71,7 +70,7 @@ class OllamaClient:
             response_data: Any = response.json()
         except httpx.TimeoutException:
             raise UpstreamUnavailable(timeout=True) from None
-        except (httpx.RequestError, ValueError):
+        except (httpx.RequestError, ValueError, RecursionError):
             raise UpstreamUnavailable() from None
 
         try:
@@ -86,8 +85,8 @@ def parse_analysis(content: Any) -> dict[str, str]:
     if not isinstance(content, str) or len(content) > MODEL_RESPONSE_MAX_CHARS:
         raise UpstreamUnavailable()
     try:
-        result = json.loads(content)
-    except (json.JSONDecodeError, RecursionError):
+        result = json.loads(content, object_pairs_hook=reject_duplicate_keys)
+    except (ValueError, RecursionError):
         raise UpstreamUnavailable() from None
     if not isinstance(result, dict) or set(result) != set(ANALYSIS_FIELDS):
         raise UpstreamUnavailable()
@@ -96,7 +95,7 @@ def parse_analysis(content: Any) -> dict[str, str]:
         for field in ANALYSIS_FIELDS
     ):
         raise UpstreamUnavailable()
-    return {field: result[field] for field in ANALYSIS_FIELDS}
+    return result
 
 
 def format_analysis(analysis: dict[str, str]) -> str:
