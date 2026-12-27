@@ -22,7 +22,9 @@ class RecentActivity private constructor(
     private val correction: Boolean = false,
     private val phaseAt: Long = updatedAt,
     private val earlierMealAt: Long? = null,
-    private val soloStep: Boolean = false
+    private val soloStep: Boolean = false,
+    // The plan, a later observation and an explicit departure have independent clocks.
+    private val departedAt: Long? = null
 ) {
     // Null means the speaker did not say. An explicit party declaration replaces the old one.
     private data class Party(val together: Boolean, val at: Long)
@@ -49,7 +51,7 @@ class RecentActivity private constructor(
         if (next.correction) {
             if (next.phase == Phase.PLAN && next.party != null && next.current == current)
                 return RecentActivity(at, next.updatedAt, phase, current, itinerary, next.party, departure,
-                    snapshot, outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep)
+                    snapshot, outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep, departedAt = departedAt)
             // A location correction does not cancel dinner or silently replace the companion.
             if (next.phase == Phase.PLAN && next.current.isEmpty()) return RecentActivity(at, next.updatedAt,
                 Phase.PLAN, current, itinerary, party, departure = true)
@@ -58,7 +60,7 @@ class RecentActivity private constructor(
         // Taking one picture is a moment within an outing, not a new destination.
         if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || isQueue)) return RecentActivity(at, next.updatedAt,
             phase, current, itinerary + Kind.PHOTO, party, departure, snapshot = true,
-            outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep)
+            outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep, departedAt = departedAt)
         if (next.phase == Phase.OTHER_QUEUE || next.phase == Phase.QUEUE && Kind.MEAL !in current) {
             // Keep the meal as an earlier plan only. Its clock, companion and departure
             // constraints are not evidence about the new errand.
@@ -69,7 +71,7 @@ class RecentActivity private constructor(
         if (next.current.isNotEmpty() && next.current.none { it in itinerary }) return next
         return RecentActivity(at, next.updatedAt, next.phase, next.current.ifEmpty { current },
             itinerary + next.itinerary, next.party ?: party, departure, snapshot || next.snapshot, outside || next.outside,
-            soloStep = next.soloStep)
+            soloStep = next.soloStep, departedAt = departedAt ?: next.departedAt)
     }
 
     internal val incidentalPhoto get() = phase == Phase.PHOTO_TAKEN
@@ -91,7 +93,10 @@ class RecentActivity private constructor(
                 if (phase != Phase.MEAL_QUEUE && (Kind.MEAL in itinerary || earlierMealAt?.let { now - it in 0 until WINDOW_MS } == true))
                     append("先前提过用餐安排，但没有确认排队是为了用餐，也没有说明取消用餐。")
                 append("这是当时的进度，不代表现在仍在排队或事情已经办完。")
+            } else if (phase == Phase.TRAVEL && current.isEmpty()) {
+                append("${elapsed / 1000} 秒前明确出发，未说明目的地。")
             } else append("${elapsed / 1000} 秒前开始这段安排。最近一次明确进度：${phase.label}${current.joinToString("和") { it.label }.ifBlank { "之前的活动" }}。")
+            if (departedAt != null && departedAt != at) append("${(now - departedAt) / 1000} 秒前明确出发。")
             if (snapshot && Kind.PHOTO !in current) append(if (outside) "途中已经拍过照片，原安排并未因此结束。" else "已经拍过照片，但不能凭这一点推断已出门。")
             if (departure && phase == Phase.PLAN) append(if (outside) "你已经在途中，不要从头再出发。" else "这只是先前的安排；既不要重报刚要出门，也不要编造已经取到餐。可以接着聊，无需报告位置。")
             val remaining = if (snapshot) itinerary - current - Kind.PHOTO else itinerary - current
@@ -116,7 +121,9 @@ class RecentActivity private constructor(
         private val notOwnStatus = Regex("[？?]|^(?:你|她|他|如果|假如|也许|大概|可能|或许|要不|有人说|听说)|(?:昨天|以前|上次我|明天|要不要|吗|嘛|吧$)")
         private val pronoun = Regex("^(?:我们俩?|我俩|我|咱们俩?|咱俩)")
         private val jointAction = Regex("^(?:正在|还在|在|准备|打算|正要|要)?(?:一起|一块)")
-        private val companion = Regex("^(?:和|跟|陪|同)[^，。！？；;]{1,12}?(?=一起|一块|还在|正在|已经|准备|打算|正要|去|走|拍|吃)")
+        private const val JUST_LEFT = "(?:刚刚?|刚才|才|现在刚)(?:出发|出门)"
+        private val justLeft = Regex("^$JUST_LEFT(?:去|往|前往|[了啦]?$)")
+        private val companion = Regex("^(?:和|跟|陪|同)[^，。！？；;]{1,12}?(?=一起|一块|还在|正在|已经|准备|打算|正要|$JUST_LEFT|去|走|拍|吃)")
         private val solo = Regex("^(?:一个人|独自|独个儿)")
         private val modifiers = Regex("^(?:一起|一块|也|这会儿|现在|正好|刚好|都|早就|就|先|已经|刚刚|刚才|刚|才)+")
         private val notYet = Regex("^(?:还没|没|不想|不去(?!了)|不会|别|先别|并未|还未|从未)")
@@ -153,11 +160,42 @@ class RecentActivity private constructor(
         private val finishedOuting = Regex("^(?:饭吃完|吃完|吃饱|用完餐|拍完(?!了?[一二两三几\\d]+张))")
         private val arrival = Regex("回(?:到|了|去)?(?:宿舍|寝室|家)|回去[了啦]|到家")
         private val arrivalThenEdit = Regex("回(?:到|了|去)?(?:宿舍|寝室|家)(?:后|来|开始)?(?:修图|选片)")
-        private val duration = "(?:[一二两三四五六七八九十几好]+|\\d+)(?:个)?(?:小时|钟头|天)"
-        // A duration belongs to its predicate: 约好两小时后回来 is a deadline, not elapsed time.
-        private val elapsedDuration = Regex("(?:过去了?|过了|相隔|隔了|时隔|耗了|花了|用了|已经(?:等了|走了|拍了|聊了)?|都(?:等了|走了|拍了)?)(?:足足|整整|大约|快)?$duration(?!之?后|以[后内]|内)|$duration(?:已经|都|就)?过去|距(?:离)?(?:刚才|上次|出发).{0,12}(?:有|已|都)?$duration(?!之?后)")
+        private const val SINCE_DEPARTURE = "(?:从|自从|距离?)(?:我们|我)?(?:刚才|这次)?(?:出发|出门)(?:到现在|至今|以来|算起)?"
+        private const val HOURS = "(?:[一二两三四五六七八九十几好]+|\\d+)(?:个)?(?:小时|钟头|天)"
+        // A bare jump of hours cannot fit inside the 30-minute window. The time spent
+        // on another task, or waiting before the first observation, is not such a jump.
+        private val elapsedHours = Regex("(?:一转眼|转眼间?|不知不觉|时间|到现在)?" +
+            "(?:(?:(?:都?已经|已|都)?(?:过去了?|过了)|已经|都)(?:足足|整整|大约|快)?$HOURS|$HOURS(?:已经|都|就)?过去了?)[了啦呢]?[.]?")
+        private val walkingHours = Regex("(?:我们|我)?(?:都?已经|已|都)?走了(?:足足|整整|大约|快)?$HOURS[了啦呢]?[.]?")
+        private val afterPhoto = Regex("^(?:我们|我)?拍完(?:照片|照)?(?:后|到现在)?")
+        private val departureOrigin = Regex("^$SINCE_DEPARTURE")
+        private val departurePause = Regex("($SINCE_DEPARTURE)[，,]\\s*")
+        private val elapsedMinutes = Regex("(?:都?已经|已|都)?(?:过去了?|过了|走了|有)?\\s*" +
+            "(\\d{1,4}|[一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?)\\s*分钟[了啦呢]?[.]?")
+
+        private fun impossibleElapsed(raw: String, activity: RecentActivity, now: Long): Boolean {
+            if (elapsedHours.matches(raw)) return true
+            if (Kind.PHOTO in activity.itinerary) {
+                val end = afterPhoto.find(raw)
+                if (end != null && elapsedHours.matches(raw.substring(end.range.last + 1))) return true
+            }
+            val departedAt = activity.departedAt ?: return false
+            val origin = departureOrigin.find(raw) ?: return walkingHours.matches(raw)
+            val span = raw.substring(origin.range.last + 1).trimStart()
+            if (elapsedHours.matches(span) || walkingHours.matches(span)) return true
+            val number = elapsedMinutes.matchEntire(span)?.groupValues?.get(1) ?: return false
+            fun digit(c: Char) = if (c == '两') 2 else "零一二三四五六七八九".indexOf(c)
+            val minutes = number.toIntOrNull() ?: when {
+                '十' !in number -> digit(number.first())
+                else -> (if (number.first() == '十') 1 else digit(number.first())) * 10 +
+                    (if (number.last() == '十') 0 else digit(number.last()))
+            }
+            // Allow colloquial rounding and a small gap between setting off and posting.
+            return minutes * 60_000L > now - departedAt + 2 * 60_000L
+        }
         private fun kinds(words: String) = Kind.entries.filterTo(linkedSetOf()) { it.cue.containsMatchIn(words) }
-        private fun words(raw: String) = modifiers.replaceFirst(companion.replaceFirst(pronoun.replaceFirst(raw, ""), ""), "")
+        private fun predicate(raw: String) = companion.replaceFirst(pronoun.replaceFirst(raw, ""), "")
+        private fun words(raw: String) = modifiers.replaceFirst(predicate(raw), "")
         // A plural owner (我们学校) and a modifier inside an object (大家一起发的照片)
         // are not the subject of the outing. Require a predicate after the subject.
         private fun startsActivity(w: String) = active.containsMatchIn(w) || queuing.containsMatchIn(w) ||
@@ -237,7 +275,8 @@ class RecentActivity private constructor(
                     val cue = correctionCue.find(raw)
                     if (cue != null) explicitCorrection = true
                     val statement = if (cue == null) raw else raw.drop(cue.value.length)
-                    val declaration = words(statement)
+                    val action = predicate(statement)
+                    val declaration = modifiers.replaceFirst(action, "")
                     val alone = solo.find(declaration)
                     val w = if (alone == null) declaration else declaration.substring(alone.range.last + 1)
                     if (explicitCorrection && resetOrigin.containsMatchIn(raw) && result == null) {
@@ -246,13 +285,15 @@ class RecentActivity private constructor(
                     val prior = result
                     if (notYet.containsMatchIn(w) && !canceled.containsMatchIn(w)) continue
                     if (canContinue && prior != null && prior.phase == Phase.PLAN && sequence.find(w)?.range?.first == 0 && !quickPhoto.containsMatchIn(w)) {
-                        result = RecentActivity(at, at, prior.phase, prior.current, prior.itinerary + kinds(w), prior.party, prior.departure, prior.snapshot, prior.outside, prior.correction)
+                        result = RecentActivity(at, at, prior.phase, prior.current, prior.itinerary + kinds(w), prior.party, prior.departure, prior.snapshot, prior.outside, prior.correction, departedAt = prior.departedAt)
                         continue
                     }
                     if (deferred.containsMatchIn(w) && !plan.containsMatchIn(w)) continue
                     val first = if (quickPhoto.containsMatchIn(w)) w else sequence.split(w, limit = 2).first()
                     val queue = queuePhase(first)
+                    val started = justLeft.containsMatchIn(action) && !deferred.containsMatchIn(w)
                     val phase = queue ?: when {
+                        started -> Phase.TRAVEL
                         quickPhoto.containsMatchIn(first) -> Phase.PHOTO_TAKEN
                         travel.containsMatchIn(first) -> Phase.TRAVEL
                         plan.containsMatchIn(first) -> Phase.PLAN
@@ -266,7 +307,7 @@ class RecentActivity private constructor(
                         null -> kinds(first)
                         else -> emptySet()
                     }
-                    if (current.isEmpty() && queue == null && phase != Phase.ENDED && phase != Phase.PHOTO_TAKEN) continue
+                    if (current.isEmpty() && !started && queue == null && phase != Phase.ENDED && phase != Phase.PHOTO_TAKEN) continue
                     val party = when {
                         alone != null && phase != Phase.PHOTO_TAKEN && queue == null && phase != Phase.ENDED -> Party(false, at)
                         alone == null && hasCompany(statement, first) -> Party(true, at)
@@ -275,7 +316,8 @@ class RecentActivity private constructor(
                     val next = RecentActivity(at, at, phase, current, if (queue == null) kinds(w) else current, party, phase == Phase.TRAVEL || phase == Phase.PLAN,
                         snapshot = quickPhoto.containsMatchIn(first),
                         outside = phase == Phase.TRAVEL || quickPhoto.containsMatchIn(first) && roadside.containsMatchIn(first) && !oldOrIndoor.containsMatchIn(source),
-                        correction = explicitCorrection || canceled.containsMatchIn(first), soloStep = alone != null && queue != null)
+                        correction = explicitCorrection || canceled.containsMatchIn(first), soloStep = alone != null && queue != null,
+                        departedAt = if (started) at else null)
                     result = result?.advance(next) ?: next
                     canContinue = true
                 }
@@ -357,11 +399,13 @@ class RecentActivity private constructor(
                 var edits = false
                 for (sourceText in listOf(parsed.dialogue, parsed.action.orEmpty(), scene?.activity.orEmpty())) {
                     var corrected = false
-                    for (raw in clauses(sourceText)) {
+                    val statements = if (('，' in sourceText || ',' in sourceText) && ("出发" in sourceText || "出门" in sourceText))
+                        departurePause.replace(sourceText, "$1") else sourceText
+                    for (raw in clauses(statements)) {
                         val cue = correctionCue.find(raw)
                         if (cue != null) corrected = true
                         val w = words(if (cue == null) raw else raw.drop(cue.value.length))
-                        if (elapsedDuration.containsMatchIn(raw)) conflict = true
+                        if (impossibleElapsed(raw, activity, now)) conflict = true
                         if (activity.departure && !corrected && !deferred.containsMatchIn(raw) && resetOrigin.containsMatchIn(raw)) conflict = true
                         if (deferred.containsMatchIn(w) || plan.containsMatchIn(w) || notYet.containsMatchIn(w) || canceled.containsMatchIn(w)) continue
                         if (publicTurn && activity.phase == Phase.PLAN && !activity.outside && !corrected && fresh && acquiredMeal.containsMatchIn(w)) conflict = true
@@ -382,7 +426,7 @@ class RecentActivity private constructor(
                     if (now - activity.at < minimum) conflict = true
                 }
                 val jumped = fresh && (scene != null && (indoors.matches(scene.location) || indoors.matches(scene.room)) ||
-                    fromReply(text, now)?.let { it.phase == Phase.ACTIVE && !it.correction && !it.incidentalPhoto && it.current.none(activity.itinerary::contains) } == true)
+                    activity.itinerary.isNotEmpty() && fromReply(text, now)?.let { it.phase == Phase.ACTIVE && !it.correction && !it.incidentalPhoto && it.current.none(activity.itinerary::contains) } == true)
                 if (conflict || jumped) throw ActivityConflict()
                 emit(text)
             }

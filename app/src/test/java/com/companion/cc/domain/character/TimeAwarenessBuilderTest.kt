@@ -183,6 +183,45 @@ class TimeAwarenessBuilderTest {
         assertEquals(listOf("好", "呀"), RecentActivity.checkedReply(plan, at + RecentActivity.WINDOW_MS, flowOf("好", "呀")).toList())
     }
 
+    @Test fun `only the explicit start of this trip bounds elapsed minutes`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        fun event(text: String, age: Int = 0) = requireNotNull(RecentActivity.fromReply(text, at + age * 1000L))
+        val trip = event("我和小麦刚出发去食堂吃饭。")
+        val confirmed = trip.advance(event("我拍了一张路边的银杏。", 10)).advance(event("我还在排队等餐。", 30))
+        val claim = "从出发到现在已经过去二十分钟了。"
+        suspend fun check(activity: RecentActivity, seconds: Int, text: String, reject: Boolean) {
+            val seen = mutableListOf<String>()
+            val result = runCatching {
+                RecentActivity.checkedReply(activity, at + seconds * 1000L, flowOf("嗯，", text)).toList(seen)
+            }
+            if (reject) {
+                assertTrue(text, result.exceptionOrNull() is ActivityConflict)
+                assertTrue(seen.isEmpty())
+            } else {
+                result.getOrThrow()
+                assertEquals(listOf("嗯，$text"), seen)
+            }
+        }
+        check(confirmed, 40, claim, true)
+        check(confirmed, 40, "从刚才出发到现在已经过了五个小时。", true)
+        check(confirmed, 40, "距离我出发已经十分钟了。", true)
+        check(confirmed, 40, "从这次出发到现在已经过了 12 分钟。", true)
+        check(confirmed, 40, "从出发到现在已经过了两分钟。", false)
+        check(confirmed, 40, "从上次出发到现在已经过了20分钟。", false)
+        check(confirmed, 40, "我们约好出发20分钟后见。", false)
+        check(confirmed, 40, "我上午写报告花了五个小时。", false)
+        check(confirmed, 40, "她说从出发到现在过了二十分钟。", false)
+        check(confirmed, 1190, claim, false)
+        check(event("我准备去拍照。"), 300, "拍完已经过去几个小时了。", true)
+        check(event("我准备去吃饭。"), 300, "拍完已经过去几个小时了。", false)
+        check(event("我在排队。"), 40, "我已经走了两个小时了。", false)
+        check(trip.advance(event("我正在排队取快递。", 20)), 40, claim, false)
+        check(trip.advance(event("我说错了，其实还没出门。", 20)), 40, claim, false)
+        check(event("我准备出发去食堂。"), 40, claim, false)
+        check(event("我在去食堂的路上。"), 40, claim, false)
+        check(event("我刚出发了。"), 40, "我到食堂了。", false)
+    }
+
     @Test fun `a roadside snapshot is incidental unless the meal was canceled`() = runTest {
         val at = msOf(2026, 9, 5, 12, 0)
         val departure = "我和小麦准备去吃饭。"

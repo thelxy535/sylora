@@ -640,6 +640,82 @@ class GroupPrivateRoundTripTest {
         assertTrue(mismatches.joinToString("\n"), mismatches.isEmpty())
     }
 
+    @Test fun elapsedMinutesNeedAnActualDepartureNotAPlanOrQueueObservation() {
+        val departure = "我刚出发去食堂吃饭。群内便签是苔邮筒。"
+        val chinese = "从刚才出发到现在已经过去二十分钟了。"
+        val digits = "从出发到现在已经过了20分钟。"
+        val queue = "我还在排队等餐。"
+        data class Case(val reply: String, val reject: Boolean, val age: Long = 40, val origin: String = departure,
+                        val update: String? = null)
+        val cases = listOf(
+            Case(chinese, true), Case(digits, true), Case(digits, true, origin = "我刚出发了。"),
+            Case(chinese, false, 1200), Case(digits, false, 1200, update = queue),
+            Case(digits, false, 1190), Case("从出发到现在已经过去一分钟了。", false),
+            Case("从出发到现在，已经过去了十五分钟。", true),
+            Case("从刚才出发到现在已经过了20分钟吗？", false),
+            Case("如果从出发到现在已经过了20分钟，就联系我。", false),
+            Case("还要20分钟。", false), Case("20分钟后见。", false),
+            Case("今天上午写报告用了两个小时。", false),
+            Case("她说：“从出发到现在已经过了20分钟，路上花了两个小时。”", false),
+            Case("已经过去了五个小时。", true),
+            Case("从这次出发到现在已经走了两个小时了。", true),
+            Case("我已经走了两个小时了。", true),
+            Case("今天上午我已经走了两个小时了。", false),
+            Case("拍完已经过去几个小时了。", true, 300, "我们准备一起去拍照。"),
+            Case("拍完了。", false, 300, "我们准备一起去拍照。"),
+            Case("我已经等了20分钟了。", false, origin = queue),
+            Case("我已经等了两个小时了。", false, origin = queue),
+            Case(digits, false, origin = plan), Case(digits, false, origin = queue),
+            Case(digits, true, 1200, origin = plan, update = departure)
+        )
+        val errors = mutableListOf<String>()
+        val start = java.time.Instant.parse("2026-09-05T04:00:00Z")
+        for (c in cases) {
+            val now = java.time.Clock.fixed(start.plusSeconds(c.age), java.time.ZoneId.systemDefault())
+            val history = listOfNotNull(c.origin, c.update)
+            val chunks = listOf(c.reply.take(3), c.reply.drop(3))
+            withScene(history.map { listOf(it) } + listOf(chunks, chunks), clock = now) {
+                for ((index, text) in history.withIndex()) {
+                    groupSend("@青柚 近况如何？")
+                    assertGroupSuccess()
+                    val saved = rows().last()
+                    assertEquals(text, saved.text)
+                    val time = if (index == 0) start else now.instant().minusSeconds(40)
+                    db.openHelper.writableDatabase.execSQL("UPDATE group_lines SET createdAt=? WHERE id=?",
+                        arrayOf(time.toEpochMilli(), saved.id))
+                }
+                val opening = rows().map { it.text }
+                groupVisible.clear()
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                val privateRejected = chat.sendState.value is ChatSendState.RetryableFailure &&
+                    chat.error.value?.userMessage.orEmpty().contains("活动进度冲突")
+                reopenGroup()
+                val back = "@青柚 过了多久？"
+                groupSend(back)
+                val publicRejected = group.ui.value.error?.contains("活动进度冲突") == true
+                assertEquals(history.size + 2, wire.calls.size)
+                val (priv, pub) = wire.calls.takeLast(2)
+                assertTrue((history + listOf(ROOM, quiet.name, "苔邮筒")).none { it in priv.text })
+                assertTrue(history.all { it in pub.text })
+                assertFalse("铜铃七" in pub.text)
+                fun hint(call: Sent) = call.system.substringAfter("【你的实际进度】", "").substringBefore('\n')
+                val progress = hint(priv)
+                if (progress.isEmpty() || progress != hint(pub) || "${c.age} 秒前" !in progress ||
+                    c.update == queue && "40 秒前最后确认正在排队等餐" !in progress ||
+                    c.update == departure && "40 秒前明确出发" !in progress) errors += "$c progress=$progress / ${hint(pub)}"
+                val accepted = if (c.reject) emptyList() else listOf(c.reply)
+                if (privateRejected != c.reject || publicRejected != c.reject ||
+                    (if (c.reject) privateVisible.isNotEmpty() || groupVisible.isNotEmpty()
+                     else c.reply !in privateVisible || c.reply !in groupVisible) ||
+                    privateRows().map { it.content } != listOf(question) + accepted || rows().map { it.text } != opening + back + accepted)
+                    errors += "$c rejected private=$privateRejected public=$publicRejected"
+            }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
     @Test fun onlyCompanionsOfTheCurrentOutingCanReverseASoloCorrection() {
         val start = java.time.Instant.parse("2026-09-05T04:00:00Z")
         val clock = java.time.Clock.fixed(start.plusSeconds(50), java.time.ZoneId.systemDefault())
