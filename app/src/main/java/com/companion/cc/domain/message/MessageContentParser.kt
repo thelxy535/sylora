@@ -20,7 +20,7 @@ object MessageContentParser {
 
     // A matching header needs a closing bracket; hitEnd also recognizes a partial header
     // (e.g. "[场"), but not an ordinary label that has already diverged ("[场次").
-    private fun startsStage(text: CharSequence, offset: Int): Boolean {
+    internal fun startsStage(text: CharSequence, offset: Int): Boolean {
         val matcher = stageHeader.matcher(text).region(offset, text.length)
         return matcher.lookingAt() || matcher.hitEnd()
     }

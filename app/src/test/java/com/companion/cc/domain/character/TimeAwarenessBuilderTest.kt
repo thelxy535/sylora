@@ -87,6 +87,30 @@ class TimeAwarenessBuilderTest {
         assertTrue("看书" in requireNotNull(RecentActivity.fromReply("我准备看书然后去吃饭", at)).guidance(at))
     }
 
+    @Test fun `bounded progress uses complete evidence not words spliced across windows`() {
+        val neutral = "灯罩是灰色。".repeat(210)
+        val at = 1_000L
+        fun hint(text: String) = RecentActivity.fromReply(text, at)?.guidance(at).orEmpty()
+        assertEquals("", hint("灰".repeat(596) + "我准备去" + neutral + "吃饭。" + "白".repeat(597)))
+        assertEquals("", hint(neutral + "我在排队等餐。" + neutral)) // Intentionally outside both windows.
+        for ((open, close) in listOf("“" to "”", "「" to "」", "『" to "』", "\"" to "\"")) {
+            assertEquals("", hint(neutral + open + "书签是蓝色。我正在排队等餐。" + close))
+            assertEquals("", hint("她读到：$open" + "我正在排队等餐。".repeat(90) + close))
+            assertEquals("", hint(neutral + open + "我正在排队等餐。".repeat(90) + close))
+        }
+        assertEquals("", hint(neutral + "她说：“[动作: 我正在排队取快递]”"))
+        assertEquals("", hint("纸".repeat(590) + "。我正在排队等餐的话，以后再聊。" + neutral))
+        assertEquals("", hint("纸".repeat(592) + "。我正在排队等餐吗？" + neutral))
+        assertTrue("正在排队等餐" in hint("[动作: 我还在排队等餐]" + "白".repeat(2500)))
+        val itinerary = hint("我准备去吃饭。" + neutral + "然后去拍照。")
+        assertTrue("准备吃饭" in itinerary && "拍照" !in itinerary)
+        assertEquals("", hint(neutral + "明天才去排队等餐。"))
+        assertEquals("", hint(neutral + "[场景: 活动=正在排队等餐"))
+        assertTrue("正在排队等餐" in hint("灰".repeat(2000) + "[动作: 我还在排队等餐]"))
+        val spoken = hint("我还在排队等餐。" + neutral + "[动作: 我正在看书]")
+        assertTrue("正在排队等餐" in spoken && "正在看书" !in spoken)
+    }
+
     @Test fun `compound plans keep companions and photography without exposing source text`() {
         val at = msOf(2026, 9, 5, 12, 0)
         val plan = requireNotNull(RecentActivity.fromReply("我和小麦准备去公园拍照然后回宿舍修图。", at))

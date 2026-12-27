@@ -112,7 +112,7 @@ class RecentActivity private constructor(
     companion object {
         const val WINDOW_MS = 30 * 60_000L
         private val clause = Regex("[，,。！!；;\\n]|(?<=[？?])")
-        private val quoted = Regex("“[^”]*”|「[^」]*」|\"[^\"]*\"")
+        private val quoted = Regex("“[^”]*”|「[^」]*」|『[^』]*』|\"[^\"]*\"")
         private val notOwnStatus = Regex("[？?]|^(?:你|她|他|如果|假如|也许|大概|可能|或许|要不|有人说|听说)|(?:昨天|以前|上次我|明天|要不要|吗|嘛|吧$)")
         private val pronoun = Regex("^(?:我们|我俩|我|咱们|咱俩)")
         private val companion = Regex("^(?:和|跟|陪|同)[^，。！？；;]{1,12}?(?=一起|一块|还在|正在|已经|准备|打算|正要|去|走|拍|吃)")
@@ -160,14 +160,64 @@ class RecentActivity private constructor(
         private fun clauses(text: String) = quoted.replace(text, "").splitToSequence(clause).map { it.trim() }
             .filter { it.isNotEmpty() && !notOwnStatus.containsMatchIn(it) && !remembered.containsMatchIn(it) }
 
-        fun fromReply(text: String, at: Long): RecentActivity? = fromParts(MessageContentParser.parse(text.take(600)), at)
+        // Preserve the original leading evidence range. A second window observes the end;
+        // touching/overlapping windows are one contiguous message, never two fragments.
+        private const val EDGE_CHARS = 600
+        private const val OPEN = "“「『\"[（("
+        private const val CLOSE = "”」』\"]）)"
 
-        internal fun fromParts(parsed: ParsedMessageContent, at: Long): RecentActivity? {
+        // Scan from a known outer edge. A full stop inside a quote, tag or parenthesis
+        // cannot turn the cut end of that construct into a standalone declaration.
+        private fun completeEdge(sample: String, tail: Boolean): String {
+            val open = if (tail) CLOSE else OPEN
+            val close = if (tail) OPEN else CLOSE
+            val stack = StringBuilder()
+            var boundary = if (tail) sample.length else 0
+            for (i in if (tail) sample.lastIndex downTo 0 else sample.indices) {
+                val c = sample[i]
+                val expected = stack.lastOrNull()
+                if (c == expected) {
+                    stack.setLength(stack.length - 1)
+                    // A complete, explicitly labelled trailing field needs no preceding full stop.
+                    if (stack.isEmpty()) {
+                        if (tail && c == '[' && MessageContentParser.startsStage(sample, i)) boundary = i
+                        if (!tail && c == ']' && MessageContentParser.startsStage(sample, sample.lastIndexOf('[', i))) boundary = i + 1
+                    }
+                    continue
+                }
+                if (expected != null && expected in "“”「」『』\"") continue
+                val pos = open.indexOf(c)
+                when {
+                    pos >= 0 -> stack.append(close[pos])
+                    c in close -> if (tail) return "" else break
+                    stack.isEmpty() && c in "。！？?!；;\n" -> boundary = i + 1
+                }
+            }
+            return if (tail) sample.substring(boundary) else sample.substring(0, boundary)
+        }
+
+        // Remove quoted examples before the stage parser can promote a quoted tag to an action.
+        private val quotedEvidence = Regex("“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|\"[^\"]*(?:\"|$)")
+        private fun evidence(text: String) = MessageContentParser.parse(quotedEvidence.replace(text, " "))
+
+        fun fromReply(text: String, at: Long): RecentActivity? {
+            if (text.length <= 2 * EDGE_CHARS) return fromParts(evidence(text), at)
+            val head = completeEdge(text.take(EDGE_CHARS), tail = false)
+            val tail = completeEdge(MessageContentParser.beforeIncompleteStage(text.takeLast(EDGE_CHARS)), tail = true)
+            return fromEvidence(at, evidence(head), evidence(tail))
+        }
+
+        internal fun fromParts(parsed: ParsedMessageContent, at: Long): RecentActivity? = fromEvidence(at, parsed)
+
+        private fun fromEvidence(at: Long, vararg parts: ParsedMessageContent): RecentActivity? {
             var result: RecentActivity? = null
-            for ((index, source) in listOf(parsed.dialogue, parsed.action.orEmpty(), parsed.scene?.activity.orEmpty()).withIndex()) {
+            for (index in 0..2) for (part in parts) {
+                val source = when (index) { 0 -> part.dialogue; 1 -> part.action; else -> part.scene?.activity }
+                if (source.isNullOrBlank()) continue
                 // A stage direction can supply missing evidence, not reverse a spoken correction or queue.
-                if (index > 0 && result?.let { it.party?.together == false || it.isQueue } == true) break
+                if (index > 0 && result?.let { it.party?.together == false || it.isQueue } == true) return result
                 var explicitCorrection = false
+                var canContinue = parts.size == 1
                 for (raw in clauses(source)) {
                     val cue = correctionCue.find(raw)
                     if (cue != null) explicitCorrection = true
@@ -179,7 +229,7 @@ class RecentActivity private constructor(
                     }
                     val prior = result
                     if (notYet.containsMatchIn(w) && !canceled.containsMatchIn(w)) continue
-                    if (prior != null && prior.phase == Phase.PLAN && sequence.find(w)?.range?.first == 0 && !quickPhoto.containsMatchIn(w)) {
+                    if (canContinue && prior != null && prior.phase == Phase.PLAN && sequence.find(w)?.range?.first == 0 && !quickPhoto.containsMatchIn(w)) {
                         result = RecentActivity(at, at, prior.phase, prior.current, prior.itinerary + kinds(w), prior.party, prior.departure, prior.snapshot, prior.outside, prior.correction)
                         continue
                     }
@@ -213,6 +263,7 @@ class RecentActivity private constructor(
                         outside = phase == Phase.TRAVEL || quickPhoto.containsMatchIn(first) && roadside.containsMatchIn(first) && !oldOrIndoor.containsMatchIn(source),
                         correction = explicitCorrection || canceled.containsMatchIn(first), soloStep = alone != null && queue != null)
                     result = result?.advance(next) ?: next
+                    canContinue = true
                 }
             }
             return result

@@ -947,6 +947,63 @@ class GroupPrivateRoundTripTest {
         assertTrue(errors.joinToString("\n"), errors.isEmpty())
     }
 
+    @Test fun longPublicReplyRetainsTheSameAnonymousProgressAndConflictDecisionAsShortReply() {
+        val now = java.time.Clock.fixed(java.time.Instant.parse("2026-09-05T04:00:20Z"), java.time.ZoneId.systemDefault())
+        val filler = "纸纹是石青色，封面印着两道细线。边角有一枚浅灰色的圆点。"
+        fun pad(n: Int) = if (n == 0) "" else filler.repeat(n / filler.length + 1).take(n - 1) + "。"
+        data class Case(val head: String, val end: String, val at: Int, val hint: String?, val total: Int = 0)
+        val cases = listOf(
+            Case("我和小麦准备去吃饭。", "我说错了，小麦没来，我一个人去吃饭。", 1250, "明确独行"),
+            Case("我和小麦准备去吃饭。", "我说错了，小麦没来，我一个人去吃饭。", 350, "明确独行", total = 720),
+            Case("知道了。", "我正在排队等餐。", 600 - "我正在排队".length, "正在排队等餐"),
+            Case("知道了。", "[动作: 我正在排队取快递]", 598, "办理另一件事"),
+            Case("知道了。", "我正在排队等餐吗？", 600 - "我正在排队等餐".length, null),
+            Case("知道了。", "她说：“我正在排队等餐。”", 880, null),
+            Case("知道了。", "明天才去排队等餐。", 880, null),
+            Case("知道了。", "我正在排队等餐的话，以后再聊。", 600 - "我正在排队等餐".length, null),
+            Case("知道了。", "[场景: 活动=正在排队等餐", 880, null)
+        )
+        val errors = mutableListOf<String>()
+        for (c in cases) {
+            var shortHint: String? = null
+            for (long in listOf(false, true)) {
+                val intro = c.head + pad(if (long) c.at - c.head.length else 0)
+                val rest = if (long && c.total > 0) pad(c.total - intro.length - c.end.length) else ""
+                val persisted = intro + c.end.takeUnless { it.startsWith("[场景:") }.orEmpty() + rest
+                val probe = "已经过去了五个小时。"
+                withScene(listOf(listOf(intro, c.end + rest), listOf(probe), listOf(probe)), clock = now) {
+                    groupSend("@青柚 说说近况？")
+                    assertGroupSuccess()
+                    assertEquals(persisted, rows().last().text)
+                    groupVisible.clear()
+                    openPrivate()
+                    assertTrue(chat.sendMessage(sunny.id, question))
+                    chat.isLoading.first { !it }
+                    val privateRejected = chat.sendState.value is ChatSendState.RetryableFailure
+                    reopenGroup()
+                    groupSend("@青柚 时间过了多久？")
+                    val publicRejected = group.ui.value.error?.contains("活动进度冲突") == true
+                    val (priv, pub) = wire.calls.takeLast(2)
+                    fun hint(call: Sent) = call.system.substringAfter("【你的实际进度】", "").substringBefore('\n')
+                    val p = hint(priv)
+                    val g = hint(pub)
+                    if (!long) shortHint = p
+                    if (p != g || p != shortHint || (c.hint?.let { it !in p } ?: p.isNotEmpty()))
+                        errors += "${c.end} long=$long private=$p public=$g"
+                    val reject = c.hint != null
+                    if (privateRejected != reject || publicRejected != reject || privateVisible.contains(probe) == reject ||
+                        groupVisible.contains(probe) == reject || privateRows().any { it.content == probe } == reject || rows().any { it.text == probe } == reject)
+                        errors += "${c.end} long=$long decision private=$privateRejected public=$publicRejected"
+                    assertTrue(listOf("纸纹", "小麦", "快递", ROOM).none { it in priv.text })
+                    assertFalse("铜铃七" in pub.text)
+                    if (long) assertFalse(persisted in pub.text)
+                    assertEquals(3, wire.calls.size)
+                }
+            }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
     // Called by the separately selected live probe. No user database, settings, logs or app data.
     internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
         withScene(emptyList(), client = client, credential = credential) {
