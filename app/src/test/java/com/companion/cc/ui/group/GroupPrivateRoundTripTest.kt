@@ -640,6 +640,157 @@ class GroupPrivateRoundTripTest {
         assertTrue(mismatches.joinToString("\n"), mismatches.isEmpty())
     }
 
+    private enum class Boundary { NONE, OTHER_ROOM, CLEAR, REJOIN }
+    private data class Turn(val age: Long, val text: String, val privateChat: Boolean = false)
+    private data class MealCase(
+        val turns: List<Turn>, val expected: String, val reject: Boolean = false,
+        val boundary: Boundary = Boundary.NONE
+    )
+
+    @Test fun privateMealBetweenPublicDepartureAndSnapshot() {
+        val leave = Turn(1200, "我刚出发去食堂吃饭。")
+        val wait = Turn(40, "我还在食堂排队等餐。", true)
+        val ate = Turn(20, "我吃完了。", true)
+        val snap = Turn(10, "我顺手拍了一张路边的银杏。")
+        val reading = Turn(15, "我正在看书。")
+        val meal = listOf(leave, wait, ate)
+        val finished = "已结束吃饭"
+        val standalone = "10 秒前拍过照片"
+        for (case in listOf(
+            MealCase(meal, finished, true), MealCase(meal + snap, finished, true),
+            MealCase(meal + snap.copy(age = 15) + snap, finished, true),
+            MealCase(listOf(leave, wait, snap.copy(age = 30), ate, snap), finished, true),
+            MealCase(meal + snap.copy(age = 20) + snap, "最后确认正在排队等餐", true),
+            MealCase(listOf(leave, wait.copy(age = 400), ate.copy(age = 300), snap), finished),
+            MealCase(meal + reading + snap, "正在看书"),
+            MealCase(meal + Turn(15, "我正在吃饭。") + snap, "正在吃饭"),
+            MealCase(listOf(leave, wait.copy(age = 300), ate.copy(age = 260),
+                Turn(200, "我刚出发去图书馆自习。"), snap), "200 秒前开始这段安排"),
+            // Changing activity in private drops the first roadside photo. Only the indoor one follows it.
+            MealCase(meal + snap.copy(age = 18) + reading.copy(privateChat = true) +
+                Turn(10, "我在窗边拍了一张照片。"), "已经拍过照片，但不能凭这一点推断已出门"),
+            MealCase(listOf(leave, reading.copy(age = 60), wait, ate, snap), "在路上，目的为吃饭",
+                boundary = Boundary.OTHER_ROOM),
+            MealCase(meal + snap, standalone, boundary = Boundary.CLEAR),
+            MealCase(meal + snap, standalone, boundary = Boundary.REJOIN),
+            MealCase(listOf(leave.copy(age = 1800), wait, ate, snap), standalone),
+            MealCase(meal + Turn(15, "我正在排队取快递。") + snap, "办理另一件事")
+        )) {
+            val control = runMealArm(case, false)
+            val withMeal = runMealArm(case, true)
+            assertEquals("$case: raw group requests, streams, decisions and history", control, withMeal)
+        }
+    }
+
+    private fun runMealArm(case: MealCase, withPrivate: Boolean): List<PublicTurn> {
+        val now = java.time.Instant.parse("2026-09-05T04:00:00Z")
+        val turns = case.turns.filter { withPrivate || !it.privateChat }
+        val clock = object : java.time.Clock() {
+            @Volatile var time = now.minusSeconds(turns.first().age)
+            override fun instant() = time
+            override fun getZone() = java.time.ZoneId.systemDefault()
+            override fun withZone(zone: java.time.ZoneId) = fixed(time, zone)
+        }
+        val home = "我已经回宿舍修图了。"
+        val secret = "纸鹤扣。"
+        val chunks = listOf("我已", home.drop(2))
+        val replies = turns.map { listOf(it.text) } + listOf(chunks + secret, chunks)
+        return withScene(replies, clock = clock) {
+            val public = mutableListOf<PublicTurn>()
+            suspend fun sendPublic(expected: String, room: String = id) {
+                groupVisible.clear()
+                groupSend("@青柚 到哪了？")
+                assertGroupSuccess()
+                val call = wire.calls.last()
+                assertFalse(listOf("铜铃七", secret, "排队等餐", "我吃完了", "已结束吃饭", "还在等餐").any { it in call.text })
+                val history = stores.lines(OWNER, room, 30).first()
+                assertEquals(expected, history.last().text)
+                assertEquals(sunny.id, history.last().senderId)
+                assertEquals(clock.millis(), history.last().createdAt)
+                assertTrue(expected in groupVisible)
+                public += PublicTurn(call.url, call.method, call.json, group.ui.value.error,
+                    groupVisible.distinct(), history.map { it.senderId to it.text })
+            }
+            suspend fun sendPrivate() {
+                openPrivate()
+                privateVisible.clear()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+            }
+            for (turn in turns) {
+                clock.time = now.minusSeconds(turn.age)
+                if (turn.privateChat) {
+                    // The assistant is saved at least one millisecond after its question.
+                    clock.time = clock.time.minusMillis(1)
+                    sendPrivate()
+                    assertEquals(ChatSendState.Idle, chat.sendState.value)
+                    val row = privateRows().last()
+                    assertEquals(turn.text, row.content)
+                    assertEquals(MessageRole.ASSISTANT, row.role)
+                    assertEquals(now.minusSeconds(turn.age).toEpochMilli(), row.timestamp)
+                } else {
+                    if (turn == turns.last()) when (case.boundary) {
+                        Boundary.CLEAR -> db.groupDao().deleteLines(OWNER, id)
+                        Boundary.REJOIN -> {
+                            stores.update(OWNER, id, ROOM, listOf(quiet.id, "third-synthetic"), GroupMode.CHAT)
+                            stores.update(OWNER, id, ROOM, listOf(quiet.id, sunny.id), GroupMode.CHAT)
+                        }
+                        else -> Unit
+                    }
+                    if (case.boundary == Boundary.OTHER_ROOM && turn == turns[1]) {
+                        val other = stores.create(OWNER, "第二个群", listOf(sunny.id, quiet.id), GroupMode.CHAT)
+                        group.ui.first { it.rooms.any { room -> room.id == other } }
+                        group.select(other)
+                        group.ui.first { it.room?.id == other }
+                        sendPublic(turn.text, other)
+                    } else {
+                        reopenGroup()
+                        sendPublic(turn.text)
+                    }
+                }
+            }
+            clock.time = now
+            val before = privateRows().size
+            sendPrivate()
+            val priv = wire.calls.last()
+            assertFalse("银杏" in priv.text || turns.first().text in priv.text || ROOM in priv.text)
+            assertTrue(turns.filter { it.privateChat }.all { it.text in priv.text })
+            if (withPrivate) assertPrivateProgress(case, priv)
+            val saved = privateRows().drop(before).map { it.content }
+            if (withPrivate && case.reject) {
+                assertTrue(chat.sendState.value is ChatSendState.RetryableFailure)
+                assertTrue(chat.error.value?.userMessage.orEmpty().contains("活动进度冲突"))
+                assertTrue(privateVisible.isEmpty())
+                assertEquals(listOf(question), saved)
+            } else {
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                assertTrue(home + secret in privateVisible)
+                assertEquals(listOf(question, home + secret), saved)
+            }
+            reopenGroup()
+            sendPublic(home)
+            assertEquals(replies.size, wire.calls.size)
+            public
+        }
+    }
+
+    private fun assertPrivateProgress(case: MealCase, call: Sent) {
+        val hint = call.system.substringAfter("【你的实际进度】", "").substringBefore('\n')
+        if (case.expected == "10 秒前拍过照片") {
+            assertTrue(hint.isEmpty() && case.expected in call.system)
+            return
+        }
+        assertTrue("$case: $hint", case.expected in hint)
+        if (case.expected == "已结束吃饭") {
+            val (wait, ate) = case.turns.filter { it.privateChat }
+            assertTrue(hint, "1200 秒前开始这段安排" in hint && "${wait.age} 秒前还在等餐" in hint &&
+                "${ate.age} 秒前更新了用餐进度" in hint && "正在吃饭" !in hint)
+            assertEquals(case.turns.any { "银杏" in it.text }, "拍过照片" in hint)
+        } else {
+            assertFalse("还在等餐" in hint || "已结束吃饭" in hint)
+        }
+    }
+
     @Test fun splittingDinnerAndTheReturnAcrossPublicTurnsCannotSkipTheWait() {
         val leave = "我刚出发去食堂吃饭。"
         val waiting = "我还在食堂排队等餐。"

@@ -19,6 +19,13 @@ import kotlinx.coroutines.flow.map
 
 internal class GroupReplyRevoked : IllegalStateException("群历史或成员已变更，这条回复未保存。")
 
+/** Anonymous public evidence for a private turn. Only attached snapshots can be replayed. */
+internal class PublicActivityWindow(
+    val latest: RecentActivity,
+    val anchor: RecentActivity = latest,
+    val photos: List<RecentActivity> = emptyList()
+)
+
 /**
  * Account-scoped persistence for multi-character group chats.
  *
@@ -196,15 +203,29 @@ class GroupStore @Inject constructor(
     }
 
     /** Recompute from current membership, so deletion or rejoining revokes the signal immediately. */
-    suspend fun recentActivity(userId: String, characterId: String, now: Long): RecentActivity? = database.withTransaction {
-        recentProgress(requireOwner(userId), characterId, now, roomId = null).activity
+    internal suspend fun recentActivity(userId: String, characterId: String, now: Long): PublicActivityWindow? = database.withTransaction {
+        var anchor: RecentActivity? = null
+        var photos: MutableList<RecentActivity>? = null
+        val latest = recentProgress(requireOwner(userId), characterId, now, roomId = null) { state, photo ->
+            if (photo == null) {
+                anchor = state
+                photos?.clear()
+            } else {
+                val trail = photos ?: mutableListOf<RecentActivity>().also { photos = it }
+                trail.add(photo)
+            }
+        }.activity ?: return@withTransaction null
+        PublicActivityWindow(latest, requireNotNull(anchor), photos.orEmpty())
     }
 
     private data class SpeakerProgress(val activity: RecentActivity?, val lastSpokeAt: Long?)
 
     // Called inside the same transaction as transcript selection for public replies. Only
     // private generation can select across rooms; neither path reads private messages here.
-    private suspend fun recentProgress(owner: String, characterId: String, now: Long, roomId: String?): SpeakerProgress {
+    private suspend fun recentProgress(
+        owner: String, characterId: String, now: Long, roomId: String?,
+        onSelection: ((state: RecentActivity, attachedPhoto: RecentActivity?) -> Unit)? = null
+    ): SpeakerProgress {
         val since = now - RecentActivity.WINDOW_MS
         val byRoom = mutableMapOf<String, RecentActivity>()
         var latest: RecentActivity? = null
@@ -216,9 +237,17 @@ class GroupStore @Inject constructor(
                 cursor?.createdAt ?: since, cursor?.seq ?: 0L, cursor?.roomId.orEmpty(), pageSize, roomId)
             for (row in page) {
                 val next = RecentActivity.fromReply(row.text, row.createdAt) ?: continue
-                val state = byRoom[row.roomId]?.advance(next) ?: next
+                val previous = byRoom[row.roomId]
+                val state = previous?.advance(next) ?: next
                 byRoom[row.roomId] = state
-                if (latest == null || state.updatedAt >= latest.updatedAt) latest = state
+                if (latest == null || state.updatedAt >= latest.updatedAt) {
+                    // Only continue the selected room's uninterrupted run. Even a picture
+                    // starts a new boundary after a room switch or a standalone event.
+                    onSelection?.invoke(state, next.takeIf {
+                        previous === latest && it.incidentalPhoto && !state.incidentalPhoto
+                    })
+                    latest = state
+                }
             }
             cursor = page.lastOrNull()
             if (cursor != null) lastSpokeAt = cursor.createdAt

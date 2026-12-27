@@ -90,7 +90,7 @@ class GroupStoreTest {
             store.append("u1", other, "a", "甲", "我正在开会。")
         }
         val now = start.createdAt + 45_000
-        val progress = requireNotNull(store.recentActivity("u1", "a", now)).guidance(now)
+        val progress = requireNotNull(store.recentActivity("u1", "a", now)).latest.guidance(now)
         assertTrue("45 秒前" in progress && "准备吃饭" in progress)
         assertFalse(listOf("蓝鸟", "食堂", "秘密房间", "开会", "看书", "回家").any { it in progress })
         assertEquals("", store.privateMemories("u1", "a"))
@@ -100,7 +100,7 @@ class GroupStoreTest {
         store.update("u1", room, "群", listOf("b", "c"), GroupMode.CHAT)
         store.update("u1", room, "群", listOf("a", "b"), GroupMode.CHAT)
         assertEquals(null, store.recentActivity("u1", "a", now))
-        assertTrue("正在看书" in requireNotNull(store.recentActivity("u1", "b", now)).guidance(now))
+        assertTrue("正在看书" in requireNotNull(store.recentActivity("u1", "b", now)).latest.guidance(now))
         store.delete("u1", room)
         assertEquals(null, store.recentActivity("u1", "b", now))
     }
@@ -121,14 +121,14 @@ class GroupStoreTest {
         activityLine(outing, 2, at + 10_000, "我在排队。")
         repeat(70) { activityLine(lunch, it + 2L, at + 11_000, "嗯。") }
 
-        val outingState = requireNotNull(store.recentActivity("u1", "a", at + 12_000))
+        val outingState = requireNotNull(store.recentActivity("u1", "a", at + 12_000)).latest
         assertEquals(at, outingState.at)
         assertEquals(at + 10_000, outingState.updatedAt)
         val hint = outingState.guidance(at + 12_000)
         assertTrue("正在排队。未说明排队目的" in hint && "拍照" in hint && "同行者" in hint)
 
         activityLine(lunch, 72, at + 13_000, "我在排队。")
-        val lunchState = requireNotNull(store.recentActivity("u1", "a", at + 14_000))
+        val lunchState = requireNotNull(store.recentActivity("u1", "a", at + 14_000)).latest
         assertEquals(at + 1_000, lunchState.at)
         assertEquals(at + 13_000, lunchState.updatedAt)
         val separate = lunchState.guidance(at + 14_000)
@@ -141,7 +141,7 @@ class GroupStoreTest {
         val at = 2_000_000L
         activityLine(room, 1, at, "我和小麦准备去食堂吃饭。")
         activityLine(room, 2, at + 10_000, "我拍了一张路边的银杏。")
-        val state = requireNotNull(store.recentActivity("u1", "a", at + 10_000))
+        val state = requireNotNull(store.recentActivity("u1", "a", at + 10_000)).latest
         assertEquals(at, state.at)
         val hint = state.guidance(at + 10_000)
         assertTrue("吃饭" in hint && "同行者" in hint)

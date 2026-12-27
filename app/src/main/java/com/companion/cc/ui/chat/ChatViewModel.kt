@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.companion.cc.data.group.PublicActivityWindow
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.repository.ChatHistoryRepository
 import com.companion.cc.domain.chat.ChatTurn
@@ -36,6 +37,7 @@ import com.companion.cc.domain.character.SceneContinuityPolicy
 import com.companion.cc.domain.character.ActionContinuityPolicy
 import com.companion.cc.domain.character.TemperamentProfile
 import com.companion.cc.domain.message.MessageContentParser
+import com.companion.cc.domain.message.ParsedMessageContent
 import com.companion.cc.domain.engine.EmotionalEngine
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.EmotionalStateCodec
@@ -76,6 +78,29 @@ data class ActiveStreamState(
 )
 
 internal data class FailedDraft(val text: String, val image: String?, val isRevision: Boolean)
+
+// Both inputs are oldest first. A substantive public update starts a new scope;
+// only incidental photos after that boundary can straddle a private declaration.
+private fun PublicActivityWindow.forPrivateTurn(
+    history: List<Message>, user: String, character: String, now: Long
+): RecentActivity {
+    var state = anchor
+    var index = 0
+    var changed = false
+    for (message in history) {
+        val at = message.timestamp
+        if (at <= anchor.updatedAt || at > now || message.role != MessageRole.ASSISTANT ||
+            message.origin != "chat" || message.userId != user || message.companionId != character) continue
+        val next = RecentActivity.fromParts(ParsedMessageContent(message.content, message.action), at) ?: continue
+        while (index < photos.size && photos[index].updatedAt < at) state = state.advance(photos[index++])
+        if (index < photos.size && photos[index].updatedAt == at) continue // public wins ties
+        state = state.advance(next)
+        changed = true
+    }
+    if (!changed) return latest
+    while (index < photos.size) state = state.advance(photos[index++])
+    return state
+}
 
 /**
  * 完整集成版 ChatViewModel
@@ -914,18 +939,7 @@ class ChatViewModel @Inject constructor(
         val privateHistory = if (revision) prior else messageRepository.getLatestMessagesOnce(user, character, 100)
         val now = clock.millis()
         val groupActivity = if (isolated) null else try {
-            groups.recentActivity(user, character, now)?.let { plan ->
-                // A later private update may advance this turn, but never writes back into the room.
-                var state = plan
-                for (message in privateHistory) {
-                    if (message.timestamp <= plan.updatedAt || message.timestamp > now ||
-                        message.role != MessageRole.ASSISTANT || message.origin != "chat" ||
-                        message.userId != user || message.companionId != character) continue
-                    val parts = com.companion.cc.domain.message.ParsedMessageContent(message.content, message.action)
-                    RecentActivity.fromParts(parts, message.timestamp)?.let { state = state.advance(it) }
-                }
-                state
-            }
+            groups.recentActivity(user, character, now)?.forPrivateTurn(privateHistory, user, character, now)
         } catch (_: android.database.sqlite.SQLiteException) {
             currentCoroutineContext().ensureActive()
             null

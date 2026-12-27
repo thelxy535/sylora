@@ -1,5 +1,6 @@
 package com.companion.cc.ui.chat
 
+import com.companion.cc.data.group.PublicActivityWindow
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.localBase
 import com.companion.cc.domain.character.CharacterPromptResolver
@@ -781,7 +782,7 @@ class ChatViewModelResolverTest {
     @Test fun `immediate switch from group rejects a conflicting status before it reaches private history`() = runTest(testDispatcher) {
         prepareGeneration()
         val plan = RecentActivity.fromReply("准备去食堂吃饭", System.currentTimeMillis() - 15_000)
-        whenever(groups.recentActivity(eq(testUserId), eq(testCharacterId), any())).thenReturn(plan)
+        whenever(groups.recentActivity(eq(testUserId), eq(testCharacterId), any())).thenReturn(PublicActivityWindow(requireNotNull(plan)))
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
             flowOf("我正在", "健身。"), flowOf("我还在去食堂的路上。"))
         viewModel.sendMessage(testCharacterId, "你现在在干什么？")
@@ -801,13 +802,15 @@ class ChatViewModelResolverTest {
         val at = System.currentTimeMillis() - 40_000
         val plan = requireNotNull(RecentActivity.fromReply("我们准备去食堂吃饭然后拍银杏。", at))
             .advance(requireNotNull(RecentActivity.fromReply("我在去食堂的路上。", at + 10_000)))
-        whenever(groups.recentActivity(eq(testUserId), eq(testCharacterId), any())).thenReturn(plan)
+        whenever(groups.recentActivity(eq(testUserId), eq(testCharacterId), any())).thenReturn(PublicActivityWindow(plan))
         val stale = Message("stale", testUserId, testCharacterId, MessageRole.ASSISTANT, "我正在上课。", at + 5_000)
         val queue = stale.copy(id = "queue", timestamp = at + 20_000, content = "好呀。", action = "我在排队。")
         whenever(messageRepository.getLatestMessagesOnce(testUserId, testCharacterId, 100)).thenReturn(listOf(
             stale, stale.copy(id = "tie", timestamp = plan.updatedAt), queue,
             stale.copy(id = "user", timestamp = at + 21_000, role = MessageRole.USER),
             stale.copy(id = "proactive", timestamp = at + 22_000, origin = "proactive"),
+            stale.copy(id = "wrong-user", userId = "other", timestamp = at + 22_100),
+            stale.copy(id = "wrong-character", companionId = "other", timestamp = at + 22_200),
             stale.copy(id = "ack", timestamp = at + 23_000, content = "嗯。")
         ))
         whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(flowOf("一转眼", "四五小时都过去了。"))
