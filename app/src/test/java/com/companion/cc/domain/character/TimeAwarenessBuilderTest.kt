@@ -225,9 +225,9 @@ class TimeAwarenessBuilderTest {
         val plan = requireNotNull(RecentActivity.fromReply("我们准备去食堂吃饭然后拍银杏。", at))
         val queue = plan.advance(requireNotNull(RecentActivity.fromReply("我在排队。", at + 20_000)))
         val hint = queue.guidance(at + 45_000)
-        assertTrue("45 秒前" in hint && "25 秒前最后确认正在排队等餐" in hint && "拍照" in hint && "同行者" in hint)
+        assertTrue("45 秒前" in hint && "25 秒前最后确认正在排队。未说明排队目的" in hint && "拍照" in hint && "同行者" in hint)
         val withPhoto = queue.advance(requireNotNull(RecentActivity.fromReply("我顺手拍了一张。", at + 40_000)))
-        assertTrue("25 秒前最后确认正在排队等餐" in withPhoto.guidance(at + 45_000))
+        assertTrue("25 秒前最后确认正在排队。未说明排队目的" in withPhoto.guidance(at + 45_000))
         for (reply in listOf("我刚拿到饭。", "顺路拍了两张。", "我换了镜头。", "拍完一张啦。", "还没回宿舍。")) {
             assertEquals(reply, listOf(reply), RecentActivity.checkedReply(queue, at + 45_000, flowOf(reply)).toList())
         }

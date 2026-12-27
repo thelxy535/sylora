@@ -18,7 +18,8 @@ class RecentActivity private constructor(
     private val snapshot: Boolean = false,
     private val outside: Boolean = false,
     private val correction: Boolean = false,
-    private val phaseAt: Long = updatedAt
+    private val phaseAt: Long = updatedAt,
+    private val earlierMealAt: Long? = null
 ) {
     private enum class Kind(val label: String, val cue: Regex) {
         MEAL("吃饭", Regex("食堂|餐厅|吃(?:个|点)?(?:早|午|晚|夜)?饭|吃[早午晚]餐|吃夜宵|打饭|用餐|干饭|拿到饭|吃完|吃饱|吃好|用完餐")),
@@ -30,8 +31,10 @@ class RecentActivity private constructor(
         PHOTO("拍照", Regex("拍(?:照|摄|照片|视频|风景|花草|树叶|落叶|银杏|完|了?[一二两三几\\d]+张)|摄影|修图|选片"))
     }
     private enum class Phase(val label: String) {
-        PLAN("准备"), TRAVEL("在路上，目的为"), ACTIVE("正在"), QUEUE("正在排队"), PHOTO_TAKEN("拍过一张照片"), ENDED("已结束")
+        PLAN("准备"), TRAVEL("在路上，目的为"), ACTIVE("正在"), QUEUE("正在排队"), MEAL_QUEUE("排队等餐"), OTHER_QUEUE("为另一件事排队"), PHOTO_TAKEN("拍过一张照片"), ENDED("已结束")
     }
+
+    private val isQueue get() = phase == Phase.QUEUE || phase == Phase.MEAL_QUEUE || phase == Phase.OTHER_QUEUE
 
     /** Inputs are current-speaker declarations in chronological order from the same visibility scope. */
     fun advance(next: RecentActivity): RecentActivity {
@@ -44,11 +47,16 @@ class RecentActivity private constructor(
             return next
         }
         // Taking one picture is a moment within an outing, not a new destination.
-        if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || phase == Phase.QUEUE)) return RecentActivity(at, next.updatedAt,
+        if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || isQueue)) return RecentActivity(at, next.updatedAt,
             phase, current, itinerary + Kind.PHOTO, together || next.together, departure, snapshot = true,
-            outside = outside || next.outside, phaseAt = phaseAt)
-        // An unqualified queue does not by itself establish what the person is queuing for.
-        if (next.phase == Phase.QUEUE && next.current.isEmpty() && Kind.MEAL !in current) return next
+            outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt)
+        if (next.phase == Phase.OTHER_QUEUE || next.phase == Phase.QUEUE && Kind.MEAL !in current) {
+            // Keep the meal as an earlier plan only. Its clock, companion and departure
+            // constraints are not evidence about the new errand.
+            val mealAt = earlierMealAt ?: at.takeIf { Kind.MEAL in itinerary } ?: return next
+            return RecentActivity(next.at, next.updatedAt, next.phase, next.current, next.itinerary,
+                next.together, departure = false, earlierMealAt = mealAt)
+        }
         if (next.current.isNotEmpty() && next.current.none { it in itinerary }) return next
         return RecentActivity(at, next.updatedAt, next.phase, next.current.ifEmpty { current },
             itinerary + next.itinerary, together || next.together, departure, snapshot || next.snapshot, outside || next.outside)
@@ -62,17 +70,23 @@ class RecentActivity private constructor(
         if (incidentalPhoto) return "\n【近期提到的事】${elapsed / 1000} 秒前拍过照片。这是一次已发生的动作，不代表现在还在拍摄，也不能凭它确定当前安排。"
         return buildString {
             append("\n【你的实际进度】")
-            if (phase == Phase.QUEUE) {
+            if (isQueue) {
                 if (phaseAt != at) append("${elapsed / 1000} 秒前开始这段安排。")
                 append("${(now - phaseAt) / 1000} 秒前最后确认正在排队")
-                if (Kind.MEAL in current) append("等餐")
-                append("。这是当时的进度，不能据此断定现在仍在排队、已经取餐或吃完。")
+                when (phase) {
+                    Phase.MEAL_QUEUE -> append("等餐。")
+                    Phase.OTHER_QUEUE -> append("办理另一件事。")
+                    else -> append("。未说明排队目的。")
+                }
+                if (phase != Phase.MEAL_QUEUE && (Kind.MEAL in itinerary || earlierMealAt?.let { now - it in 0 until WINDOW_MS } == true))
+                    append("先前提过用餐安排，但没有确认排队是为了用餐，也没有说明取消用餐。")
+                append("这是当时的进度，不代表现在仍在排队或事情已经办完。")
             } else append("${elapsed / 1000} 秒前开始这段安排。最近一次明确进度：${phase.label}${current.joinToString("和") { it.label }.ifBlank { "之前的活动" }}。")
             if (snapshot && Kind.PHOTO !in current) append(if (outside) "途中已经拍过照片，原安排并未因此结束。" else "已经拍过照片，但不能凭这一点推断已出门。")
             if (departure && phase == Phase.PLAN) append(if (outside) "你已经在途中，不要从头再出发。" else "这只是先前的安排；既不要重报刚要出门，也不要编造已经取到餐。可以接着聊，无需报告位置。")
             val remaining = if (snapshot) itinerary - current - Kind.PHOTO else itinerary - current
             if (remaining.isNotEmpty()) append("同一安排还提到${remaining.joinToString("和") { it.label }}，不要当作已经完成。")
-            if (together) append("这段安排有同行者，后续承接同一位同行者，不替其发言。")
+            if (together) append(if (phase == Phase.QUEUE && current.isNotEmpty()) "先前安排中有同行者，但未说明谁在一起排队。" else "这段安排有同行者，后续承接同一位同行者，不替其发言。")
             if (departure && elapsed < 60_000L) append("还不到一分钟，可以排队、刚到或刚开始；不能说已经完成整段安排、返回或改做别的事。")
             else append("按实际经过的时间承接，不自动推断完成或返回。")
             append("不要报秒数或提及信息来源。")
@@ -94,6 +108,19 @@ class RecentActivity private constructor(
         private val travel = Regex("(?:路上|途中)|^(?:快到|正往|正去|正在去|走向|前往|赶往)")
         private val active = Regex("^(?:正在|还在|在|正|开始|到了?|走到|拿到|排队|拍了)")
         private val queuing = Regex("^(?:(?:仍然|依然|仍|还|正)?在)?(?:食堂|餐厅)?排(?:着)?队")
+        // Classify the complement of 排队, not the previous plan or the venue. Only a
+        // positive meal object confirms dining; never project arbitrary errands as raw text.
+        private val mealObject = Regex("^(?:去|来|等着|准备)?(?:等|等候|打|点|取|领|拿|买|吃)(?:我的|我们(?:的)?|今天的)?(?:早|午|晚)?(?:饭|餐)(?:呢|了|啦|啊)?$")
+        private val purposeAction = Regex("^(?:去|来|为了|准备)?(?:取|拿|领|买|交|办|换|送|寄|还|领取|办理|参加|提交).+")
+        private fun queuePhase(words: String): Phase? {
+            val prefix = queuing.find(words) ?: return null
+            val purpose = words.substring(prefix.range.last + 1).trim()
+            return when {
+                mealObject.matches(purpose) -> Phase.MEAL_QUEUE
+                purposeAction.containsMatchIn(purpose) -> Phase.OTHER_QUEUE
+                else -> Phase.QUEUE
+            }
+        }
         private val quickPhoto = Regex("^(?:(?:在|从|隔着)?(?:窗边|窗前|窗台|阳台|路边|途中|窗户)|顺路|顺手|顺便|路上|随手)?拍(?:了|下了?|完)?[一二两三几\\d]+张")
         private val canceled = Regex("^(?:取消(?:了)?|不(?:再)?(?:去)?(?:食堂)?吃(?:饭|[早午晚]餐)了|不去(?:食堂)?了)")
         private val ended = Regex("^(?:吃完|吃好|吃饱|用完餐|拍完(?!了?[一二两三几\\d]+张)|修完|看完|写完|练完|跑完|做完|开完会|下课|下班|散会|睡醒|结束了|取消了|不去了|回[去来]了|回(?:到|了|去)?(?:宿舍|家|学校|公司)|到家了)")
@@ -136,20 +163,24 @@ class RecentActivity private constructor(
                     }
                     if (deferred.containsMatchIn(w) && !plan.containsMatchIn(w)) continue
                     val first = if (quickPhoto.containsMatchIn(w)) w else sequence.split(w, limit = 2).first()
-                    val phase = when {
+                    val queue = queuePhase(first)
+                    val phase = queue ?: when {
                         quickPhoto.containsMatchIn(first) -> Phase.PHOTO_TAKEN
-                        queuing.containsMatchIn(first) -> Phase.QUEUE
                         travel.containsMatchIn(first) -> Phase.TRAVEL
                         plan.containsMatchIn(first) -> Phase.PLAN
                         ended.containsMatchIn(first) || canceled.containsMatchIn(first) -> Phase.ENDED
                         active.containsMatchIn(first) || index == 2 || first.endsWith("呢") -> Phase.ACTIVE
                         else -> continue
                     }
-                    val current = kinds(first)
-                    if (current.isEmpty() && phase != Phase.ENDED && phase != Phase.QUEUE && phase != Phase.PHOTO_TAKEN) continue
+                    val current = when (queue) {
+                        Phase.MEAL_QUEUE -> setOf(Kind.MEAL)
+                        null -> kinds(first)
+                        else -> emptySet()
+                    }
+                    if (current.isEmpty() && queue == null && phase != Phase.ENDED && phase != Phase.PHOTO_TAKEN) continue
                     val together = raw.startsWith("我们") || raw.startsWith("我俩") || raw.startsWith("咱") ||
                         raw.contains("一起") || raw.contains("一块") || companion.containsMatchIn(pronoun.replaceFirst(raw, ""))
-                    val next = RecentActivity(at, at, phase, current, kinds(w), together, phase == Phase.TRAVEL || phase == Phase.PLAN,
+                    val next = RecentActivity(at, at, phase, current, if (queue == null) kinds(w) else current, together, phase == Phase.TRAVEL || phase == Phase.PLAN,
                         snapshot = quickPhoto.containsMatchIn(first),
                         outside = phase == Phase.TRAVEL || quickPhoto.containsMatchIn(first) && roadside.containsMatchIn(first) && !oldOrIndoor.containsMatchIn(source),
                         correction = explicitCorrection || canceled.containsMatchIn(first))
@@ -193,7 +224,7 @@ class RecentActivity private constructor(
                 // Count the unobserved legs separately. Finishing a meal is not the same claim as
                 // finishing, returning, and editing. Prior active progress shortens the lower bound.
                 if (activity.departure && (returned && (finished || edits) || finished && edits)) {
-                    val minimum = (if (activity.phase == Phase.ACTIVE || activity.phase == Phase.QUEUE) 0L else 45_000L) +
+                    val minimum = (if (activity.phase == Phase.ACTIVE || activity.isQueue) 0L else 45_000L) +
                         (if (finished) 60_000L else 0L) + (if (returned) 60_000L else 0L) + (if (edits) 30_000L else 0L)
                     if (now - activity.at < minimum) conflict = true
                 }

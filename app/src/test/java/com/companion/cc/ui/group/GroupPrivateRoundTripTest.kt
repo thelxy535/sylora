@@ -552,6 +552,39 @@ class GroupPrivateRoundTripTest {
         }
     }
 
+    @Test fun queuePurposeIsNotInferredFromThePreviousMealOrItsCompanion() {
+        for ((declaration, detail) in listOf(
+            "我正在排队取快递。" to "办理另一件事", "我在排队买电影票。" to "办理另一件事",
+            "我在食堂排队取快递。" to "办理另一件事", "我在排队呢。" to "未说明排队目的",
+            "我在排队好久了。" to "未说明排队目的", "我在排队等餐。" to "正在排队等餐",
+            "我正在排队取午饭。" to "正在排队等餐")) {
+            withScene(listOf(listOf(plan), listOf(declaration), listOf("嗯，我看到消息了。"), listOf("等会儿聊。"))) {
+                groupSend("@青柚 有安排吗？")
+                groupSend("@青柚 现在怎么样？")
+                assertGroupSuccess()
+                assertEquals(declaration, rows().last().text)
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                reopenGroup()
+                groupSend("@青柚 还好吗？")
+                assertGroupSuccess()
+                assertEquals(4, wire.calls.size)
+                for (call in wire.calls.takeLast(2)) {
+                    assertTrue(declaration, detail in call.system)
+                    if (detail != "正在排队等餐") {
+                        assertFalse("正在排队等餐" in call.system)
+                        assertTrue("先前提过用餐安排" in call.system)
+                    }
+                    if (detail == "办理另一件事") assertFalse("同行者" in call.system)
+                }
+                assertFalse(listOf("快递", "电影票", "苔邮筒", quiet.name).any { it in wire.calls[2].text })
+                assertFalse("铜铃七" in wire.calls[3].text)
+            }
+        }
+    }
+
     // Called by the separately selected live probe. No user database, settings, logs or app data.
     internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
         withScene(emptyList(), client = client, credential = credential) {
