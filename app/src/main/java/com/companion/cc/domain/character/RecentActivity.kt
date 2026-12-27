@@ -52,7 +52,10 @@ class RecentActivity private constructor(
     /** Inputs are current-speaker declarations in chronological order from the same visibility scope. */
     fun advance(next: RecentActivity): RecentActivity {
         if (next.updatedAt < updatedAt) return this
-        if (next.updatedAt - at >= WINDOW_MS || phase == Phase.ENDED || incidentalPhoto) return next
+        if (next.updatedAt - at >= WINDOW_MS || incidentalPhoto) return next
+        // Finishing dinner doesn't establish a return. An incidental picture can still
+        // belong to that trip, but a new activity replaces the finished meal as usual.
+        if (phase == Phase.ENDED && (mealWaitAt == null || !next.incidentalPhoto)) return next
         if (next.correction) {
             if (next.phase == Phase.PLAN && next.party != null && next.current == current)
                 return RecentActivity(at, next.updatedAt, phase, current, itinerary, next.party, departure,
@@ -64,7 +67,7 @@ class RecentActivity private constructor(
             return next
         }
         // Taking one picture is a moment within an outing, not a new destination.
-        if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || isQueue)) return RecentActivity(at, next.updatedAt,
+        if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || isQueue || mealWaitAt != null)) return RecentActivity(at, next.updatedAt,
             phase, current, itinerary + Kind.PHOTO, party, departure, snapshot = true,
             outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep,
             departedAt = departedAt, mealWaitAt = mealWaitAt)
@@ -109,7 +112,11 @@ class RecentActivity private constructor(
             if (mealWaitAt != null && phase != Phase.MEAL_QUEUE) {
                 append("${(now - mealWaitAt) / 1000} 秒前还在等餐，${(now - phaseAt) / 1000} 秒前更新了用餐进度。不要把等餐前的时间算进后续行程。")
             }
-            if (snapshot && Kind.PHOTO !in current) append(if (outside) "途中已经拍过照片，原安排并未因此结束。" else "已经拍过照片，但不能凭这一点推断已出门。")
+            if (snapshot && Kind.PHOTO !in current) append(when {
+                phase == Phase.ENDED -> "已经拍过照片，不能凭照片推断已经返回。"
+                outside -> "途中已经拍过照片，原安排并未因此结束。"
+                else -> "已经拍过照片，但不能凭这一点推断已出门。"
+            })
             if (departure && phase == Phase.PLAN) append(if (outside) "你已经在途中，不要从头再出发。" else "这只是先前的安排；既不要重报刚要出门，也不要编造已经取到餐。可以接着聊，无需报告位置。")
             val remaining = if (snapshot) itinerary - current - Kind.PHOTO else itinerary - current
             if (remaining.isNotEmpty()) append("同一安排还提到${remaining.joinToString("和") { it.label }}，不要当作已经完成。")

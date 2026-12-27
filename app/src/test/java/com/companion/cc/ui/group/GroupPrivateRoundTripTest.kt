@@ -657,6 +657,9 @@ class GroupPrivateRoundTripTest {
         val queue = listOf(40L to waiting)
         val got = queue + (30L to pickup)
         val ate = queue + (20L to finished)
+        val snapshot = "我顺手拍了一张路边的银杏。"
+        val afterPhoto = ate + (10L to snapshot)
+        val expired = listOf(1840L to waiting, 1820L to finished, 10L to snapshot)
         val errors = mutableListOf<String>()
         for (c in listOf(
             Case(queue, pickup + all, true), Case(queue, finished + home, true), Case(queue, pickup, false),
@@ -674,15 +677,22 @@ class GroupPrivateRoundTripTest {
             Case(ate + (10L to errand), "我刚取到快递。", false),
             Case(ate + (10L to errand), home, false), Case(got + (10L to photo), all, true),
             Case(listOf(130L to waiting, 20L to finished), home, true),
-            Case(listOf(180L to waiting, 170L to finished), home, false)
+            Case(listOf(180L to waiting, 170L to finished), home, false),
+            Case(ate, returned, true), Case(afterPhoto, returned, true), Case(afterPhoto, home, true),
+            Case(afterPhoto, "好呀。[动作: 已经回到宿舍了]", true),
+            Case(afterPhoto, "在呢。[场景: 房间=宿舍; 活动=正在修图]", true),
+            Case(afterPhoto, editing, false), Case(afterPhoto + (5L to errand), home, false),
+            Case(listOf(400L to waiting, 300L to finished, 10L to snapshot), home, false),
+            Case(expired, home, false)
         )) {
+            val departureAge = if (c.steps == expired) 2400L else 1200L
             val clock = object : java.time.Clock() {
-                @Volatile var time = now.minusSeconds(1200)
+                @Volatile var time = now.minusSeconds(departureAge)
                 override fun instant() = time
                 override fun getZone() = java.time.ZoneId.systemDefault()
                 override fun withZone(zone: java.time.ZoneId) = fixed(time, zone)
             }
-            val history = listOf(1200L to leave) + c.steps
+            val history = listOf(departureAge to leave) + c.steps
             val chunks = listOf(c.reply.take(2), c.reply.drop(2))
             val secret = "纸鹤扣。"
             withScene(history.map { listOf(it.second) } + listOf(chunks + secret, chunks), clock = clock) {
@@ -714,12 +724,16 @@ class GroupPrivateRoundTripTest {
                 fun hint(call: Sent) = call.system.substringAfter("【你的实际进度】", "").substringBefore('\n')
                 val progress = hint(priv)
                 assertEquals(progress, hint(pub))
-                val (age, step) = c.steps.last { it.second != photo }
-                if (step == pickup || step == finished) {
-                    assertTrue(progress, "1200 秒前开始这段安排" in progress &&
-                        "${c.steps.first().first} 秒前还在等餐" in progress && "$age 秒前更新了用餐进度" in progress)
-                    assertEquals(step == finished, "已结束吃饭" in progress)
-                    assertFalse("最后确认正在排队" in progress)
+                val (age, step) = c.steps.last { it.second != photo && it.second != snapshot }
+                if (c.steps == expired) {
+                    assertTrue(progress.isEmpty())
+                    assertTrue(listOf(priv, pub).all { "10 秒前拍过照片" in it.system })
+                } else if (step == pickup || step == finished) {
+                    if ("1200 秒前开始这段安排" !in progress || "${c.steps.first().first} 秒前还在等餐" !in progress ||
+                        "$age 秒前更新了用餐进度" !in progress || (step == finished) != ("已结束吃饭" in progress) ||
+                        "最后确认正在排队" in progress || step == finished && "正在吃饭" in progress ||
+                        c.steps.last().second == snapshot && ("拍过照片" !in progress || "原安排并未因此结束" in progress))
+                        errors += "$c progress=$progress"
                 } else if (step == errand || step == cancel) assertFalse("还在等餐" in progress)
                 val saved = privateRows().map { it.content }
                 val room = rows().map { it.text }

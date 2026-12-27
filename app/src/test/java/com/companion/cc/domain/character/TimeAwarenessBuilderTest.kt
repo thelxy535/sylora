@@ -357,6 +357,29 @@ class TimeAwarenessBuilderTest {
         assertEquals(listOf("嗯，", home), RecentActivity.checkedReply(ate, expired, flowOf("嗯，", home)).toList())
     }
 
+    @Test fun `a snapshot after dinner preserves the last wait without reviving a finished activity`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        fun event(text: String, age: Long) = requireNotNull(RecentActivity.fromReply(text, at + age * 1000))
+        val meal = event("我还在食堂排队等餐。", 0).advance(event("我吃完了。", 20))
+        val snapshot = event("我顺手拍了一张路边的银杏。", 30)
+        val after = meal.advance(snapshot)
+        val now = at + 40_000
+        val hint = after.guidance(now)
+        assertTrue(hint, "已结束吃饭" in hint && "40 秒前还在等餐" in hint && "20 秒前更新了用餐进度" in hint)
+        assertTrue(listOf("正在吃饭", "正在拍照", "原安排并未因此结束", "银杏").none { it in hint })
+        val home = "我已经回到宿舍了。"
+        val seen = mutableListOf<String>()
+        assertTrue(runCatching { RecentActivity.checkedReply(after, now, flowOf("嗯，", home)).toList(seen) }
+            .exceptionOrNull() is ActivityConflict)
+        assertTrue(seen.isEmpty())
+        val reading = after.advance(event("我正在看书。", 35))
+        assertTrue("正在看书" in reading.guidance(now) && "等餐" !in reading.guidance(now))
+        assertEquals(listOf(home), RecentActivity.checkedReply(reading, now, flowOf(home)).toList())
+        assertTrue(event("我已经下课了。", 20).advance(snapshot).incidentalPhoto)
+        assertTrue(meal.advance(event("我顺手拍了一张。", 1800)).incidentalPhoto)
+        assertEquals("", after.guidance(at + RecentActivity.WINDOW_MS))
+    }
+
     @Test fun `a short outing permits individual photographs and meal progress but not returning to edit`() = runTest {
         val at = msOf(2026, 9, 5, 12, 0)
         val plan = requireNotNull(RecentActivity.fromReply("我们准备去食堂吃饭然后拍银杏。", at))
