@@ -25,7 +25,8 @@ import kotlinx.coroutines.flow.map
  * Shared memory lives exclusively in `group_lines.remembered`.
  */
 class GroupStore @Inject constructor(
-    private val database: AppDatabase
+    private val database: AppDatabase,
+    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone()
 ) {
     private val dao: GroupDao = database.groupDao()
 
@@ -65,7 +66,7 @@ class GroupStore @Inject constructor(
         val cleanName = GroupRules.validName(name)
         val ids = GroupRules.validMemberIds(memberIds)
         val roomId = UUID.randomUUID().toString()
-        val now = System.currentTimeMillis()
+        val now = clock.millis()
         database.withTransaction {
             dao.insertRoom(
                 GroupRoomEntity(
@@ -105,7 +106,7 @@ class GroupStore @Inject constructor(
         require(room.isNotEmpty()) { "群聊不存在" }
         val cleanName = GroupRules.validName(name)
         val ids = GroupRules.validMemberIds(memberIds)
-        val now = System.currentTimeMillis()
+        val now = clock.millis()
         database.withTransaction {
             val existing = dao.findRoom(owner, room) ?: throw IllegalArgumentException("群聊不存在")
             // Mode is fixed for the lifetime of a room: a story group must never become a
@@ -157,7 +158,7 @@ class GroupStore @Inject constructor(
         require(text.isNotBlank()) { "消息不能为空" }
         val speakerId = senderId?.trim()
         val speakerName = senderName.trim().ifBlank { if (speakerId == null) "用户" else "成员" }
-        val now = System.currentTimeMillis()
+        val now = clock.millis()
         return database.withTransaction {
             dao.findRoom(owner, room) ?: throw IllegalArgumentException("群聊不存在")
             if (speakerId != null) require(dao.member(owner, room, speakerId) != null) { "角色已不在群中" }
@@ -350,7 +351,7 @@ class GroupStore @Inject constructor(
                 // Line ids are global primary keys; a collision with another room aborts the
                 // surrounding restore transaction instead of silently dropping lines.
 
-                val now = System.currentTimeMillis()
+                val now = clock.millis()
                 val createdAt = group.createdAt.takeIf { it > 0L } ?: now
                 val updatedAt = group.updatedAt.takeIf { it > 0L } ?: createdAt
                 dao.insertRoom(

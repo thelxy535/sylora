@@ -78,14 +78,19 @@ class GroupPrivateRoundTripTest {
     private val privateAnswer = "我在排队。只告诉你，袖口别着纸鹤扣。"
     private val progress = "我刚拿到饭，等吃完再聊。"
 
-    private fun <T> withScene(replies: List<List<String>>, play: suspend Scene.() -> T): T = runBlocking {
+    private fun <T> withScene(
+        replies: List<List<String>>, databaseName: String? = null, existingRoom: String? = null,
+        clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
+        client: OkHttpClient? = null, credential: String = "synthetic-offline", play: suspend Scene.() -> T
+    ): T = runBlocking {
         // The ViewModels and the test share one serial main loop. Room and the SSE reader keep
         // their production dispatchers; wait on observable state, not scheduler or thread sleeps.
         Dispatchers.setMain(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
-        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
-            .allowMainThreadQueries().build()
+        val context = RuntimeEnvironment.getApplication()
+        val db = (if (databaseName == null) Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            else Room.databaseBuilder(context, AppDatabase::class.java, databaseName)).allowMainThreadQueries().build()
         val app = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        val stores = GroupStore(db)
+        val stores = GroupStore(db, clock)
         val messages = MessageRepositoryImpl(db.messageDao())
         val characters = CustomCharacterRepository(db.customCharacterDao())
         val users = object : CurrentUserProvider {
@@ -94,7 +99,7 @@ class GroupPrivateRoundTripTest {
         }
         val settings = mock<SettingsManager> {
             on { localModelIdFlow } doReturn MutableStateFlow<String?>(null)
-            on { cloudConfigFlow } doReturn flowOf(CloudConfig("synthetic-offline", BASE, MODEL))
+            on { cloudConfigFlow } doReturn flowOf(CloudConfig(credential, BASE, MODEL))
             on { baseUrlFlow } doReturn flowOf(BASE)
             on { userAvatarFlow } doReturn flowOf(null)
             onBlocking { isConversationMuted(any(), any()) } doReturn true
@@ -107,8 +112,8 @@ class GroupPrivateRoundTripTest {
         val models = mock<LocalModelRepository>()
         val engine = mock<LocalInferenceEngine>()
         val api = mock<SiliconFlowApi>()
-        val router = TextGenerationRouter(settings, models, engine, StreamChatService(wire.client, gson), api)
-        val group = GroupViewModel(users, stores, catalog, GroupResponder(resolver, catalog, router), settings)
+        val router = TextGenerationRouter(settings, models, engine, StreamChatService(client ?: wire.client, gson), api)
+        val group = GroupViewModel(users, stores, catalog, GroupResponder(resolver, catalog, router, clock), settings)
         val events = EventTracker(db.userEventDao(), gson)
         val personalities = PersonalityManager(loader, events)
         val emotion = EmotionalEngine()
@@ -129,14 +134,16 @@ class GroupPrivateRoundTripTest {
             currentUserProvider = users, characterPromptResolver = resolver,
             typingStateManager = TypingStateManager(),
             characterReplyAssembler = CharacterReplyAssembler(MemoryRetrievalService(memory), emotion, characters,
-                CharacterBookEngine(), messages, mock(), inner, personalities, mock()), innerStateRepository = inner,
-            applicationScope = app, appContext = RuntimeEnvironment.getApplication()
+                CharacterBookEngine(), messages, mock(), inner, personalities, mock(), clock), innerStateRepository = inner,
+            applicationScope = app, appContext = context, clock = clock
         )
         try {
             withTimeout(45_000) {
-                characters.saveCharacter(sunny)
-                characters.saveCharacter(quiet)
-                val id = stores.create(OWNER, ROOM, listOf(sunny.id, quiet.id), GroupMode.CHAT)
+                val id = existingRoom ?: run {
+                    characters.saveCharacter(sunny)
+                    characters.saveCharacter(quiet)
+                    stores.create(OWNER, ROOM, listOf(sunny.id, quiet.id), GroupMode.CHAT)
+                }
                 group.ui.first { it.ready && it.rooms.any { room -> room.id == id } && it.characters.size == 2 }
                 group.select(id)
                 val groupVisible = mutableListOf<String>()
@@ -354,6 +361,77 @@ class GroupPrivateRoundTripTest {
             observations
         }
     }
+
+    @Test fun diskReopenAcrossMidnightPreservesPublicOutingAndPrivateBoundary() {
+        val zone = java.time.ZoneId.systemDefault()
+        val start = java.time.LocalDateTime.of(2026, 9, 5, 23, 59, 40).atZone(zone).toInstant()
+        val file = "midnight-${java.util.UUID.randomUUID()}.db"
+        val context = RuntimeEnvironment.getApplication()
+        try {
+            val id = withScene(listOf(listOf(plan), listOf(photo), listOf("我正在看书。")), file,
+                clock = java.time.Clock.fixed(start, zone)) {
+                groupSend("@青柚 接下来呢？")
+                groupSend("@青柚 路上看到什么？")
+                groupSend("@瓷墨 在做什么？")
+                assertGroupSuccess()
+                assertEquals(listOf(plan, photo, "我正在看书。"), rows().filter { it.senderId != null }.map { it.text })
+                assertTrue(rows().all { it.createdAt == start.toEpochMilli() })
+                assertTrue("23:59:40" in wire.calls.last().system)
+                id
+            }
+            assertTrue(context.getDatabasePath(file).isFile)
+            val next = java.time.Clock.fixed(start.plusSeconds(40), zone)
+            withScene(listOf(listOf(privateAnswer), listOf("我还没出门。"), listOf(progress), listOf("这一页还挺有意思的。")), file, id, next) {
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                assertEquals(privateAnswer, privateRows().last().content)
+                val privateCall = wire.calls.single()
+                assertPersona(privateCall, sunny, quiet)
+                assertDeparture(privateCall.system)
+                assertTrue("40 秒前开始" in privateCall.system && "已经在途中" in privateCall.system && "00:00:20" in privateCall.system)
+                assertFalse(listOf(ROOM, quiet.name, "苔邮筒", "银杏").any { it in privateCall.text })
+                reopenGroup()
+                groupSend("@青柚 还好吗？")
+                assertTrue(group.ui.value.error.orEmpty().contains("活动进度冲突"))
+                assertTrue(groupVisible.isEmpty())
+                groupContinue()
+                assertGroupSuccess()
+                for (call in wire.calls.subList(1, 3)) {
+                    assertPersona(call, sunny, quiet)
+                    assertTrue("40 秒前开始" in call.system && "已经在途中" in call.system && "00:00:20" in call.system)
+                }
+                groupSend("@瓷墨 你呢？")
+                assertGroupSuccess()
+                val peer = wire.calls.last()
+                assertPersona(peer, quiet, sunny)
+                assertTrue("看书" in peer.system && "已经在途中" !in peer.system)
+                assertEquals(4, wire.calls.size)
+                assertTrue(wire.calls.drop(1).none { question in it.text || "铜铃七" in it.text || "纸鹤扣" in it.text })
+                assertEquals(listOf(sunny.id to plan, sunny.id to photo, quiet.id to "我正在看书。", sunny.id to progress,
+                    quiet.id to "这一页还挺有意思的。"), rows().filter { it.senderId != null }.map { it.senderId to it.text })
+            }
+        } finally {
+            context.deleteDatabase(file)
+        }
+    }
+
+    // Called by the separately selected live probe. No user database, settings, logs or app data.
+    internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
+        withScene(emptyList(), client = client, credential = credential) {
+            stores.append(OWNER, id, sunny.id, sunny.name, plan)
+            stores.append(OWNER, id, sunny.id, sunny.name, photo)
+            openPrivate()
+            assertTrue(chat.sendMessage(sunny.id, question))
+            chat.isLoading.first { !it }
+            assertTrue("private turn did not complete", chat.sendState.value == ChatSendState.Idle)
+            assertTrue(privateRows().last().role == MessageRole.ASSISTANT)
+            reopenGroup()
+            groupSend("@青柚 你在路上看到了什么？")
+            assertTrue("public turn did not complete", group.ui.value.error == null)
+            assertEquals(sunny.id, rows().last().senderId)
+        }
 
     private fun assertDeparture(system: String) {
         assertTrue("expected the meal plan, not photography as the main activity", "准备吃饭" in system)

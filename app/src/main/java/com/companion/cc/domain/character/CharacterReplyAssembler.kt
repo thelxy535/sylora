@@ -32,7 +32,8 @@ class CharacterReplyAssembler @Inject constructor(
     private val commitmentRepository: CommitmentRepository,
     private val innerStateRepository: InnerStateRepository,
     private val personalityManager: PersonalityManager,
-    private val worldBooks: com.companion.cc.data.exchange.WorldBookRepository
+    private val worldBooks: com.companion.cc.data.exchange.WorldBookRepository,
+    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone()
 ) {
 
     /**
@@ -62,7 +63,7 @@ class CharacterReplyAssembler @Inject constructor(
         }.getOrNull()
         val rhythm = customCharacter?.rhythm ?: defaultRhythmFor(companionId)
         val previousState = innerStateRepository.load(userId, companionId)
-        val nowMs = System.currentTimeMillis()
+        val nowMs = clock.millis()
         val now = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDateTime()
         val emotion = emotionalEngine.getEmotionalState(userId, companionId)
         val temperament = customCharacter?.let { TemperamentProfile.fromPersonality(it.personality) }

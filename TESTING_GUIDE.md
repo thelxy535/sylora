@@ -35,10 +35,20 @@ Debug APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。安装前确�
 .\gradlew.bat --offline :app:testDebugUnitTest --tests "com.companion.cc.ui.group.GroupPrivateRoundTripTest"
 ```
 
-这两个用例在内存 Room 中建群，点名两位合成角色。硅基流动 DeepSeek V3 请求由 OkHttp 拦截并返回合成分片，不访问网络，也不验证线上回答质量或账户配置。
+以下用例只使用合成角色和本地 Room。硅基流动 DeepSeek V3 请求由 OkHttp 拦截并返回合成分片，不访问网络，也不验证线上回答质量或账户配置。
 
 - **有公开进展**：角色说要和同伴去吃饭，随后单独说拍了一张路边银杏。十秒后切私聊再回群，检查用餐起点、匿名同行、人设与原文隔离。回群回复「我还没出门」不得显示、保存或自动重试；手动继续可说刚拿到饭，不重复保存提问。
 - **群里只有计划**：两组实验的群记录完全相同，唯一差别是其中一组在私聊说过刚拿到饭。回群点名本人，两组都拒绝无依据的「还没出门」「刚准备去吃饭」，都可自然回答而不强报阶段。随后再问另一名成员。比对实际发送的请求正文（仅忽略墙钟和消息年龄数值）、可见回复、错误和群历史，不能据此区分是否有过私聊。
+
+- **跨午夜重启**：23:59:40 写入磁盘 Room，关闭连接并销毁两个 ViewModel。次日 00:00:20 重新打开同一数据库并重建 ViewModel；比较两个角色的进度、私聊匿名投影和回群后的校验。无需修改设备或系统时钟。
+
+**可选的线上 V3 探针（无需模拟器）**：仅由获授权的操作方运行。通过进程的安全环境注入 `SYLORA_V3_LIVE=1` 和 `SYLORA_V3_API_KEY`；不要把密钥放进命令、Gradle 属性、源码或日志。未启用或未提供专用密钥时，JUnit 跳过，不发送。先用 `offlineRehearsal` 代替下列方法名可离线演练同一路径，不需要两个变量。
+
+```powershell
+.\gradlew.bat --offline --no-build-cache :app:cleanTestDebugUnitTest :app:testDebugUnitTest --tests "com.companion.cc.ui.group.SiliconFlowV3ProbeTest.liveSyntheticRoundTrip"
+```
+
+`--offline` 只约束 Gradle 依赖。启用后，探针在内存 Room 写入合成群发言，通过真实私聊和群聊 ViewModel、人格装配、路由及 SSE 解析，最多发送两次 POST 到 `https://api.siliconflow.cn/v1/chat/completions`。只用 `deepseek-ai/DeepSeek-V3`，禁用重定向、不回退模型。通过只证明该次合成往返完成，不评价模型整体质量。需要可访问的网络、当前模型权限和额度；无配置时不能据此判断服务可用性。
 
 - 选内置和自建角色建群，点名一位回复，随后让成员自由接话。中途停止、切换模型、返回列表再打开，检查没有重复输入或未完成的角色发言。分别使用本机与云端模型验证。
 - 私聊一条只用于测试的暗号，检查群聊请求不带暗号。把群消息标记为共同记忆，确认在场成员私聊可引用，新加入、移除后重新入群的角色不能回溯。取消标记后检查新的私聊请求。

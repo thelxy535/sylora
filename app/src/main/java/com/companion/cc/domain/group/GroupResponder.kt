@@ -31,7 +31,8 @@ import javax.inject.Inject
 class GroupResponder @Inject constructor(
     private val characterPromptResolver: CharacterPromptResolver,
     private val characterCatalog: CharacterCatalog,
-    private val router: TextGenerationRouter
+    private val router: TextGenerationRouter,
+    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone()
 ) {
 
     /**
@@ -128,7 +129,7 @@ class GroupResponder @Inject constructor(
         }
         val entries = visibleTranscript(room, speakerId, memberLabel(speakerId), context, displayNames)
         val selected = selectTranscript(entries)
-        val now = System.currentTimeMillis()
+        val now = clock.millis()
         val transcript = if (selected.isEmpty()) {
             "（暂无群聊记录）"
         } else {

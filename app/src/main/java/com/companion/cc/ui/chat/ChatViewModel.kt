@@ -132,7 +132,8 @@ class ChatViewModel @Inject constructor(
 
     // 应用级别的 Scope（替代 GlobalScope）
     @ApplicationScope private val applicationScope: CoroutineScope,
-    @ApplicationContext private val appContext: Context
+    @ApplicationContext private val appContext: Context,
+    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone()
 ) : ViewModel() {
 
     private var characterJob: Job? = null
@@ -685,7 +686,7 @@ class ChatViewModel @Inject constructor(
         val request = turn ?: ChatTurn(user, character)
         if (!request.accepts(user, character) || image != null && request.size > 0) return false
         val previous = if (request.size > 0) request.last else _messages.value.lastOrNull()
-        val now = maxOf(System.currentTimeMillis(), (previous?.timestamp ?: 0) + 1)
+        val now = maxOf(clock.millis(), (previous?.timestamp ?: 0) + 1)
         request.append(Message(
             id = "${now}_${UUID.randomUUID()}_user", userId = user, companionId = character,
             role = MessageRole.USER, content = text, timestamp = now, imageUrl = image?.toString(),
@@ -849,7 +850,7 @@ class ChatViewModel @Inject constructor(
             val message = Message(
                 id = requireNotNull(_activeStream.value).assistantMessageId, userId = user, companionId = character,
                 role = MessageRole.ASSISTANT, content = parsed.dialogue,
-                timestamp = maxOf(System.currentTimeMillis(), request.last.timestamp + 1, (anchor?.timestamp ?: 0) + 1),
+                timestamp = maxOf(clock.millis(), request.last.timestamp + 1, (anchor?.timestamp ?: 0) + 1),
                 action = ActionContinuityPolicy.accept(parsed.action, previous)
             )
             requireCurrent(request)
@@ -911,7 +912,7 @@ class ChatViewModel @Inject constructor(
             else -> personalityManager.generateSystemPrompt(character, user, memory.copy(shortTerm = emptyList()))
         }
         val privateHistory = if (revision) prior else messageRepository.getLatestMessagesOnce(user, character, 100)
-        val now = System.currentTimeMillis()
+        val now = clock.millis()
         val groupActivity = if (isolated) null else try {
             groups.recentActivity(user, character, now)?.let { plan ->
                 // A later private update may advance this turn, but never writes back into the room.
@@ -961,15 +962,15 @@ class ChatViewModel @Inject constructor(
                 frequencyPenalty = it.frequencyPenalty.toDouble(), presencePenalty = it.presencePenalty.toDouble(), maxTokens = it.maxTokens)
         }
         requireCurrent(request)
-        val id = "${System.currentTimeMillis()}_${UUID.randomUUID()}_assistant"
+        val id = "${clock.millis()}_${UUID.randomUUID()}_assistant"
         _latestStreamingMessageId.value = id
         _activeStream.value = ActiveStreamState(id, character, "")
-        upsertMessageInState(Message(id, user, character, MessageRole.ASSISTANT, "", System.currentTimeMillis()))
+        upsertMessageInState(Message(id, user, character, MessageRole.ASSISTANT, "", clock.millis()))
         val response = StringBuilder()
         val source = streamSendMessageUseCase(
             prompt + "\n需要分段时按自然语意换行，不要编号或重复称呼。", context, params, user, character
         )
-        RecentActivity.checkedReply(groupActivity, System.currentTimeMillis(), source).collect { chunk ->
+        RecentActivity.checkedReply(groupActivity, clock.millis(), source).collect { chunk ->
             currentCoroutineContext().ensureActive()
             if (chunk.isNotEmpty()) {
                 response.append(chunk)
@@ -1108,7 +1109,7 @@ class ChatViewModel @Inject constructor(
         val row = selectedRow(messageId) ?: return false
         if (row.role != MessageRole.USER || row.companionId != companionId || row.origin != "chat" ||
             newContent.isBlank() || turn != null || revisionJob?.isActive == true) return false
-        val now = maxOf(System.currentTimeMillis(), row.timestamp + 1)
+        val now = maxOf(clock.millis(), row.timestamp + 1)
         val request = ChatTurn(row.userId, companionId, row)
         request.append(row.copy(id = "${now}_${UUID.randomUUID()}_user", content = newContent,
             timestamp = now, createdAt = now, emotion = null, isFavorited = false, importance = 50))
@@ -1173,7 +1174,7 @@ class ChatViewModel @Inject constructor(
             conversationRounds = rounds,
             currentTopics = topics,
             topTraits = topTraits,
-            sessionStartTime = messages.firstOrNull()?.timestamp ?: System.currentTimeMillis(),
+            sessionStartTime = messages.firstOrNull()?.timestamp ?: clock.millis(),
             emotionalScore = emotionalScore
         )
     }
@@ -1265,7 +1266,7 @@ class ChatViewModel @Inject constructor(
                     userId = userId,
                     name = name,
                     color = color,
-                    createdAt = System.currentTimeMillis()
+                    createdAt = clock.millis()
                 )
                 tagDao.insertTag(tag)
             } catch (e: Exception) {
@@ -1296,7 +1297,7 @@ class ChatViewModel @Inject constructor(
                 val messageTag = com.companion.cc.data.local.entity.MessageTagEntity(
                     messageId = messageId,
                     tagId = tagId,
-                    createdAt = System.currentTimeMillis()
+                    createdAt = clock.millis()
                 )
                 tagDao.addTagToMessage(messageTag)
             } catch (e: Exception) {
@@ -1389,11 +1390,11 @@ class ChatViewModel @Inject constructor(
                 cleanAssistant.contains("正在") || cleanAssistant.contains("还没") -> cleanAssistant.take(100)
                 else -> previous.lifeThread
             }
-            val now = LocalDateTime.now()
+            val now = LocalDateTime.now(clock.withZone(java.time.ZoneId.systemDefault()))
             val character = customCharacterRepository.getCharacterByIdForUser(companionId, userId)
             val rhythm = character?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId)
             val emotion = emotionalEngine.getEmotionalState(userId, companionId)
-            val elapsed = if (previous.lastInteractionAt > 0L) System.currentTimeMillis() - previous.lastInteractionAt else 0L
+            val elapsed = if (previous.lastInteractionAt > 0L) clock.millis() - previous.lastInteractionAt else 0L
             val advanced = CompanionMindEngine.advance(previous, emotion, rhythm, now.hour + now.minute / 60.0, elapsed)
             val transitioned = InnerStateTransition.afterInteraction(
                 previous = advanced.state.copy(caringAbout = caringAbout, unfinishedThought = unfinished, lifeThread = lifeThread),
@@ -1408,7 +1409,7 @@ class ChatViewModel @Inject constructor(
                     transitioned,
                     cleanAssistant,
                     action,
-                    System.currentTimeMillis(),
+                    clock.millis(),
                     declaredScene
                 )
             )
