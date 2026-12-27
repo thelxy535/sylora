@@ -149,6 +149,7 @@ interface GroupDao {
         INNER JOIN group_rooms AS r ON r.id = m.roomId AND r.userId = m.userId
         INNER JOIN group_lines AS l ON l.roomId = m.roomId AND l.userId = m.userId
         WHERE m.userId = :userId AND m.characterId = :characterId AND r.mode = 'CHAT'
+          AND (:roomId IS NULL OR m.roomId = :roomId)
           AND l.senderId = m.characterId AND l.seq > m.joinedAfterSeq
           AND l.createdAt > :since AND l.createdAt <= :now
           AND (l.createdAt > :afterTime OR (l.createdAt = :afterTime AND
@@ -157,7 +158,7 @@ interface GroupDao {
     """)
     suspend fun recentOwnLines(
         userId: String, characterId: String, since: Long, now: Long,
-        afterTime: Long, afterSeq: Long, afterRoom: String, limit: Int
+        afterTime: Long, afterSeq: Long, afterRoom: String, limit: Int, roomId: String?
     ): List<OwnActivityLine>
 
     @Query(

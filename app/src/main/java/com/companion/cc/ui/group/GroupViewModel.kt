@@ -207,7 +207,7 @@ internal class GroupViewModel @Inject constructor(
                     state.update { it.copy(speaker = person.id, partial = "") }
                     // Query after each commit: the next speaker sees the previous reply, not a stale snapshot.
                     val context = store.context(entry.owner, room.id, person.id)
-                    if (context.isEmpty()) {
+                    if (context.lines.isEmpty()) {
                         state.update { it.copy(error = "新成员还没看到消息，先发一句话吧") }
                         break
                     }

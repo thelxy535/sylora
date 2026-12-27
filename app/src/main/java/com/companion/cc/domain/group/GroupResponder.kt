@@ -89,7 +89,7 @@ class GroupResponder @Inject constructor(
         room: GroupRoom,
         members: List<ChatCharacter>,
         speaker: ChatCharacter,
-        context: List<GroupLine>
+        context: GroupTurnContext
     ): Flow<String> = flow {
         currentCoroutineContext().ensureActive()
         check(userId.isNotBlank()) { "无效的用户身份" }
@@ -127,14 +127,14 @@ class GroupResponder @Inject constructor(
         val roster = eligible.take(16).joinToString("、") { candidate ->
             memberLabel(candidate.id) + if (candidate.id == speakerId) "（你）" else ""
         }
-        val entries = visibleTranscript(room, speakerId, memberLabel(speakerId), context, displayNames)
+        val entries = visibleTranscript(room, speakerId, memberLabel(speakerId), context.lines, displayNames)
         val selected = selectTranscript(entries)
         val now = clock.millis()
         val transcript = if (selected.isEmpty()) {
             "（暂无群聊记录）"
         } else {
             selected.joinToString("\n") { entry ->
-                val at = context[entry.index].createdAt
+                val at = context.lines[entry.index].createdAt
                 val age = if (room.mode != GroupMode.CHAT || at !in 1..now) "" else {
                     val elapsed = now - at
                     if (elapsed < 60_000) "[${elapsed / 1000} 秒前] " else "[${TimeAwarenessBuilder.humanizeGap(elapsed)}前] "
@@ -144,13 +144,7 @@ class GroupResponder @Inject constructor(
         }
 
         // A co-speaker or a new user message must not reset this character's clock.
-        val own = if (room.mode == GroupMode.CHAT) entries.asSequence().map { context[it.index] }
-            .filter { it.senderId == speakerId && it.createdAt in 1..now }
-            .sortedBy { it.createdAt }.toList() else emptyList()
-        val activity = own.asSequence()
-            .filter { now - it.createdAt < RecentActivity.WINDOW_MS }
-            .mapNotNull { RecentActivity.fromReply(it.text, it.createdAt) }
-            .reduceOrNull(RecentActivity::advance)
+        val activity = context.activity.takeIf { room.mode == GroupMode.CHAT }
         val systemPrompt = buildString {
             val base = resolved.localBase(
                 CompleteMemoryContext(emptyList(), emptyList(), emptyList())
@@ -170,7 +164,9 @@ class GroupResponder @Inject constructor(
             appendLine(modeGuidance(room.mode, speakerName))
             if (room.mode == GroupMode.CHAT) {
                 appendLine("【真实时间】")
-                appendLine(TimeAwarenessBuilder.build(now, own.lastOrNull()?.createdAt, null, null))
+                val lastSpokeAt = context.lastSpokeAt ?: entries.asSequence().map { context.lines[it.index] }
+                    .filter { it.senderId == speakerId && it.createdAt in 1..now }.maxOfOrNull { it.createdAt }
+                appendLine(TimeAwarenessBuilder.build(now, lastSpokeAt, null, null))
                 appendLine("以每条记录的实际间隔为准，不按对话轮数推进时间。区别计划、途中、正在做和已完成；不能把刚说要做的事当成已经结束。")
                 activity?.let { appendLine(it.guidance(now)) }
             }

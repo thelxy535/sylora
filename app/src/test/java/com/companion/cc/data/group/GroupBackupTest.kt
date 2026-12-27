@@ -123,7 +123,7 @@ class GroupBackupTest {
         val cMemories = store.privateMemories("new", "c")
         assertTrue(cMemories.contains("丙入群后"))
         assertFalse(cMemories.contains("丙入群前"))
-        assertEquals(listOf("丙入群后"), store.context("new", oldRoom, "c").map { it.text })
+        assertEquals(listOf("丙入群后"), store.context("new", oldRoom, "c").lines.map { it.text })
 
         // Restoring the same backup again skips the existing room without duplicating lines.
         val repeated = importer().restoreStrict(backup, "new")
@@ -224,7 +224,7 @@ class GroupBackupTest {
         assertEquals(listOf("c"), store.rooms("u1").first().single().memberIds)
         store.update("u1", room, "周末", listOf("c", "d"), GroupMode.CHAT)
         store.append("u1", room, null, "我", "新话题")
-        assertEquals(listOf("新话题"), store.context("u1", room, "c").map { it.text })
+        assertEquals(listOf("新话题"), store.context("u1", room, "c").lines.map { it.text })
     }
 
     private fun exporter() = ExportDataUseCase(repository, settings, characters, memoryCapsules, store)

@@ -41,7 +41,7 @@ class GroupViewModelTest {
                 log.value += row
                 row
             }
-            onBlocking { context(eq("one"), eq("r"), any()) } doAnswer { log.value }
+            onBlocking { context(eq("one"), eq("r"), any()) } doAnswer { GroupTurnContext(log.value) }
         }
         val catalog = mock<CharacterCatalog> { on { observeCharacters() } doReturn flowOf(members) }
         val settings = mock<SettingsManager> { on { localModelIdFlow } doReturn backend }
@@ -66,7 +66,7 @@ class GroupViewModelTest {
         val messages = vm.ui.value.lines
         assertEquals(listOf(null, "a", "b"), messages.map { it.senderId })
         assertEquals(listOf("去露营吗", "周六吧", "好啊"), messages.map { it.text })
-        verify(responder).reply("one", room, members, members[1], messages.take(2))
+        verify(responder).reply("one", room, members, members[1], GroupTurnContext(messages.take(2)))
         assertFalse(vm.ui.value.generating)
     }
 

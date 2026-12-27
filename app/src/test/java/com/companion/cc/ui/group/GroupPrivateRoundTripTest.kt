@@ -189,9 +189,9 @@ class GroupPrivateRoundTripTest {
             chat.currentCharacter.first { it?.id == sunny.id }
         }
         suspend fun reopenGroup() {
-            val ids = rows().map { it.id }
+            val latest = rows().lastOrNull()?.id
             group.select(id)
-            group.ui.first { it.lines.map { row -> row.id } == ids }
+            group.ui.first { it.room?.id == id && it.lines.lastOrNull()?.id == latest }
         }
         fun assertGroupSuccess() = assertNull(group.ui.value.error)
     }
@@ -414,6 +414,99 @@ class GroupPrivateRoundTripTest {
             }
         } finally {
             context.deleteDatabase(file)
+        }
+    }
+
+    @Test fun busyRoomKeepsEvictedPublicProgressWithoutExpandingTheTranscript() {
+        val now = java.time.Clock.fixed(java.time.Instant.parse("2026-09-05T04:00:40Z"), java.time.ZoneId.systemDefault())
+        withScene(listOf(listOf(plan), listOf(photo), listOf(privateAnswer), listOf("我还没出门。"),
+            listOf(progress), listOf("这一页还挺有意思的。")), clock = now) {
+            groupSend("@青柚 午饭的安排呢？")
+            groupSend("@青柚 看到什么了？")
+            val own = rows().filter { it.senderId == sunny.id }
+            assertEquals(listOf(plan, photo), own.map { it.text })
+            own.forEachIndexed { i, row ->
+                db.openHelper.writableDatabase.execSQL("UPDATE group_lines SET createdAt=? WHERE id=?",
+                    arrayOf(now.millis() - 40_000 + i * 15_000, row.id))
+            }
+            repeat(com.companion.cc.domain.group.GroupRules.CONTEXT_RECENT_LIMIT + 8) { i ->
+                stores.append(OWNER, id, quiet.id, quiet.name, "我正在看书。第${i}页有个注解。")
+            }
+            val publicRows = stores.context(OWNER, id, sunny.id).lines
+            assertEquals(com.companion.cc.domain.group.GroupRules.CONTEXT_RECENT_LIMIT, publicRows.size)
+            assertTrue(publicRows.all { it.senderId == quiet.id })
+            openPrivate()
+            assertTrue(chat.sendMessage(sunny.id, question))
+            chat.isLoading.first { !it }
+            assertEquals(ChatSendState.Idle, chat.sendState.value)
+            val privateCall = wire.calls.last()
+            assertPersona(privateCall, sunny, quiet)
+            assertTrue("40 秒前开始" in privateCall.system && "已经在途中" in privateCall.system)
+            assertFalse(listOf("苔邮筒", quiet.name, ROOM, "银杏", "页有个注解").any { it in privateCall.text })
+            // A more recent declaration by this same member in another room must not enter this room.
+            val other = stores.create(OWNER, "第二个群", listOf(sunny.id, quiet.id), GroupMode.CHAT)
+            stores.append(OWNER, other, sunny.id, sunny.name, "我正在跑步。另一个群的标记是茶罐。")
+            reopenGroup()
+            groupVisible.clear()
+            groupSend("@青柚 现在怎么样？")
+            assertTrue(group.ui.value.error.orEmpty().contains("活动进度冲突"))
+            assertTrue(groupVisible.isEmpty())
+            assertTrue(rows().none { it.text == "我还没出门。" })
+            groupContinue()
+            assertGroupSuccess()
+            for (call in wire.calls.takeLast(2)) {
+                assertPersona(call, sunny, quiet)
+                assertTrue("40 秒前开始" in call.system && "（25 秒）" in call.system && "已经在途中" in call.system)
+                assertTrue("准备吃饭" in call.system && "同行者" in call.system)
+                assertFalse(listOf("茶罐", "铜铃七", "纸鹤扣", "苔邮筒", "银杏", "第0页").any { it in call.text })
+            }
+            groupSend("@瓷墨 你呢？")
+            assertGroupSuccess()
+            val peer = wire.calls.last()
+            assertPersona(peer, quiet, sunny)
+            assertTrue("正在看书" in peer.system && "已经在途中" !in peer.system)
+            assertEquals(6, wire.calls.size)
+        }
+    }
+
+    @Test fun removedClearedAndExpiredEvidenceCannotReappearInPublicRequests() {
+        val now = java.time.Clock.fixed(java.time.Instant.parse("2026-09-05T04:00:40Z"), java.time.ZoneId.systemDefault())
+        for (cut in listOf("photo", "plan", "clear", "expiry", "rejoin")) {
+            withScene(listOf(listOf("嗯，听着呢。")), clock = now) {
+                val a = stores.append(OWNER, id, sunny.id, sunny.name, plan)
+                val b = stores.append(OWNER, id, sunny.id, sunny.name, photo)
+                val sql = db.openHelper.writableDatabase
+                val window = com.companion.cc.domain.character.RecentActivity.WINDOW_MS
+                val cutoff = now.millis() - window
+                // Exercise the exact expiry edge. The same two rows are still visible 1 ms before it.
+                if (cut == "expiry") sql.execSQL("UPDATE group_lines SET createdAt=? WHERE roomId=?", arrayOf(cutoff + 1, id))
+                assertTrue("已经在途中" in requireNotNull(stores.context(OWNER, id, sunny.id).activity).guidance(now.millis()))
+                when (cut) {
+                    // The group UI has no single-line recall command. Model its persisted outcome
+                    // by removing exactly that source row; do not substitute unmarking a bookmark.
+                    "photo", "plan" -> sql.execSQL("DELETE FROM group_lines WHERE userId=? AND roomId=? AND id=?",
+                        arrayOf(OWNER, id, if (cut == "photo") b.id else a.id))
+                    "clear" -> db.groupDao().deleteLines(OWNER, id)
+                    "expiry" -> sql.execSQL("UPDATE group_lines SET createdAt=? WHERE roomId=?", arrayOf(cutoff, id))
+                    "rejoin" -> {
+                        stores.update(OWNER, id, ROOM, listOf(quiet.id, "third-synthetic"), GroupMode.CHAT)
+                        stores.update(OWNER, id, ROOM, listOf(quiet.id, sunny.id), GroupMode.CHAT)
+                    }
+                }
+                repeat(com.companion.cc.domain.group.GroupRules.CONTEXT_RECENT_LIMIT + 1) {
+                    stores.append(OWNER, id, quiet.id, quiet.name, "我正在看书。")
+                }
+                reopenGroup()
+                groupSend("@青柚 想聊聊吗？")
+                assertGroupSuccess()
+                val call = wire.calls.single()
+                assertFalse(cut, "已经在途中" in call.system || "苔邮筒" in call.text || "银杏" in call.text)
+                when (cut) {
+                    "photo" -> assertTrue("准备吃饭" in call.system && "已经拍过照片" !in call.system)
+                    "plan" -> assertTrue("正在拍照" in call.system && "准备吃饭" !in call.system)
+                    else -> assertFalse(cut, "【你的实际进度】" in call.system)
+                }
+            }
         }
     }
 

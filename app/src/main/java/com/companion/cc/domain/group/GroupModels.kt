@@ -19,6 +19,13 @@ data class GroupLine(
     val remembered: Boolean = false
 )
 
+/** Only lines may enter the transcript. Progress is an anonymous projection for this speaker. */
+data class GroupTurnContext(
+    val lines: List<GroupLine> = emptyList(),
+    val activity: com.companion.cc.domain.character.RecentActivity? = null,
+    val lastSpokeAt: Long? = null
+)
+
 /** Shared validation and bounded-window rules for group chat storage and backup import. */
 object GroupRules {
     const val NAME_MAX = 40

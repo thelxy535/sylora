@@ -158,7 +158,7 @@ class GroupStoreTest {
         val u2Rooms = store.rooms("u2").first()
         assertEquals(listOf("另一个群"), u2Rooms.map { it.name })
         assertTrue(store.lines("u2", roomId, 20).first().isEmpty())
-        assertTrue(store.context("u2", roomId, "a").isEmpty())
+        assertTrue(store.context("u2", roomId, "a").lines.isEmpty())
         assertEquals("", store.privateMemories("u2", "a"))
 
         assertRejected { store.append("u2", roomId, null, "我", "越权") }
@@ -199,7 +199,7 @@ class GroupStoreTest {
             store.append("u1", roomId, if (index % 2 == 0) "a" else "b", "成员", "近期${index + 1}")
         }
 
-        val context = store.context("u1", roomId, "a")
+        val context = store.context("u1", roomId, "a").lines
         assertEquals(context.map { it.id }.distinct().size, context.size)
         assertEquals(context.map { it.id }, store.lines("u1", roomId, 200).first().map { it.id }.filter { row ->
             row in context.map { it.id }
@@ -213,7 +213,7 @@ class GroupStoreTest {
         // Marking a line that is also inside the recent window must not duplicate it.
         val recentMarked = context.last()
         store.remember("u1", roomId, recentMarked.id, true)
-        val deduped = store.context("u1", roomId, "a")
+        val deduped = store.context("u1", roomId, "a").lines
         assertEquals(deduped.map { it.id }.distinct().size, deduped.size)
         assertEquals(1, deduped.count { it.id == recentMarked.id })
         assertTrue(deduped.first().text == "旧记忆一")
@@ -223,7 +223,7 @@ class GroupStoreTest {
             val line = store.append("u1", roomId, "a", "甲", "标记${index + 1}")
             store.remember("u1", roomId, line.id, true)
         }
-        val bounded = store.context("u1", roomId, "a")
+        val bounded = store.context("u1", roomId, "a").lines
         assertTrue(bounded.size <= GroupRules.CONTEXT_RECENT_LIMIT + GroupRules.CONTEXT_REMEMBERED_LIMIT)
         assertEquals(bounded.map { it.id }.distinct().size, bounded.size)
         assertEquals("标记25", bounded.last().text)
@@ -236,12 +236,12 @@ class GroupStoreTest {
         store.remember("u1", roomId, before.id, true)
 
         store.update("u1", roomId, "茶话会", listOf("a", "b", "c"), GroupMode.CHAT)
-        assertTrue(store.context("u1", roomId, "c").isEmpty())
+        assertTrue(store.context("u1", roomId, "c").lines.isEmpty())
         assertEquals("", store.privateMemories("u1", "c"))
 
         val cPresent = store.append("u1", roomId, "c", "丙", "入群后的问候")
         store.remember("u1", roomId, cPresent.id, true)
-        assertEquals(listOf(cPresent.id), store.context("u1", roomId, "c").map { it.id })
+        assertEquals(listOf(cPresent.id), store.context("u1", roomId, "c").lines.map { it.id })
         val cMemories = store.privateMemories("u1", "c")
         assertTrue(cMemories.contains("入群后的问候"))
         assertTrue(cMemories.contains("茶话会"))
@@ -250,7 +250,7 @@ class GroupStoreTest {
 
         // b is removed: no read access at all while absent.
         store.update("u1", roomId, "茶话会", listOf("a", "c"), GroupMode.CHAT)
-        assertTrue(store.context("u1", roomId, "b").isEmpty())
+        assertTrue(store.context("u1", roomId, "b").lines.isEmpty())
         assertEquals("", store.privateMemories("u1", "b"))
         assertRejected { store.append("u1", roomId, "b", "乙", "迟到的回复") }
         val bAbsent = store.append("u1", roomId, "a", "甲", "乙不在时的谈话")
@@ -258,11 +258,11 @@ class GroupStoreTest {
 
         // b rejoins later: older lines and the absence window stay hidden, including marked memories.
         store.update("u1", roomId, "茶话会", listOf("a", "b", "c"), GroupMode.CHAT)
-        assertTrue(store.context("u1", roomId, "b").isEmpty())
+        assertTrue(store.context("u1", roomId, "b").lines.isEmpty())
         assertEquals("", store.privateMemories("u1", "b"))
         val bBack = store.append("u1", roomId, "b", "乙", "乙回来后")
         store.remember("u1", roomId, bBack.id, true)
-        assertEquals(listOf(bBack.id), store.context("u1", roomId, "b").map { it.id })
+        assertEquals(listOf(bBack.id), store.context("u1", roomId, "b").lines.map { it.id })
         val bMemories = store.privateMemories("u1", "b")
         assertTrue(bMemories.contains("乙回来后"))
         assertFalse(bMemories.contains("乙不在时的谈话"))
@@ -302,14 +302,14 @@ class GroupStoreTest {
         // Unmarking removes it from private memory while keeping group context.
         store.remember("u1", chat, marked.id, false)
         assertEquals("", store.privateMemories("u1", "a"))
-        assertTrue(store.context("u1", chat, "a").any { it.id == marked.id })
+        assertTrue(store.context("u1", chat, "a").lines.any { it.id == marked.id })
 
         // Deleting the group revokes every shared memory it held.
         store.remember("u1", chat, marked.id, true)
         assertTrue(store.privateMemories("u1", "a").isNotEmpty())
         store.delete("u1", chat)
         assertEquals("", store.privateMemories("u1", "a"))
-        assertTrue(store.context("u1", chat, "a").isEmpty())
+        assertTrue(store.context("u1", chat, "a").lines.isEmpty())
         assertTrue(store.lines("u1", chat, 20).first().isEmpty())
         assertEquals(listOf(story, roleplay).toSet(), store.rooms("u1").first().map { it.id }.toSet())
     }
@@ -350,7 +350,7 @@ class GroupStoreTest {
         store.append("u1", chat, null, "我", "群里才说的话")
         val privateMessages = database.messageDao().getAllMessagesOnce("u1", "a")
         assertEquals(listOf("普通私聊内容"), privateMessages.map { it.content })
-        assertFalse(store.context("u1", chat, "a").any { it.text == "普通私聊内容" })
+        assertFalse(store.context("u1", chat, "a").lines.any { it.text == "普通私聊内容" })
         assertFalse(store.privateMemories("u1", "a").contains("群里才说的话"))
     }
 
@@ -400,7 +400,7 @@ class GroupStoreTest {
         val room = store.rooms("u1").first().single()
         assertEquals(listOf("b"), room.memberIds)
         assertEquals(listOf(byB.id, byUser.id), store.lines("u1", roomId, 20).first().map { it.id })
-        assertTrue(store.context("u1", roomId, "a").isEmpty())
+        assertTrue(store.context("u1", roomId, "a").lines.isEmpty())
         assertEquals("", store.privateMemories("u1", "a"))
         val remaining = store.privateMemories("u1", "b")
         assertTrue(remaining.contains("乙说的话"))

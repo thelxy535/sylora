@@ -6,6 +6,7 @@ import com.companion.cc.domain.character.RecentActivity
 import com.companion.cc.domain.group.GroupLine
 import com.companion.cc.domain.group.GroupMode
 import com.companion.cc.domain.group.GroupRoom
+import com.companion.cc.domain.group.GroupTurnContext
 import com.companion.cc.domain.group.GroupRules
 import com.companion.cc.domain.model.ExportGroup
 import com.companion.cc.domain.model.ExportGroupLine
@@ -181,15 +182,23 @@ class GroupStore @Inject constructor(
 
     /** Recompute from current membership, so deletion or rejoining revokes the signal immediately. */
     suspend fun recentActivity(userId: String, characterId: String, now: Long): RecentActivity? = database.withTransaction {
-        val owner = requireOwner(userId)
+        recentProgress(requireOwner(userId), characterId, now, roomId = null).activity
+    }
+
+    private data class SpeakerProgress(val activity: RecentActivity?, val lastSpokeAt: Long?)
+
+    // Called inside the same transaction as transcript selection for public replies. Only
+    // private generation can select across rooms; neither path reads private messages here.
+    private suspend fun recentProgress(owner: String, characterId: String, now: Long, roomId: String?): SpeakerProgress {
         val since = now - RecentActivity.WINDOW_MS
         val byRoom = mutableMapOf<String, RecentActivity>()
         var latest: RecentActivity? = null
         var cursor: OwnActivityLine? = null
+        var lastSpokeAt: Long? = null
         val pageSize = 64
         do {
             val page = dao.recentOwnLines(owner, characterId, since, now,
-                cursor?.createdAt ?: since, cursor?.seq ?: 0L, cursor?.roomId.orEmpty(), pageSize)
+                cursor?.createdAt ?: since, cursor?.seq ?: 0L, cursor?.roomId.orEmpty(), pageSize, roomId)
             for (row in page) {
                 val next = RecentActivity.fromReply(row.text, row.createdAt) ?: continue
                 val state = byRoom[row.roomId]?.advance(next) ?: next
@@ -197,8 +206,9 @@ class GroupStore @Inject constructor(
                 if (latest == null || state.updatedAt >= latest.updatedAt) latest = state
             }
             cursor = page.lastOrNull()
+            if (cursor != null) lastSpokeAt = cursor.createdAt
         } while (page.size == pageSize)
-        latest
+        return SpeakerProgress(latest, lastSpokeAt)
     }
 
     suspend fun remember(userId: String, roomId: String, lineId: String, enabled: Boolean) {
@@ -216,25 +226,28 @@ class GroupStore @Inject constructor(
      * Visible shared memories plus recent lines for one current member, bounded,
      * de-duplicated and ordered old to new.
      */
-    suspend fun context(userId: String, roomId: String, characterId: String): List<GroupLine> {
+    suspend fun context(userId: String, roomId: String, characterId: String): GroupTurnContext {
         val owner = userId.trim()
         val room = roomId.trim()
         val member = characterId.trim()
-        if (owner.isEmpty() || room.isEmpty() || member.isEmpty()) return emptyList()
+        if (owner.isEmpty() || room.isEmpty() || member.isEmpty()) return GroupTurnContext()
         return database.withTransaction {
-            dao.findRoom(owner, room) ?: return@withTransaction emptyList()
-            val membership = dao.member(owner, room, member) ?: return@withTransaction emptyList()
+            val currentRoom = dao.findRoom(owner, room) ?: return@withTransaction GroupTurnContext()
+            val membership = dao.member(owner, room, member) ?: return@withTransaction GroupTurnContext()
             val remembered = dao.visibleRememberedLines(
                 owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_REMEMBERED_LIMIT
             )
             val recent = dao.visibleRecentLines(
                 owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_RECENT_LIMIT
             )
-            (remembered + recent)
+            val lines = (remembered + recent)
                 .associateBy { it.id }
                 .values
                 .sortedBy { it.seq }
                 .map { it.toDomain() }
+            val progress = if (currentRoom.mode == GroupMode.CHAT.name && lines.isNotEmpty())
+                recentProgress(owner, member, clock.millis(), room) else null
+            GroupTurnContext(lines, progress?.activity, progress?.lastSpokeAt)
         }
     }
 
