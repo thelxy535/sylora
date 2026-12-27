@@ -61,13 +61,36 @@ Debug APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。安装前确�
 
 - **长群回复的进度**：用实际生成并保存的群回复对比等义短句。核对 720 字回复中第 350 字的独行更正、远端尾句，以及第 600 字切在排队目的、疑问或条件中的情况。下一次私聊与回群的匿名进度及冲突放行/拒绝应一致。活动识别保留原有前 600 个 UTF-16 单元，同时核对末 600 个；两段相接或重叠时按完整消息识别，分离时只用有完整边界的证据，不把残句拼接。超出两端的中段不保证识别，发给模型的群原文预算不变。
 
-**可选的线上 V3 探针（无需模拟器）**：仅由获授权的操作方运行。通过进程的安全环境注入 `SYLORA_V3_LIVE=1` 和 `SYLORA_V3_API_KEY`；不要把密钥放进命令、Gradle 属性、源码或日志。未启用或未提供专用密钥时，JUnit 跳过，不发送。先用 `offlineRehearsal` 代替下列方法名可离线演练同一路径，不需要两个变量。
+**可选的硅基流动 V3 探针（无需模拟器）**：默认离线。选 `offlineRehearsal`、`sevenTimedGroupAndPrivateTurns`、`sixTurnMidnightShortSample` 可分别演练三阶段，不需要密钥、账本或审阅目录。离线合成回复不用于评价模型。`--offline` 只约束 Gradle 下载，**不阻止模型请求**。
+
+**预算与开跑条件。** 线上只允许标准版 `deepseek-ai/DeepSeek-V3` 和 `https://api.siliconflow.cn/v1/chat/completions`。操作方须在每阶段开跑前核对[官方人民币价格与规格](https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V3)：每百万输入 2 元、输出 8 元，完整输入上界 163840，实际出站 `max_tokens` 不超过 500。三阶段合计 **3 元、最多 15 个 POST**，不是每阶段 3 元。每次发前持久预留 0.331680 元；只有完整流和一致、合法的服务端用量才能按保守单价释放差额。未返回费用不报告为零；连续九次无用量后，第十次不能发。价格或规格变化、无法核实、预算不足、账本异常、中断或服务下线即停，不重试、不换模型。[下线公告](https://docs.siliconflow.cn/docs/release-notes/overview)：北京时间 **2027-01-08** 起不再发送。
+
+**仅首次初始化（Windows PowerShell，Python 3）**。须经监督核验，确认本次授权从未使用；后续所有阶段使用同一台机器、同一账号与同一个 JVM `user.home`。以下假定它等于 `$HOME`，且是本机非共享、非同步的私有目录，不在仓库中。不要在换机、账本丢失、部分创建或失败后重建；遇到这些情况停下报审。以下步骤只创建，不覆盖任何旧账本或审阅目录：
+
+```powershell
+@'
+from pathlib import Path
+import os, sys
+root = Path(sys.argv[1]).resolve(strict=True)
+ledger, review = root / '.sylora-v3-cny3.journal', root / '.sylora-v3-review'
+if os.path.lexists(ledger) or os.path.lexists(review):
+    raise SystemExit('Existing campaign path: stop; do not reset.')
+review.mkdir(mode=0o700)                  # exclusive, no exist_ok
+with ledger.open('xb') as f:              # exclusive, no truncation
+    f.write(b'SYLORA-V3-CNY3-2-7-6-v1\n') # ASCII, LF, no BOM
+    f.flush()
+    os.fsync(f.fileno())
+'@ | py -3 - "$HOME"
+if ($LASTEXITCODE -ne 0) { throw 'Initialization refused. Stop here.' }
+```
+
+**单阶段执行。** 由操作方安全注入进程变量 `SYLORA_V3_API_KEY`，勿写入命令、Gradle 属性、源码、日志或聊天。收到首发核验后，在独立进程显式设 `SYLORA_V3_LIVE=1` 和价格复核门 `SYLORA_V3_REVIEWED=CNY3-V3-2-8`；`SYLORA_V3_STAGE` 每次只取一个值：依次 `CONNECT`（2 次私/群中文 SSE）、`LUNCH`（7 个受控时点，不是真实等待）、`MIDNIGHT`（6 次跨午夜双角色短样本）。不支持 `ALL`，不要用循环连跑。逐阶段运行以下单项，再核对 JUnit XML 和账本；**缺专用密钥或开关时 JUnit 跳过，不是连通成功**。
 
 ```powershell
 .\gradlew.bat --offline --no-build-cache :app:cleanTestDebugUnitTest :app:testDebugUnitTest --tests "com.companion.cc.ui.group.SiliconFlowV3ProbeTest.liveSyntheticRoundTrip"
 ```
 
-`--offline` 只约束 Gradle 依赖。启用后，探针在内存 Room 写入合成群发言，通过真实私聊和群聊 ViewModel、人格装配、路由及 SSE 解析，最多发送两次 POST 到 `https://api.siliconflow.cn/v1/chat/completions`。只用 `deepseek-ai/DeepSeek-V3`，禁用重定向、不回退模型。通过只证明该次合成往返完成，不评价模型整体质量。需要可访问的网络、当前模型权限和额度；无配置时不能据此判断服务可用性。
+探针使用合成角色与独立内存 Room。日志只含阶段、首个有效文本、首个可见帧、流完成、用量和拦截等匿名指标。线上合成回复的原始正文、可见和保存结果只留在本机仓库外 `.sylora-v3-review` 供人工复核；不输出头、密钥或原始网络包。真实样本取得前不判断人格、自然度或误拦截，不据此调整生产逻辑。
 
 - 选内置和自建角色建群，点名一位回复，随后让成员自由接话。中途停止、切换模型、返回列表再打开，检查没有重复输入或未完成的角色发言。分别使用本机与云端模型验证。
 - 私聊一条只用于测试的暗号，检查群聊请求不带暗号。把群消息标记为共同记忆，确认在场成员私聊可引用，新加入、移除后重新入群的角色不能回溯。取消标记后检查新的私聊请求。
