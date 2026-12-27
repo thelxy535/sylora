@@ -13,14 +13,18 @@ class RecentActivity private constructor(
     private val phase: Phase,
     private val current: Set<Kind>,
     private val itinerary: Set<Kind>,
-    private val together: Boolean,
+    private val party: Party?,
     private val departure: Boolean,
     private val snapshot: Boolean = false,
     private val outside: Boolean = false,
     private val correction: Boolean = false,
     private val phaseAt: Long = updatedAt,
-    private val earlierMealAt: Long? = null
+    private val earlierMealAt: Long? = null,
+    private val soloStep: Boolean = false
 ) {
+    // Null means the speaker did not say. An explicit party declaration replaces the old one.
+    private data class Party(val together: Boolean, val at: Long)
+
     private enum class Kind(val label: String, val cue: Regex) {
         MEAL("吃饭", Regex("食堂|餐厅|吃(?:个|点)?(?:早|午|晚|夜)?饭|吃[早午晚]餐|吃夜宵|打饭|用餐|干饭|拿到饭|吃完|吃饱|吃好|用完餐")),
         CLASS("上课", Regex("上课|去教室|听课|下课")), STUDY("学习", Regex("自习|学习|复习|写作业|去图书馆")),
@@ -41,25 +45,29 @@ class RecentActivity private constructor(
         if (next.updatedAt < updatedAt) return this
         if (next.updatedAt - at >= WINDOW_MS || phase == Phase.ENDED || incidentalPhoto) return next
         if (next.correction) {
+            if (next.phase == Phase.PLAN && next.party != null && next.current == current)
+                return RecentActivity(at, next.updatedAt, phase, current, itinerary, next.party, departure,
+                    snapshot, outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep)
             // A location correction does not cancel dinner or silently replace the companion.
             if (next.phase == Phase.PLAN && next.current.isEmpty()) return RecentActivity(at, next.updatedAt,
-                Phase.PLAN, current, itinerary, together, departure = true)
+                Phase.PLAN, current, itinerary, party, departure = true)
             return next
         }
         // Taking one picture is a moment within an outing, not a new destination.
         if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || isQueue)) return RecentActivity(at, next.updatedAt,
-            phase, current, itinerary + Kind.PHOTO, together || next.together, departure, snapshot = true,
-            outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt)
+            phase, current, itinerary + Kind.PHOTO, party, departure, snapshot = true,
+            outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep)
         if (next.phase == Phase.OTHER_QUEUE || next.phase == Phase.QUEUE && Kind.MEAL !in current) {
             // Keep the meal as an earlier plan only. Its clock, companion and departure
             // constraints are not evidence about the new errand.
             val mealAt = earlierMealAt ?: at.takeIf { Kind.MEAL in itinerary } ?: return next
             return RecentActivity(next.at, next.updatedAt, next.phase, next.current, next.itinerary,
-                next.together, departure = false, earlierMealAt = mealAt)
+                next.party, departure = false, earlierMealAt = mealAt, soloStep = next.soloStep)
         }
         if (next.current.isNotEmpty() && next.current.none { it in itinerary }) return next
         return RecentActivity(at, next.updatedAt, next.phase, next.current.ifEmpty { current },
-            itinerary + next.itinerary, together || next.together, departure, snapshot || next.snapshot, outside || next.outside)
+            itinerary + next.itinerary, next.party ?: party, departure, snapshot || next.snapshot, outside || next.outside,
+            soloStep = next.soloStep)
     }
 
     internal val incidentalPhoto get() = phase == Phase.PHOTO_TAKEN
@@ -86,7 +94,13 @@ class RecentActivity private constructor(
             if (departure && phase == Phase.PLAN) append(if (outside) "你已经在途中，不要从头再出发。" else "这只是先前的安排；既不要重报刚要出门，也不要编造已经取到餐。可以接着聊，无需报告位置。")
             val remaining = if (snapshot) itinerary - current - Kind.PHOTO else itinerary - current
             if (remaining.isNotEmpty()) append("同一安排还提到${remaining.joinToString("和") { it.label }}，不要当作已经完成。")
-            if (together) append(if (phase == Phase.QUEUE && current.isNotEmpty()) "先前安排中有同行者，但未说明谁在一起排队。" else "这段安排有同行者，后续承接同一位同行者，不替其发言。")
+            if (soloStep) append("上次确认是独自排队，这只描述排队这一步。")
+            if (party != null) when {
+                !party.together -> append("${(now - party.at) / 1000} 秒前明确独行，不要沿用旧的同行安排。")
+                soloStep -> append("原安排仍有同行者，不能把短暂分开当成取消同行。")
+                phase == Phase.QUEUE && current.isNotEmpty() -> append("先前安排中有同行者，但未说明谁在一起排队。")
+                else -> append("这段安排有同行者，后续承接同一位同行者，不替其发言。")
+            }
             if (departure && elapsed < 60_000L) append("还不到一分钟，可以排队、刚到或刚开始；不能说已经完成整段安排、返回或改做别的事。")
             else append("按实际经过的时间承接，不自动推断完成或返回。")
             append("不要报秒数或提及信息来源。")
@@ -100,6 +114,7 @@ class RecentActivity private constructor(
         private val notOwnStatus = Regex("[？?]|^(?:你|她|他|如果|假如|也许|大概|可能|或许|要不|有人说|听说)|(?:昨天|以前|上次我|明天|要不要|吗|嘛|吧$)")
         private val pronoun = Regex("^(?:我们|我俩|我|咱们|咱俩)")
         private val companion = Regex("^(?:和|跟|陪|同)[^，。！？；;]{1,12}?(?=一起|一块|还在|正在|已经|准备|打算|正要|去|走|拍|吃)")
+        private val solo = Regex("^(?:一个人|独自|独个儿)")
         private val modifiers = Regex("^(?:一起|一块|也|这会儿|现在|正好|刚好|都|早就|就|先|已经|刚刚|刚才|刚|才)+")
         private val notYet = Regex("^(?:还没|没|不想|不去(?!了)|不会|别|先别|并未|还未|从未)")
         private val deferred = Regex("^(?:等|晚点|稍后|之后|以后|再|一会儿|将来|明天|约好)|(?:再(?:聊|给|发|说|回)|的话|以后|之前|后再|才能)")
@@ -151,14 +166,16 @@ class RecentActivity private constructor(
                 for (raw in clauses(source)) {
                     val cue = correctionCue.find(raw)
                     if (cue != null) explicitCorrection = true
-                    val w = words(if (cue == null) raw else raw.drop(cue.value.length))
+                    val declaration = words(if (cue == null) raw else raw.drop(cue.value.length))
+                    val alone = solo.find(declaration)
+                    val w = if (alone == null) declaration else declaration.substring(alone.range.last + 1)
                     if (explicitCorrection && resetOrigin.containsMatchIn(raw) && result == null) {
-                        result = RecentActivity(at, at, Phase.PLAN, emptySet(), emptySet(), false, true, correction = true)
+                        result = RecentActivity(at, at, Phase.PLAN, emptySet(), emptySet(), null, true, correction = true)
                     }
                     val prior = result
                     if (notYet.containsMatchIn(w) && !canceled.containsMatchIn(w)) continue
                     if (prior != null && prior.phase == Phase.PLAN && sequence.find(w)?.range?.first == 0 && !quickPhoto.containsMatchIn(w)) {
-                        result = RecentActivity(at, at, prior.phase, prior.current, prior.itinerary + kinds(w), prior.together, prior.departure, prior.snapshot, prior.outside, prior.correction)
+                        result = RecentActivity(at, at, prior.phase, prior.current, prior.itinerary + kinds(w), prior.party, prior.departure, prior.snapshot, prior.outside, prior.correction)
                         continue
                     }
                     if (deferred.containsMatchIn(w) && !plan.containsMatchIn(w)) continue
@@ -180,10 +197,15 @@ class RecentActivity private constructor(
                     if (current.isEmpty() && queue == null && phase != Phase.ENDED && phase != Phase.PHOTO_TAKEN) continue
                     val together = raw.startsWith("我们") || raw.startsWith("我俩") || raw.startsWith("咱") ||
                         raw.contains("一起") || raw.contains("一块") || companion.containsMatchIn(pronoun.replaceFirst(raw, ""))
-                    val next = RecentActivity(at, at, phase, current, if (queue == null) kinds(w) else current, together, phase == Phase.TRAVEL || phase == Phase.PLAN,
+                    val party = when {
+                        alone != null && (phase == Phase.PLAN || phase == Phase.TRAVEL) -> Party(false, at)
+                        together && alone == null -> Party(true, at)
+                        else -> null
+                    }
+                    val next = RecentActivity(at, at, phase, current, if (queue == null) kinds(w) else current, party, phase == Phase.TRAVEL || phase == Phase.PLAN,
                         snapshot = quickPhoto.containsMatchIn(first),
                         outside = phase == Phase.TRAVEL || quickPhoto.containsMatchIn(first) && roadside.containsMatchIn(first) && !oldOrIndoor.containsMatchIn(source),
-                        correction = explicitCorrection || canceled.containsMatchIn(first))
+                        correction = explicitCorrection || canceled.containsMatchIn(first), soloStep = alone != null && queue != null)
                     result = result?.advance(next) ?: next
                 }
             }
@@ -214,7 +236,7 @@ class RecentActivity private constructor(
                         if (activity.departure && !corrected && !deferred.containsMatchIn(raw) && resetOrigin.containsMatchIn(raw)) conflict = true
                         if (deferred.containsMatchIn(w) || plan.containsMatchIn(w) || notYet.containsMatchIn(w) || canceled.containsMatchIn(w)) continue
                         if (publicTurn && activity.phase == Phase.PLAN && !activity.outside && !corrected && fresh && acquiredMeal.containsMatchIn(w)) conflict = true
-                        if (activity.together && switchPeer.containsMatchIn(w)) conflict = true
+                        if (activity.party?.together == true && switchPeer.containsMatchIn(w)) conflict = true
                         if (fresh && (ended.containsMatchIn(w) || editing.containsMatchIn(w))) conflict = true
                         finished = finished || finishedOuting.containsMatchIn(w)
                         returned = returned || arrival.containsMatchIn(w)

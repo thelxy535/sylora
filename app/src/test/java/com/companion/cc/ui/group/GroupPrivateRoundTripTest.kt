@@ -585,6 +585,58 @@ class GroupPrivateRoundTripTest {
         }
     }
 
+    @Test fun companionCorrectionAndSoloQueueKeepDifferentScopesAcrossReopen() {
+        val start = java.time.Instant.parse("2026-09-05T04:00:00Z")
+        fun clock(seconds: Long) = java.time.Clock.fixed(start.plusSeconds(seconds), java.time.ZoneId.systemDefault())
+        val outing = "我和小麦准备去吃饭。"
+        val mismatches = mutableListOf<String>()
+        for ((update, alone) in listOf("我说错了，小麦没来，我一个人去吃饭。" to true,
+            "我一个人排队，小麦在旁边等我。" to false)) {
+            val file = "companion-${java.util.UUID.randomUUID()}.db"
+            val ack = listOf("看到了，等会儿聊。")
+            suspend fun Scene.checkReturn(age: Long) {
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                val privateCall = wire.calls.last()
+                assertFalse("小麦" in privateCall.text || ROOM in privateCall.text)
+                reopenGroup()
+                groupSend("@青柚 现在怎么样？")
+                assertGroupSuccess()
+                val publicCall = wire.calls.last()
+                assertTrue(outing in publicCall.text && update in publicCall.text)
+                assertFalse("铜铃七" in publicCall.text)
+                for ((scope, call) in listOf("私聊" to privateCall, "回群" to publicCall)) {
+                    val hint = call.system.substringAfter("【你的实际进度】").substringBefore('\n')
+                    if ("$age 秒前开始这段安排" !in hint || "吃饭" !in hint && "用餐" !in hint ||
+                        (if (alone) "明确独行" !in hint || "承接同一位同行者" in hint || "${age - 15} 秒前" !in hint
+                         else "独自排队" !in hint || "同行者" !in hint || "${age - 15} 秒前最后确认" !in hint))
+                        mismatches += "$scope T+$age $update -> $hint"
+                }
+            }
+            try {
+                val room = withScene(listOf(listOf(outing), listOf(update), ack, ack), file, clock = clock(40)) {
+                    groupSend("@青柚 今天有什么安排？")
+                    groupSend("@青柚 有什么要补充的？")
+                    assertGroupSuccess()
+                    val own = rows().filter { it.senderId == sunny.id }
+                    assertEquals(listOf(outing, update), own.map { it.text })
+                    own.forEachIndexed { i, line ->
+                        db.openHelper.writableDatabase.execSQL("UPDATE group_lines SET createdAt=? WHERE id=?",
+                            arrayOf(start.plusSeconds(i * 15L).toEpochMilli(), line.id))
+                    }
+                    checkReturn(40)
+                    id
+                }
+                withScene(listOf(ack, ack), file, room, clock(55)) { checkReturn(55) }
+            } finally {
+                RuntimeEnvironment.getApplication().deleteDatabase(file)
+            }
+        }
+        assertTrue(mismatches.joinToString("\n"), mismatches.isEmpty())
+    }
+
     // Called by the separately selected live probe. No user database, settings, logs or app data.
     internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
         withScene(emptyList(), client = client, credential = credential) {
