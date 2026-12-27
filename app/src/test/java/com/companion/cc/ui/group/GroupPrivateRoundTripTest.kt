@@ -874,6 +874,79 @@ class GroupPrivateRoundTripTest {
         assertTrue(errors.joinToString("\n"), errors.isEmpty())
     }
 
+    @Test fun doneWithTruncatedStageKeepsOnlyCompleteContentInBothHistories() {
+        data class Case(val chunks: List<String>, val visible: String, val action: String? = null, val bad: String? = null)
+        val speech = "我看到了。"
+        val nod = "轻轻点头"
+        val literal = "便签[动作清单]，见[说明](https://example.invalid/走路)（第二版）。"
+        val cases = listOf(
+            Case(listOf("[", "动"), "", bad = "[动"),
+            Case(listOf("[场景", "：房间=青瓦屋"), "", bad = "青瓦屋"),
+            Case(listOf("我看", "到了。[场", "景"), speech, bad = "[场"),
+            Case(listOf(speech, "[动作:", " 拿起石榴灯"), speech, bad = "石榴灯"),
+            Case(listOf("[动作: 轻轻", "点头][场景: 手持=石榴灯"), "……", nod, "石榴灯"),
+            Case(listOf("便签[动", "作清单]，见[说", "明](https://example.invalid/走", "路)（第", "二版）。"), literal),
+            Case(listOf("括号是", "["), "括号是["),
+            Case(listOf("记号是", "[动作清单"), "记号是[动作清单")
+        )
+        val errors = mutableListOf<String>()
+        for (protected in listOf(false, true)) for (c in cases) {
+            val next = listOf("明白了。")
+            withScene(listOf(c.chunks, c.chunks, next, next)) {
+                fun expect(ok: Boolean, msg: String) { if (!ok) errors += "protected=$protected ${c.chunks}: $msg" }
+                if (protected) stores.append(OWNER, id, sunny.id, sunny.name, plan)
+                val fail = c.visible.isEmpty()
+                groupSend("@青柚 看见了吗？")
+                val raw = rows().singleOrNull { it.senderId == sunny.id && it.text != plan }?.text
+                expect((group.ui.value.error != null) == fail && (raw == null) == fail, "group status/history")
+                if (raw != null) {
+                    val parsed = com.companion.cc.domain.message.MessageContentParser.parse(raw)
+                    expect(parsed.dialogue == c.visible && parsed.action == c.action && parsed.scene == null, "group parsed=$parsed")
+                    expect(c.bad == null || c.bad !in raw, "group raw=$raw")
+                }
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                val saved = privateRows().singleOrNull { it.role == MessageRole.ASSISTANT }
+                expect((chat.sendState.value is ChatSendState.RetryableFailure) == fail && (saved == null) == fail, "private status/history")
+                if (saved != null) {
+                    expect(saved.content == c.visible && saved.action == c.action, "private saved=${saved.content}/${saved.action}")
+                    val state = argumentCaptor<String>()
+                    verify(settings, atLeastOnce()).saveInnerState(eq("$OWNER:${sunny.id}"), state.capture())
+                    val retained = retainedSnapshot(saved.id)
+                    expect(c.visible in retained && (c.bad == null || c.bad !in state.lastValue && c.bad !in retained) &&
+                        (c.action == null || c.action in state.lastValue && c.action in retained), "private scene/memory")
+                } else verify(settings, never()).saveInnerState(any(), any())
+                for (shown in listOf(groupVisible, privateVisible)) {
+                    expect(c.bad == null || shown.none { c.bad in it }, "displayed $shown")
+                    if (fail) expect(shown.isEmpty(), "expected no partial")
+                    if (!fail) {
+                        val displayed = com.companion.cc.domain.message.MessageContentParser.parse(shown.lastOrNull().orEmpty())
+                        expect(displayed.dialogue == c.visible && displayed.action == c.action && displayed.scene == null, "stream ended at $shown")
+                    }
+                }
+                assertEquals(2, wire.calls.size)
+                assertTrue(wire.calls.all { ("准备吃饭" in it.system) == protected })
+                if (chat.sendState.value is ChatSendState.RetryableFailure) chat.retryLastMessage()
+                else assertTrue(chat.sendMessage(sunny.id, "再聊聊？"))
+                chat.isLoading.first { !it }
+                reopenGroup()
+                groupSend("@青柚 再说一句？")
+                assertGroupSuccess()
+                val requests = wire.calls.takeLast(2)
+                if (c.bad != null) {
+                    // Compare history-specific strings, not standard format instructions in the system prompt.
+                    val leaked = when (c.bad) { "[动" -> "青柚：[动"; "[场" -> "$speech[场"; else -> c.bad }
+                    expect(requests.none { leaked in it.text }, "replayed truncated field")
+                }
+                if (!fail && c.action == null) expect(requests.all { c.visible in it.text }, "dialogue lost in next request")
+                if (c.action != null) expect(c.action in requests.last().text, "complete action lost in group replay")
+                assertEquals(4, wire.calls.size)
+            }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
     // Called by the separately selected live probe. No user database, settings, logs or app data.
     internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
         withScene(emptyList(), client = client, credential = credential) {

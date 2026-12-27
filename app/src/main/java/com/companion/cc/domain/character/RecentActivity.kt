@@ -281,8 +281,9 @@ class RecentActivity private constructor(
             return flow {
                 val buffer = StringBuilder()
                 source.collect { buffer.append(it) }
-                val text = buffer.toString()
-                val parsed = MessageContentParser.parse(text)
+                val text = MessageContentParser.beforeIncompleteStage(buffer.toString())
+                if (text.isBlank()) return@flow
+                val parsed = MessageContentParser.parseComplete(text)
                 if (checkedStage(parsed, now) != parsed) throw ActivityConflict()
                 val scene = parsed.scene
                 var conflict = false

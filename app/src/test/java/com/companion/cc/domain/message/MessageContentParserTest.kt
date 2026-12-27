@@ -67,6 +67,20 @@ class MessageContentParserTest {
         assertEquals(formatted, MessageContentParser.parse(formatted).dialogue)
     }
 
+    @Test fun `completed stream drops only an unfinished reserved tag and keeps ordinary brackets`() {
+        val prefix = "便签[动作清单]：[说明](https://example.invalid/走路)（第二版）"
+        for (name in listOf("动作", "场景", "AcTiOn", "sCeNe", "stage   direction")) {
+            val tag = "[$name：拿起石榴灯"
+            for (end in 2..tag.length) {
+                assertEquals(prefix, MessageContentParser.parse(prefix + tag.take(end)).dialogue)
+            }
+        }
+        for (tail in listOf("[", "[act2", "[scene-note", "[动物", "[场次", "[动作清单]", "[动作](链接)")) {
+            assertEquals(prefix + tail, MessageContentParser.parse(prefix + tail).dialogue)
+        }
+        assertEquals("指令[草稿", MessageContentParser.parse("指令[草稿[场景: 房间=残灯").dialogue)
+    }
+
     @Test
     fun `incomplete action marker is hidden while streaming`() {
         val parsed = MessageContentParser.parse("好呀\n[动作: 把杯子")

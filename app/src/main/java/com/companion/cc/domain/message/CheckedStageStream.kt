@@ -44,7 +44,8 @@ internal fun Flow<String>.withCheckedStage(
     }
     drain(true)
     if (heldStage) {
-        val safe = check(MessageContentParser.parse(raw.toString()))
+        val parsed = MessageContentParser.parse(raw.toString())
+        val safe = check(parsed)
         val fields = buildString {
             safe.action?.let { append("[动作: ").append(it).append(']') }
             safe.scene?.let { scene ->
@@ -57,6 +58,7 @@ internal fun Flow<String>.withCheckedStage(
                 append(']')
             }
         }
-        if (fields.isNotEmpty()) emit(fields) else if (!spoken) empty()
+        if (fields.isNotEmpty()) emit(fields)
+        else if (!spoken && (parsed.action != null || parsed.scene != null)) empty()
     }
 }

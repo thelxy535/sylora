@@ -11,36 +11,45 @@ data class ParsedMessageContent(
 /** Keeps assistant dialogue and stage direction separate for every message entry point. */
 object MessageContentParser {
     private val actionRegex = """\[(?:动作|ACTION|stage\s*direction)[:：]\s*([^\]]+)\]""".toRegex(RegexOption.IGNORE_CASE)
-    private val incompleteActionRegex = """\[(?:动作|ACTION|stage\s*direction)[:：][^\]]*$""".toRegex(RegexOption.IGNORE_CASE)
     private val sceneRegex = """\[(?:场景|SCENE)[:：]\s*([^\]]+)\]""".toRegex(RegexOption.IGNORE_CASE)
-    private val incompleteSceneRegex = """\[(?:场景|SCENE)[:：][^\]]*$""".toRegex(RegexOption.IGNORE_CASE)
+    private val stageHeader = """\[(?:动作|场景|ACTION|SCENE|stage\s*direction)[:：]""".toRegex(RegexOption.IGNORE_CASE).toPattern()
     private val markdownActionRegex = """^(?:\*\s*(.+?)\s*\*|_\s*(.+?)\s*_)$""".toRegex()
     private val leadingMarkdownActionRegex = """^\s*(?:\*\s*(.+?)\s*\*|_\s*(.+?)\s*_)\s+(.+)$""".toRegex()
     private val parenRegex = """[（(]([^（）()]+)[）)]""".toRegex()
     private val openParen = """[（(][^（）()\n]*$""".toRegex()
-    private val tags = listOf("动作", "场景", "action", "scene", "stage direction")
+
+    // A matching header needs a closing bracket; hitEnd also recognizes a partial header
+    // (e.g. "[场"), but not an ordinary label that has already diverged ("[场次").
+    private fun startsStage(text: CharSequence, offset: Int): Boolean {
+        val matcher = stageHeader.matcher(text).region(offset, text.length)
+        return matcher.lookingAt() || matcher.hitEnd()
+    }
+
+    internal fun beforeIncompleteStage(text: String, streaming: Boolean = false): String {
+        var open = text.indexOf('[', text.lastIndexOf(']') + 1)
+        while (open >= 0) {
+            if ((streaming || open + 1 < text.length) && startsStage(text, open)) return text.substring(0, open)
+            open = text.indexOf('[', open + 1)
+        }
+        return text
+    }
 
     /** Hold an ambiguous suffix until we know whether it is dialogue or a stage direction. */
-    fun parseStream(content: String): ParsedMessageContent {
-        val bracket = content.lastIndexOf('[')
-        val suffix = if (bracket >= 0 && content.length - bracket <= 16) content.substring(bracket + 1) else null
-        val pendingTag = suffix != null && tags.any { it.startsWith(suffix, ignoreCase = true) }
-        val end = if (pendingTag) bracket else content.length
-        return parse(content.substring(0, end).replace(openParen, ""))
-    }
+    fun parseStream(content: String): ParsedMessageContent =
+        parseComplete(beforeIncompleteStage(content, streaming = true).replace(openParen, ""))
 
     private val actionCueRegex = """(笑|挥|抬|低头|点头|摇头|看了|看向|望着|望向|握|靠|伸|放下|放回|拿起|走|坐下|站起|轻轻|皱|眨|叹|捏|推|起身|转身|靠近|后退|眯|歪|贴|抱|摸|拍|递|喝|咬|沉默|呼吸|垂|耸|挠|摊手|托腮|揉|挑眉|摆手|扶额|眸|瞥|掏出|掩嘴|撇嘴|嘟嘴|脸红)""".toRegex()
 
-    fun parse(content: String): ParsedMessageContent {
+    fun parse(content: String): ParsedMessageContent = parseComplete(beforeIncompleteStage(content))
+
+    internal fun parseComplete(content: String): ParsedMessageContent {
         val actions = mutableListOf<String>()
         val parsedScene = sceneRegex.findAll(content).lastOrNull()?.groupValues?.get(1)?.let(::parseScene)
         actionRegex.findAll(content).forEach { match ->
             match.groupValues[1].trim().takeIf { it.isNotBlank() }?.let(actions::add)
         }
         var dialogue = content.replace(actionRegex, "")
-            .replace(incompleteActionRegex, "")
             .replace(sceneRegex, "")
-            .replace(incompleteSceneRegex, "")
 
         // A complete italic line is a common roleplay convention. Only accept
         // a whole line so emphasis inside ordinary dialogue stays untouched.
@@ -102,8 +111,7 @@ object MessageContentParser {
         val open = text[start]
         val end = when (open) {
             '[' -> {
-                if (start + 1 < length && tags.none { it.first().equals(text[start + 1], ignoreCase = true) })
-                    return start + 1 to false
+                if (endOfStream && start + 1 == length || !startsStage(text, start)) return start + 1 to false
                 text.indexOf(']', start + 1)
             }
             '(', '（' -> text.indexOfAny(charArrayOf(')', '）', '\n'), start + 1)
@@ -115,10 +123,7 @@ object MessageContentParser {
         }
         if (end < 0 && !endOfStream) return null
         if (end < 0) {
-            val rest = text.substring(start)
-            val incomplete = open == '[' && (incompleteActionRegex.matches(rest) || incompleteSceneRegex.matches(rest) ||
-                tags.any { it.startsWith(rest.drop(1), ignoreCase = true) })
-            return (if (incomplete) length else start + 1) to incomplete
+            return if (open == '[') length to true else start + 1 to false
         }
         if (text[end] == '\n') return start + 1 to false
         if ((open == '*' || open == '_') && end + 1 == length && !endOfStream) return null
