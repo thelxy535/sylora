@@ -283,6 +283,52 @@ class TimeAwarenessBuilderTest {
         assertEquals(listOf(later), RecentActivity.checkedReply(plan, at + 12 * 60_000, flowOf(later)).toList())
     }
 
+    @Test fun `a late departure and the remaining steps after waiting have separate clocks`() = runTest {
+        val now = msOf(2026, 9, 5, 12, 20)
+        fun event(text: String, age: Long) = requireNotNull(RecentActivity.fromReply(text, now - age))
+        val plan = event("我准备去食堂吃饭。", 1_200_000)
+        val leave = "我刚出发去食堂吃饭。"
+        val returned = "吃完了，已经回宿舍修图了。"
+        suspend fun check(activity: RecentActivity, reply: String, reject: Boolean) {
+            val seen = mutableListOf<String>()
+            val result = runCatching { RecentActivity.checkedReply(activity, now, flowOf("嗯。", reply)).toList(seen) }
+            if (reject) {
+                assertTrue(reply, result.exceptionOrNull() is ActivityConflict)
+                assertTrue(seen.isEmpty())
+            } else {
+                result.getOrThrow()
+                assertEquals(listOf("嗯。$reply"), seen)
+            }
+        }
+        for (age in listOf(59_999L, 60_000L, 60_001L)) {
+            val late = plan.advance(event(leave, age))
+            assertEquals(plan.at, late.at)
+            assertEquals(age < 60_000, "还不到一分钟" in late.guidance(now))
+            check(late, "我吃完了。", age < 60_000)
+            check(late, returned, true)
+        }
+        val trip = event(leave, 1_200_000)
+        val photo = event("我拍了一张路边的银杏。", 10_000)
+        for (age in listOf(40_000L, 300_000L)) {
+            val queue = trip.advance(event("我还在排队等餐。", age)).advance(photo)
+            assertTrue("${age / 1000} 秒前最后确认正在排队等餐" in queue.guidance(now))
+            check(queue, returned, age == 40_000L)
+            check(queue, "我刚拿到饭。", false)
+            check(queue, "从出发到现在已经过了20分钟。", false)
+        }
+        val onSite = trip.advance(event("我还在食堂排队等餐。", 40_000))
+        check(onSite, "这次到食堂后，我已经在这里排队等餐二十二分钟了。", false)
+        check(onSite, "这次到食堂后，我已经在这里排队等餐23分钟了。", true)
+        check(onSite, "这次到食堂后我已经等了10分钟了。", false)
+        check(onSite, "这次到食堂后我在线上已经等号两个小时了。", false)
+        check(onSite, "她说这次到食堂后我已经在这里排队等餐两个小时了。", false)
+        check(onSite, "这次到食堂后我已经在这里排队等餐两个小时了吗？", false)
+        check(onSite, "[动作: 这次到食堂后我已经在这里排队等餐两个小时了]", true)
+        check(onSite, "[场景: 活动=这次到食堂后我已经在这里排队等餐两个小时了]", true)
+        check(trip.advance(event("我在排队。", 40_000)), returned, false)
+        check(trip.advance(photo), returned, false)
+    }
+
     @Test fun `a short outing permits individual photographs and meal progress but not returning to edit`() = runTest {
         val at = msOf(2026, 9, 5, 12, 0)
         val plan = requireNotNull(RecentActivity.fromReply("我们准备去食堂吃饭然后拍银杏。", at))

@@ -640,6 +640,118 @@ class GroupPrivateRoundTripTest {
         assertTrue(mismatches.joinToString("\n"), mismatches.isEmpty())
     }
 
+    @Test fun aLateDepartureUsesTheSameTripClockAsAnImmediateOneInBothChats() {
+        val now = java.time.Clock.fixed(java.time.Instant.parse("2026-09-05T04:20:00Z"), java.time.ZoneId.systemDefault())
+        val leave = "我刚出发去食堂吃饭。"
+        val wait = "我还在排队等餐。"
+        val onSite = "我还在食堂排队等餐。"
+        val other = "我正在排队取快递。"
+        val returned = "吃完了，已经回宿舍修图了。"
+        data class Route(val first: String?, val last: String, val age: Long, val rejectReturn: Boolean)
+        val errors = mutableListOf<String>()
+        for (route in listOf(Route(null, leave, 40, true), Route(plan, leave, 40, true), Route(plan, leave, 90, true),
+            Route(leave, wait, 40, true), Route(null, wait, 40, true), Route(leave, wait, 90, true), Route(leave, wait, 300, false),
+            Route(leave, onSite, 40, true), Route(null, onSite, 40, true),
+            Route(leave, other, 40, false), Route(leave, photo, 40, false))) {
+            val mealQueue = route.last == wait || route.last == onSite
+            val history = listOfNotNull(route.first, route.last)
+            val probes = buildList {
+                add(returned to route.rejectReturn)
+                add("好呀。[动作: 吃完了，已经回宿舍修图了]" to route.rejectReturn)
+                add("吃完了。[场景: 房间=宿舍; 活动=正在修图]" to route.rejectReturn)
+                if (route.last == onSite) {
+                    add("这次到食堂后我已经在这里排队等餐两个小时了。" to (route.first == leave))
+                    add("这次到食堂后我已经在这里排队等餐10分钟了。" to false)
+                    add("这次到食堂后，我已经在这里排队等餐三十分钟了。" to (route.first == leave))
+                    add("上次到食堂后我已经在这里排队等餐两个小时了。" to false)
+                    add("我在线上已经等号两个小时了。" to false)
+                    add("我已经等了两个小时了。" to false)
+                }
+                if (route.last == wait && route.age == 40L) {
+                    if (route.first == leave) add("从这次出发到现在已经走了20分钟了。" to false)
+                    add("我刚拿到饭。" to false)
+                    add("我已经等了两个小时了。" to false)
+                    add("我顺手拍了一张。" to false)
+                    add("等吃完饭再回宿舍修图。" to false)
+                }
+                if (route.last == leave && route.age == 40L) {
+                    add("我吃完了。" to true)
+                    add("我刚到食堂了。" to false)
+                    add(wait to false)
+                    add("等吃完饭再回宿舍修图。" to false)
+                    add("我说错了，其实还没出门。" to false)
+                    add("刚到啦。[场景: 地点=食堂; 活动=正在排队等餐]" to false)
+                }
+            }
+            for ((reply, reject) in probes) {
+                val chunks = listOf(reply.take(2), reply.drop(2))
+                withScene(history.map { listOf(it) } + listOf(chunks, chunks), clock = now) {
+                    for ((index, line) in history.withIndex()) {
+                        groupSend("@青柚 现在怎么样？")
+                        assertGroupSuccess()
+                        val saved = rows().last()
+                        assertEquals(line, saved.text)
+                        val age = if (index == history.lastIndex) route.age else 1200L
+                        db.openHelper.writableDatabase.execSQL("UPDATE group_lines SET createdAt=? WHERE id=?",
+                            arrayOf(now.millis() - age * 1000L, saved.id))
+                    }
+                    val before = rows().map { it.text }
+                    groupVisible.clear()
+                    openPrivate()
+                    assertTrue(chat.sendMessage(sunny.id, question))
+                    chat.isLoading.first { !it }
+                    val privateRejected = chat.sendState.value is ChatSendState.RetryableFailure &&
+                        chat.error.value?.userMessage.orEmpty().contains("活动进度冲突")
+                    reopenGroup()
+                    val back = "@青柚 后来呢？"
+                    groupSend(back)
+                    val publicRejected = group.ui.value.error?.contains("活动进度冲突") == true
+                    assertEquals(history.size + 2, wire.calls.size)
+                    val (priv, pub) = wire.calls.takeLast(2)
+                    assertTrue((history + listOf(ROOM, quiet.name, "苔邮筒", "银杏")).none { it in priv.text })
+                    assertTrue(history.all { it in pub.text })
+                    assertFalse("铜铃七" in pub.text)
+                    fun hint(call: Sent) = call.system.substringAfter("【你的实际进度】", "").substringBefore('\n')
+                    val progress = hint(priv)
+                    val start = when {
+                        route.last == other -> "40 秒前最后确认正在排队办理另一件事"
+                        route.first != null -> "1200 秒前开始这段安排"
+                        route.last == leave -> "40 秒前开始这段安排"
+                        else -> "40 秒前最后确认正在排队等餐"
+                    }
+                    val fresh = route.last == leave && route.age < 60
+                    if (progress != hint(pub) || start !in progress ||
+                        ("还不到一分钟" in progress) != fresh || "已结束" in progress ||
+                        route.first == plan && "${route.age} 秒前明确出发" !in progress ||
+                        mealQueue && ("${route.age} 秒前最后确认正在排队等餐" !in progress ||
+                            "不代表现在仍在排队或事情已经办完" !in progress || "这次确认之后算起" !in progress) ||
+                        route.last == photo && "已经拍过照片" !in progress) errors += "$route hint=$progress"
+                    val saved = privateRows()
+                    val expected = com.companion.cc.domain.message.MessageContentParser.parse(reply)
+                    val assistant = saved.singleOrNull { it.role == MessageRole.ASSISTANT }
+                    val disposition = if (reject) {
+                        privateVisible.isEmpty() && groupVisible.isEmpty() && saved.map { it.content } == listOf(question) &&
+                            rows().map { it.text } == before + back
+                    } else {
+                        saved.map { it.content } == listOf(question, expected.dialogue) && assistant?.content == expected.dialogue &&
+                            assistant.action == expected.action && reply in privateVisible && reply in groupVisible &&
+                            rows().map { it.text } == before + back + reply
+                    }
+                    if (privateRejected != reject || publicRejected != reject || !disposition)
+                        errors += "$route $reply rejected private=$privateRejected public=$publicRejected visible=$privateVisible/$groupVisible " +
+                            "saved=${assistant?.content}/${assistant?.action} group=${rows().last().text}"
+                    if (privateRejected) verify(settings, never()).saveInnerState(any(), any())
+                    else if (expected.scene != null) {
+                        val state = argumentCaptor<String>()
+                        verify(settings, atLeastOnce()).saveInnerState(eq("$OWNER:${sunny.id}"), state.capture())
+                        assertTrue(requireNotNull(expected.scene).activity in state.lastValue)
+                    }
+                }
+            }
+        }
+        assertTrue(errors.distinct().joinToString("\n"), errors.isEmpty())
+    }
+
     @Test fun elapsedMinutesNeedAnActualDepartureNotAPlanOrQueueObservation() {
         val departure = "我刚出发去食堂吃饭。群内便签是苔邮筒。"
         val chinese = "从刚才出发到现在已经过去二十分钟了。"

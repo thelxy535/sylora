@@ -43,6 +43,9 @@ class RecentActivity private constructor(
     }
 
     private val isQueue get() = phase == Phase.QUEUE || phase == Phase.MEAL_QUEUE || phase == Phase.OTHER_QUEUE
+    // Keep the original plan window, but don't count time before a known departure as travel.
+    private val outingStart get() = departedAt ?: at
+    private fun isFresh(now: Long) = departure && now - outingStart < 60_000L
 
     /** Inputs are current-speaker declarations in chronological order from the same visibility scope. */
     fun advance(next: RecentActivity): RecentActivity {
@@ -86,7 +89,7 @@ class RecentActivity private constructor(
                 if (phaseAt != at) append("${elapsed / 1000} 秒前开始这段安排。")
                 append("${(now - phaseAt) / 1000} 秒前最后确认正在排队")
                 when (phase) {
-                    Phase.MEAL_QUEUE -> append("等餐。")
+                    Phase.MEAL_QUEUE -> append("等餐。等了多久未知；吃完、返回等后续步骤只能从这次确认之后算起。")
                     Phase.OTHER_QUEUE -> append("办理另一件事。")
                     else -> append("。未说明排队目的。")
                 }
@@ -108,7 +111,7 @@ class RecentActivity private constructor(
                 phase == Phase.QUEUE && current.isNotEmpty() -> append("先前安排中有同行者，但未说明谁在一起排队。")
                 else -> append("这段安排有同行者，后续承接同一位同行者，不替其发言。")
             }
-            if (departure && elapsed < 60_000L) append("还不到一分钟，可以排队、刚到或刚开始；不能说已经完成整段安排、返回或改做别的事。")
+            if (isFresh(now)) append("还不到一分钟，可以排队、刚到或刚开始；不能说已经完成整段安排、返回或改做别的事。")
             else append("按实际经过的时间承接，不自动推断完成或返回。")
             append("不要报秒数或提及信息来源。")
         }
@@ -161,6 +164,9 @@ class RecentActivity private constructor(
         private val arrival = Regex("回(?:到|了|去)?(?:宿舍|寝室|家)|回去[了啦]|到家")
         private val arrivalThenEdit = Regex("回(?:到|了|去)?(?:宿舍|寝室|家)(?:后|来|开始)?(?:修图|选片)")
         private const val SINCE_DEPARTURE = "(?:从|自从|距离?)(?:我们|我)?(?:刚才|这次)?(?:出发|出门)(?:到现在|至今|以来|算起)?"
+        private const val SINCE_ARRIVAL = "(?:自?从)?(?:我们|我)?这次(?:到达?|到了|来到)(?:食堂|餐厅)(?:以后|后|以来)"
+        private const val MEAL_WAIT = "(?:我们|我)?(?:都?已经|已|都)?(?:在(?:这里|这儿|现场|食堂|餐厅))?(?:排着?队(?:等[餐饭])?|等[餐饭]?)了?"
+        private const val MINUTES = "(\\d{1,4}|[一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?)\\s*分钟"
         private const val HOURS = "(?:[一二两三四五六七八九十几好]+|\\d+)(?:个)?(?:小时|钟头|天)"
         // A bare jump of hours cannot fit inside the 30-minute window. The time spent
         // on another task, or waiting before the first observation, is not such a jump.
@@ -169,9 +175,9 @@ class RecentActivity private constructor(
         private val walkingHours = Regex("(?:我们|我)?(?:都?已经|已|都)?走了(?:足足|整整|大约|快)?$HOURS[了啦呢]?[.]?")
         private val afterPhoto = Regex("^(?:我们|我)?拍完(?:照片|照)?(?:后|到现在)?")
         private val departureOrigin = Regex("^$SINCE_DEPARTURE")
-        private val departurePause = Regex("($SINCE_DEPARTURE)[，,]\\s*")
-        private val elapsedMinutes = Regex("(?:都?已经|已|都)?(?:过去了?|过了|走了|有)?\\s*" +
-            "(\\d{1,4}|[一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?)\\s*分钟[了啦呢]?[.]?")
+        private val originPause = Regex("($SINCE_DEPARTURE|$SINCE_ARRIVAL(?=[，,]\\s*$MEAL_WAIT))[，,]\\s*")
+        private val elapsedMinutes = Regex("(?:都?已经|已|都)?(?:过去了?|过了|走了|有)?\\s*$MINUTES[了啦呢]?[.]?")
+        private val onSiteWait = Regex("$SINCE_ARRIVAL$MEAL_WAIT\\s*(?:$HOURS|$MINUTES)[了啦呢]?[.]?")
 
         private fun impossibleElapsed(raw: String, activity: RecentActivity, now: Long): Boolean {
             if (elapsedHours.matches(raw)) return true
@@ -180,10 +186,19 @@ class RecentActivity private constructor(
                 if (end != null && elapsedHours.matches(raw.substring(end.range.last + 1))) return true
             }
             val departedAt = activity.departedAt ?: return false
-            val origin = departureOrigin.find(raw) ?: return walkingHours.matches(raw)
-            val span = raw.substring(origin.range.last + 1).trimStart()
-            if (elapsedHours.matches(span) || walkingHours.matches(span)) return true
-            val number = elapsedMinutes.matchEntire(span)?.groupValues?.get(1) ?: return false
+            val origin = departureOrigin.find(raw)
+            val number = if (origin != null) {
+                val span = raw.substring(origin.range.last + 1).trimStart()
+                if (elapsedHours.matches(span) || walkingHours.matches(span)) return true
+                elapsedMinutes.matchEntire(span)?.groupValues?.get(1) ?: return false
+            } else {
+                if (walkingHours.matches(raw)) return true
+                // Only a wait explicitly after this arrival is bounded by the trip. We don't
+                // know when the speaker joined a queue, online or otherwise.
+                if (Kind.MEAL !in activity.itinerary) return false
+                val wait = onSiteWait.matchEntire(raw) ?: return false
+                wait.groups[1]?.value ?: return true // Hours exceed the entire activity window.
+            }
             fun digit(c: Char) = if (c == '两') 2 else "零一二三四五六七八九".indexOf(c)
             val minutes = number.toIntOrNull() ?: when {
                 '十' !in number -> digit(number.first())
@@ -384,7 +399,7 @@ class RecentActivity private constructor(
         fun checkedReply(activity: RecentActivity?, now: Long, source: Flow<String>, publicTurn: Boolean = false): Flow<String> {
             if (activity == null || activity.incidentalPhoto || now - activity.at !in 0 until WINDOW_MS)
                 return source.withCheckedStage({ checkedStage(it, now) }, { throw ActivityConflict() })
-            val fresh = activity.departure && now - activity.at < 60_000L
+            val fresh = activity.isFresh(now)
             return flow {
                 val buffer = StringBuilder()
                 source.collect { buffer.append(it) }
@@ -399,8 +414,9 @@ class RecentActivity private constructor(
                 var edits = false
                 for (sourceText in listOf(parsed.dialogue, parsed.action.orEmpty(), scene?.activity.orEmpty())) {
                     var corrected = false
-                    val statements = if (('，' in sourceText || ',' in sourceText) && ("出发" in sourceText || "出门" in sourceText))
-                        departurePause.replace(sourceText, "$1") else sourceText
+                    val statements = if (('，' in sourceText || ',' in sourceText) &&
+                        ("出发" in sourceText || "出门" in sourceText || "这次" in sourceText))
+                        originPause.replace(sourceText, "$1") else sourceText
                     for (raw in clauses(statements)) {
                         val cue = correctionCue.find(raw)
                         if (cue != null) corrected = true
@@ -418,12 +434,14 @@ class RecentActivity private constructor(
                         edits = edits || editing.containsMatchIn(w) || arrivalThenEdit.containsMatchIn(w)
                     }
                 }
-                // Count the unobserved legs separately. Finishing a meal is not the same claim as
-                // finishing, returning, and editing. Prior active progress shortens the lower bound.
-                if (activity.departure && (returned && (finished || edits) || finished && edits)) {
+                // A meal queue puts the remaining legs after that observation, even when we
+                // never saw the departure. It says nothing about when the wait began.
+                val waitingForMeal = activity.phase == Phase.MEAL_QUEUE
+                if ((activity.departure || waitingForMeal) && (returned && (finished || edits) || finished && edits)) {
+                    val start = if (waitingForMeal) activity.phaseAt else activity.outingStart
                     val minimum = (if (activity.phase == Phase.ACTIVE || activity.isQueue) 0L else 45_000L) +
                         (if (finished) 60_000L else 0L) + (if (returned) 60_000L else 0L) + (if (edits) 30_000L else 0L)
-                    if (now - activity.at < minimum) conflict = true
+                    if (now - start < minimum) conflict = true
                 }
                 val jumped = fresh && (scene != null && (indoors.matches(scene.location) || indoors.matches(scene.room)) ||
                     activity.itinerary.isNotEmpty() && fromReply(text, now)?.let { it.phase == Phase.ACTIVE && !it.correction && !it.incidentalPhoto && it.current.none(activity.itinerary::contains) } == true)
