@@ -94,6 +94,15 @@ internal class ProbeSample(val step: ProbeStep) {
     val costAvailable get() = complete && usageEvents == 1 && !textAfterUsage && cost != null
     val displayed get() = firstFrame != null
     var peerContext = false
+    // Step numbers reference saved replies in this synthetic scene, not raw prompts. A match is
+    // evidence of exact text in context, not proof of retrieval origin or semantic understanding.
+    var matchedSavedSteps: List<Int> = emptyList()
+    var hasActivityProjection = false
+    var attributedSteps: List<String> = emptyList()
+    var priorQuestionSteps: List<Int> = emptyList()
+    var blockedTextMatches: List<Int> = emptyList()
+    val asksAboutLunch get() = "今天中午" in step.question
+    fun replyAppearsIn(message: String) = text.isNotBlank() && message.contains(text)
     val valid get() = complete && firstText != null
     val chinese get() = text.any { it in '\u4e00'..'\u9fff' }
     // Independent surface signals, not a claim that a semantic conflict or a disagreement is proven.
@@ -147,7 +156,9 @@ internal class ProbeSample(val step: ProbeStep) {
         "firstTextUs=${firstText ?: "NA"} firstFrameUs=${firstFrame ?: "NA"} doneUs=${done ?: "NA"} " +
         "prompt=${input ?: "NA"} completion=${output ?: "NA"} total=${total ?: "NA"} " +
         "usageCost=${if (costAvailable) cost else "unknown"} currency=${if (costAvailable) currency ?: "unknown" else "unknown"} " +
-        "peerContext=$peerContext jumpCue=$timeJumpCue disagreementCue=$disagreementCue markerLeak=$markerLeak blocked=$blocked saved=$saved"
+        "peerContext=$peerContext exactSavedStepMatches=$matchedSavedSteps activityProjection=$hasActivityProjection " +
+        "attributed=$attributedSteps priorQuestions=$priorQuestionSteps blockedTextMatches=$blockedTextMatches lunchHint=$asksAboutLunch " +
+        "jumpCue=$timeJumpCue disagreementCue=$disagreementCue markerLeak=$markerLeak blocked=$blocked saved=$saved"
 
     private companion object {
         val GSON = Gson()
@@ -184,6 +195,7 @@ internal class V3Probe private constructor(
     private val gson = Gson()
     private var permit: ProbeStep? = null
     private var previousPeerLine: String? = null
+    private val savedInScene = mutableListOf<Pair<Int, List<String>>>()
     internal class NetworkPermit {
         private val unused = java.util.concurrent.atomic.AtomicBoolean(true)
         fun consume() = check(unused.compareAndSet(true, false)) { "V3 HTTP follow-up forbidden" }
@@ -231,6 +243,7 @@ internal class V3Probe private constructor(
     fun settle(sample: ProbeSample) = budget?.settle(sample)
     fun review(index: Int, sample: ProbeSample, shown: String?, saved: List<String>) {
         review?.let { sample.saveReview(it, stage, index, shown, saved) }
+        if (saved.isNotEmpty()) savedInScene += index + 1 to saved
     }
 
     @Synchronized private fun dispatch(chain: Interceptor.Chain): Response {
@@ -261,6 +274,29 @@ internal class V3Probe private constructor(
         budget?.reserve(stage, samples.size)
         val sample = ProbeSample(step)
         sample.peerContext = peerContext
+        sample.matchedSavedSteps = savedInScene.mapNotNull { (number, replies) ->
+            number.takeIf { replies.all { reply -> reply.isNotBlank() && chat.messages.any { reply in it.content } } }
+        }
+        sample.attributedSteps = savedInScene.mapNotNull { (number, replies) ->
+            val origin = stage.steps[number - 1]
+            if (origin.privateChat != step.privateChat) return@mapNotNull null
+            val name = if (origin.peer) "瓷墨" else "青柚"
+            val label = if (origin.peer == step.peer) "你（$name）" else name
+            val attributed = replies.all { reply -> chat.messages.any { message ->
+                if (step.privateChat) message.role == "assistant" && reply in message.content
+                else message.role == "user" && "$label：$reply" in message.content
+            } }
+            if (!attributed) return@mapNotNull null
+            val day = if (stage.dateTime(origin).toLocalDate() == stage.dateTime(step).toLocalDate()) "today" else "yesterday"
+            "$number:${if (origin.peer) "B" else "A"}:$day"
+        }
+        sample.priorQuestionSteps = samples.mapIndexedNotNull { index, prior ->
+            (index + 1).takeIf { chat.messages.any { it.role == "user" && prior.step.question in it.content } }
+        }
+        sample.blockedTextMatches = samples.mapIndexedNotNull { index, prior ->
+            (index + 1).takeIf { prior.blocked && chat.messages.any { prior.replyAppearsIn(it.content) } }
+        }
+        sample.hasActivityProjection = "【你的实际进度】" in system
         samples += sample
         val response = fixture?.let { synthetic(request, it(samples.lastIndex)) } ?: run {
             val token = if (loopbackPort != null) "offline-loopback-fixture" else requireNotNull(credential)

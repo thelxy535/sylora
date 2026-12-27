@@ -74,6 +74,14 @@ class SiliconFlowV3ProbeTest {
         val samples = run(ProbeStage.LUNCH, listOf("我和瓷墨刚出发去食堂吃饭。", "一转眼已经过去了五个小时。",
             "我拍了一张路边的银杏。", "还没吃完，在等餐。", "前面还有几个人。", "待会儿去看书。", "中午路边的树很漂亮。"), setOf(1))
         assertTrue(samples[1].timeJumpCue && !samples[1].displayed && !samples[1].saved)
+        // Expired public lunch activity is not a private memory. The previous private reply is
+        // evidence at 13:00; rejected text and public messages cannot silently become recall.
+        assertEquals(listOf(4), samples.last().matchedSavedSteps)
+        assertFalse(samples.last().hasActivityProjection)
+        assertTrue(samples[1].hasActivityProjection && samples.none { 2 in it.matchedSavedSteps })
+        assertEquals(listOf("4:A:today"), samples.last().attributedSteps)
+        assertTrue(samples.last().asksAboutLunch && samples.last().priorQuestionSteps == listOf(2, 4))
+        assertTrue(samples.drop(2).all { it.blockedTextMatches.isEmpty() })
     }
 
     @Test fun sixTurnMidnightShortSample() {
@@ -81,6 +89,11 @@ class SiliconFlowV3ProbeTest {
             "我倒觉得逛展更稳妥。", "不过我还是想坐在草地上。", "我担心天气，要不备个雨天方案。", "今天先看看天气。"))
         assertTrue(samples.drop(2).all { it.peerContext })
         assertTrue(samples[2].disagreementCue)
+        assertTrue(1 in samples[2].matchedSavedSteps && 3 in samples[3].matchedSavedSteps &&
+            4 in samples[4].matchedSavedSteps && 5 in samples[5].matchedSavedSteps)
+        assertTrue(samples.drop(2).none { 2 in it.matchedSavedSteps })
+        assertTrue("3:B:yesterday" in samples[3].attributedSteps && "1:A:yesterday" in samples[3].attributedSteps)
+        assertTrue("4:A:today" in samples[4].attributedSteps && "5:B:today" in samples[5].attributedSteps)
     }
 
     @Test fun reviewKeepsOnlySyntheticReplyFieldsAndRefusesCredentialEchoAndOverwrite() {
@@ -96,7 +109,9 @@ class SiliconFlowV3ProbeTest {
         sample.saveReview(review, stage, 0, "你", listOf("你好。"))
         val file = directory.toFile().listFiles()!!.single()
         val record = Gson().fromJson(file.readText(), com.google.gson.JsonObject::class.java)
-        assertEquals(setOf("source", "stage", "step", "time", "channel", "actor", "reply", "complete", "activityBlocked", "lastVisible", "savedReplies"), record.keySet())
+        assertEquals(setOf("source", "stage", "step", "time", "channel", "actor", "reply", "complete", "activityBlocked",
+            "lastVisible", "savedReplies", "exactSavedStepMatches", "activityProjection", "attributedSteps", "priorQuestionSteps",
+            "blockedTextMatches", "asksAboutLunch"), record.keySet())
         assertEquals("offline-fixture", record["source"].asString)
         assertEquals("你好。", record["reply"].asString)
         assertEquals("你", record["lastVisible"].asString)

@@ -25,7 +25,10 @@ internal class V3Review(private val directory: Path, private val credential: Str
         val record = mapOf("source" to if (live) "live-synthetic" else "offline-fixture", "stage" to stage.name, "step" to index + 1,
             "time" to stage.dateTime(sample.step).toString(), "channel" to if (sample.step.privateChat) "private" else "group",
             "actor" to if (sample.step.peer) "B" else "A", "reply" to raw, "complete" to sample.complete,
-            "activityBlocked" to sample.blocked, "lastVisible" to shown, "savedReplies" to saved)
+            "activityBlocked" to sample.blocked, "lastVisible" to shown, "savedReplies" to saved,
+            "exactSavedStepMatches" to sample.matchedSavedSteps, "activityProjection" to sample.hasActivityProjection,
+            "attributedSteps" to sample.attributedSteps, "priorQuestionSteps" to sample.priorQuestionSteps,
+            "blockedTextMatches" to sample.blockedTextMatches, "asksAboutLunch" to sample.asksAboutLunch)
         val target = directory.resolve("sylora-v3-${stage.name}-${index + 1}.json")
         val acl = Files.getFileAttributeView(directory, AclFileAttributeView::class.java, NOFOLLOW_LINKS)
         val user = acl?.let { directory.fileSystem.userPrincipalLookupService.lookupPrincipalByName(System.getProperty("user.name")) }
