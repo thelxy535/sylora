@@ -640,6 +640,70 @@ class GroupPrivateRoundTripTest {
         assertTrue(mismatches.joinToString("\n"), mismatches.isEmpty())
     }
 
+    @Test fun onlyCompanionsOfTheCurrentOutingCanReverseASoloCorrection() {
+        val start = java.time.Instant.parse("2026-09-05T04:00:00Z")
+        val clock = java.time.Clock.fixed(start.plusSeconds(50), java.time.ZoneId.systemDefault())
+        val outing = "我和小麦准备去吃饭。"
+        val correction = "我说错了，小麦没来，我一个人去吃饭。"
+        val soloStep = "我一个人排队等餐，小麦在旁边等我。"
+        val errors = mutableListOf<String>()
+        for ((update, together) in listOf(
+            "我们学校的食堂今天挺热闹，我还在排队等餐。" to false,
+            "我正在排队等餐，顺便看大家一起发的照片。" to false,
+            "我们学校的食堂今天挺热闹呢，我还在排队等餐。" to false,
+            "我们食堂今天挺热闹呢，我还在排队等餐。" to false,
+            "我在食堂看大家一起发的照片，我还在排队等餐。" to false,
+            "我在食堂看大家一块发的照片，我还在排队等餐。" to false,
+            "小麦赶到了，我们一起排队等餐。" to true,
+            "小麦赶到了，我们俩一块排队等餐。" to true,
+            "小麦赶到了，我和小麦正在一起排队等餐。" to true,
+            soloStep to true
+        )) {
+            val history = listOfNotNull(outing, correction.takeUnless { update == soloStep }, update)
+            val privateProbe = "我跟另一个人一起排队等餐。"
+            val publicProbe = "我和另一个人一起排队等餐。"
+            val replies = history.map { listOf(it) } + listOf(listOf("我跟另", privateProbe.drop(3)), listOf("我和另", publicProbe.drop(3)))
+            withScene(replies, clock = clock) {
+                for (text in history) {
+                    groupSend("@青柚 现在怎么样？")
+                    assertGroupSuccess()
+                    assertEquals(text, rows().last().text)
+                }
+                val own = rows().filter { it.senderId == sunny.id }
+                assertEquals(history, own.map { it.text })
+                for (line in own) {
+                    val seconds = when (line.text) { outing -> 0L; correction -> 15L; else -> 30L }
+                    db.openHelper.writableDatabase.execSQL("UPDATE group_lines SET createdAt=? WHERE id=?",
+                        arrayOf(start.plusSeconds(seconds).toEpochMilli(), line.id))
+                }
+                groupVisible.clear()
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                val privateRejected = chat.sendState.value is ChatSendState.RetryableFailure
+                reopenGroup()
+                groupSend("@青柚 后来呢？")
+                val publicRejected = group.ui.value.error?.contains("活动进度冲突") == true
+                assertEquals(history.size + 2, wire.calls.size)
+                val (priv, pub) = wire.calls.takeLast(2)
+                assertTrue((history + listOf("小麦", ROOM, "大家一起", "我们学校")).none { it in priv.text })
+                assertTrue(history.all { it in pub.text })
+                assertFalse("铜铃七" in pub.text || privateProbe in pub.text)
+                fun hint(call: Sent) = call.system.substringAfter("【你的实际进度】", "").substringBefore('\n')
+                val progress = hint(priv)
+                if (progress != hint(pub) || "50 秒前开始这段安排" !in progress || "20 秒前最后确认正在排队等餐" !in progress ||
+                    ("独自排队" in progress) != (update == soloStep) || ("同行者" in progress) != together ||
+                    ("35 秒前明确独行" in progress) == together) errors += "$update private=$progress public=${hint(pub)}"
+                if (privateRejected != together || publicRejected != together ||
+                    (if (together) privateVisible.isNotEmpty() || groupVisible.isNotEmpty()
+                     else privateProbe !in privateVisible || publicProbe !in groupVisible) ||
+                    privateRows().any { it.content == privateProbe } == together || rows().any { it.text == publicProbe } == together)
+                    errors += "$update switch rejected private=$privateRejected public=$publicRejected"
+            }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
     @Test fun conflictingStageFieldsAreNeverShownSavedOrReplayedInProtectedTurns() {
         val solo = "我说错了，小麦没来，我一个人去吃饭。"
         val queue = "我还在排队。"

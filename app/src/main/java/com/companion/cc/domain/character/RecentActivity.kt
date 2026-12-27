@@ -114,7 +114,8 @@ class RecentActivity private constructor(
         private val clause = Regex("[，,。！!；;\\n]|(?<=[？?])")
         private val quoted = Regex("“[^”]*”|「[^」]*」|『[^』]*』|\"[^\"]*\"")
         private val notOwnStatus = Regex("[？?]|^(?:你|她|他|如果|假如|也许|大概|可能|或许|要不|有人说|听说)|(?:昨天|以前|上次我|明天|要不要|吗|嘛|吧$)")
-        private val pronoun = Regex("^(?:我们|我俩|我|咱们|咱俩)")
+        private val pronoun = Regex("^(?:我们俩?|我俩|我|咱们俩?|咱俩)")
+        private val jointAction = Regex("^(?:正在|还在|在|准备|打算|正要|要)?(?:一起|一块)")
         private val companion = Regex("^(?:和|跟|陪|同)[^，。！？；;]{1,12}?(?=一起|一块|还在|正在|已经|准备|打算|正要|去|走|拍|吃)")
         private val solo = Regex("^(?:一个人|独自|独个儿)")
         private val modifiers = Regex("^(?:一起|一块|也|这会儿|现在|正好|刚好|都|早就|就|先|已经|刚刚|刚才|刚|才)+")
@@ -124,7 +125,7 @@ class RecentActivity private constructor(
         private val plan = Regex("^(?:正准备|准备|打算|正要|马上要|计划|要(?!是)|快去|出发去|去)")
         private val travel = Regex("(?:路上|途中)|^(?:快到|正往|正去|正在去|走向|前往|赶往)")
         private val active = Regex("^(?:正在|还在|在|正|开始|到了?|走到|拿到|排队|拍了)")
-        private val queuing = Regex("^(?:(?:仍然|依然|仍|还|正)?在)?(?:食堂|餐厅)?排(?:着)?队")
+        private val queuing = Regex("^(?:(?:仍然|依然|仍|还|正)?在)?(?:一起|一块)?(?:食堂|餐厅)?排(?:着)?队")
         // Classify the complement of 排队, not the previous plan or the venue. Only a
         // positive meal object confirms dining; never project arbitrary errands as raw text.
         private val mealObject = Regex("^(?:去|来|等着|准备)?(?:等|等候|打|点|取|领|拿|买|吃)(?:我的|我们(?:的)?|今天的)?(?:早|午|晚)?(?:饭|餐)(?:呢|了|啦|啊)?$")
@@ -157,6 +158,20 @@ class RecentActivity private constructor(
         private val elapsedDuration = Regex("(?:过去了?|过了|相隔|隔了|时隔|耗了|花了|用了|已经(?:等了|走了|拍了|聊了)?|都(?:等了|走了|拍了)?)(?:足足|整整|大约|快)?$duration(?!之?后|以[后内]|内)|$duration(?:已经|都|就)?过去|距(?:离)?(?:刚才|上次|出发).{0,12}(?:有|已|都)?$duration(?!之?后)")
         private fun kinds(words: String) = Kind.entries.filterTo(linkedSetOf()) { it.cue.containsMatchIn(words) }
         private fun words(raw: String) = modifiers.replaceFirst(companion.replaceFirst(pronoun.replaceFirst(raw, ""), ""), "")
+        // A plural owner (我们学校) and a modifier inside an object (大家一起发的照片)
+        // are not the subject of the outing. Require a predicate after the subject.
+        private fun startsActivity(w: String) = active.containsMatchIn(w) || queuing.containsMatchIn(w) ||
+            plan.containsMatchIn(w) || travel.find(w)?.range?.first == 0 || Kind.entries.any {
+                val cue = it.cue.find(w)
+                cue != null && cue.range.first == 0 && cue.value != "食堂" && cue.value != "餐厅"
+            }
+
+        private fun hasCompany(statement: String, predicate: String): Boolean {
+            val speaker = pronoun.find(statement)?.value.orEmpty()
+            val rest = statement.drop(speaker.length)
+            return (speaker.length > 1 || companion.containsMatchIn(rest) || jointAction.containsMatchIn(rest)) && startsActivity(predicate)
+        }
+
         private fun clauses(text: String) = quoted.replace(text, "").splitToSequence(clause).map { it.trim() }
             .filter { it.isNotEmpty() && !notOwnStatus.containsMatchIn(it) && !remembered.containsMatchIn(it) }
 
@@ -221,7 +236,8 @@ class RecentActivity private constructor(
                 for (raw in clauses(source)) {
                     val cue = correctionCue.find(raw)
                     if (cue != null) explicitCorrection = true
-                    val declaration = words(if (cue == null) raw else raw.drop(cue.value.length))
+                    val statement = if (cue == null) raw else raw.drop(cue.value.length)
+                    val declaration = words(statement)
                     val alone = solo.find(declaration)
                     val w = if (alone == null) declaration else declaration.substring(alone.range.last + 1)
                     if (explicitCorrection && resetOrigin.containsMatchIn(raw) && result == null) {
@@ -251,11 +267,9 @@ class RecentActivity private constructor(
                         else -> emptySet()
                     }
                     if (current.isEmpty() && queue == null && phase != Phase.ENDED && phase != Phase.PHOTO_TAKEN) continue
-                    val together = raw.startsWith("我们") || raw.startsWith("我俩") || raw.startsWith("咱") ||
-                        raw.contains("一起") || raw.contains("一块") || companion.containsMatchIn(pronoun.replaceFirst(raw, ""))
                     val party = when {
                         alone != null && phase != Phase.PHOTO_TAKEN && queue == null && phase != Phase.ENDED -> Party(false, at)
-                        together && alone == null -> Party(true, at)
+                        alone == null && hasCompany(statement, first) -> Party(true, at)
                         else -> null
                     }
                     val next = RecentActivity(at, at, phase, current, if (queue == null) kinds(w) else current, party, phase == Phase.TRAVEL || phase == Phase.PLAN,
@@ -351,7 +365,9 @@ class RecentActivity private constructor(
                         if (activity.departure && !corrected && !deferred.containsMatchIn(raw) && resetOrigin.containsMatchIn(raw)) conflict = true
                         if (deferred.containsMatchIn(w) || plan.containsMatchIn(w) || notYet.containsMatchIn(w) || canceled.containsMatchIn(w)) continue
                         if (publicTurn && activity.phase == Phase.PLAN && !activity.outside && !corrected && fresh && acquiredMeal.containsMatchIn(w)) conflict = true
-                        if (activity.party?.together == true && switchPeer.containsMatchIn(w)) conflict = true
+                        // words() strips a leading companion, including an explicit replacement.
+                        if (activity.party?.together == true && (switchPeer.containsMatchIn(w) ||
+                            switchPeer.find(pronoun.replaceFirst(raw, ""))?.range?.first == 0 && startsActivity(w))) conflict = true
                         if (fresh && (ended.containsMatchIn(w) || editing.containsMatchIn(w))) conflict = true
                         finished = finished || finishedOuting.containsMatchIn(w)
                         returned = returned || arrival.containsMatchIn(w)
