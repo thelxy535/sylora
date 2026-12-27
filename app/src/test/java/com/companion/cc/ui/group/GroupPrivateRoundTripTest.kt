@@ -83,7 +83,7 @@ class GroupPrivateRoundTripTest {
     private fun <T> withScene(
         replies: List<List<String>>, databaseName: String? = null, existingRoom: String? = null,
         clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
-        client: OkHttpClient? = null, credential: String = "synthetic-offline", interrupted: Set<Int> = emptySet(),
+        probe: V3Probe? = null, interrupted: Set<Int> = emptySet(),
         pause: SsePause? = null, play: suspend Scene.() -> T
     ): T = runBlocking {
         // The ViewModels and the test share one serial main loop. Room and the SSE reader keep
@@ -102,7 +102,7 @@ class GroupPrivateRoundTripTest {
         }
         val settings = mock<SettingsManager> {
             on { localModelIdFlow } doReturn MutableStateFlow<String?>(null)
-            on { cloudConfigFlow } doReturn flowOf(CloudConfig(credential, BASE, MODEL))
+            on { cloudConfigFlow } doReturn flowOf(CloudConfig("synthetic-offline", BASE, MODEL))
             on { baseUrlFlow } doReturn flowOf(BASE)
             on { userAvatarFlow } doReturn flowOf(null)
             onBlocking { isConversationMuted(any(), any()) } doReturn true
@@ -115,7 +115,7 @@ class GroupPrivateRoundTripTest {
         val models = mock<LocalModelRepository>()
         val engine = mock<LocalInferenceEngine>()
         val api = mock<SiliconFlowApi>()
-        val router = TextGenerationRouter(settings, models, engine, StreamChatService(client ?: wire.client, gson), api)
+        val router = TextGenerationRouter(settings, models, engine, StreamChatService(probe?.client ?: wire.client, gson), api)
         val group = GroupViewModel(users, stores, catalog, GroupResponder(resolver, catalog, router, clock), settings)
         val events = EventTracker(db.userEventDao(), gson)
         val personalities = PersonalityManager(loader, events)
@@ -141,7 +141,7 @@ class GroupPrivateRoundTripTest {
             applicationScope = app, appContext = context, clock = clock
         )
         try {
-            withTimeout(45_000) {
+            withTimeout(if (probe?.offline == false) 45_000L * probe.stage.limit else 45_000L) {
                 val id = existingRoom ?: run {
                     characters.saveCharacter(sunny)
                     characters.saveCharacter(quiet)
@@ -152,8 +152,16 @@ class GroupPrivateRoundTripTest {
                 val groupVisible = mutableListOf<String>()
                 val privateVisible = mutableListOf<String>()
                 // Eager observers also see transient stream values that disappear by turn completion.
-                app.launch(Dispatchers.Unconfined) { group.ui.collect { if (it.partial.isNotEmpty()) groupVisible += it.partial } }
-                app.launch(Dispatchers.Unconfined) { chat.activeStream.collect { if (!it?.text.isNullOrEmpty()) privateVisible += it!!.text } }
+                app.launch(Dispatchers.Unconfined) { group.ui.collect { if (it.partial.isNotEmpty()) {
+                    groupVisible += it.partial
+                    if (it.partial.isNotBlank()) probe?.samples?.lastOrNull()?.visible()
+                } } }
+                app.launch(Dispatchers.Unconfined) { chat.activeStream.collect { state ->
+                    state?.text?.takeIf { it.isNotEmpty() }?.let { text ->
+                        privateVisible += text
+                        if (text.isNotBlank()) probe?.samples?.lastOrNull()?.visible()
+                    }
+                } }
                 Scene(db, stores, messages, id, group, chat, wire, groupVisible, privateVisible, settings).play().also {
                     assertTrue(wire.calls.all { it.url == "${BASE}chat/completions" && it.method == "POST" &&
                         it.body.model == MODEL && it.body.stream })
@@ -1518,21 +1526,63 @@ class GroupPrivateRoundTripTest {
         assertTrue(errors.joinToString("\n"), errors.isEmpty())
     }
 
-    // Called by the separately selected live probe. No user database, settings, logs or app data.
-    internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
-        withScene(emptyList(), client = client, credential = credential) {
-            stores.append(OWNER, id, sunny.id, sunny.name, plan)
-            stores.append(OWNER, id, sunny.id, sunny.name, photo)
-            openPrivate()
-            assertTrue(chat.sendMessage(sunny.id, question))
-            chat.isLoading.first { !it }
-            assertTrue("private turn did not complete", chat.sendState.value == ChatSendState.Idle)
-            assertTrue(privateRows().last().role == MessageRole.ASSISTANT)
-            reopenGroup()
-            groupSend("@青柚 你在路上看到了什么？")
-            assertTrue("public turn did not complete", group.ui.value.error == null)
-            assertEquals(sunny.id, rows().last().senderId)
+    // The live transport supplies no model answers. Only user questions and scenario time are scripted.
+    internal fun syntheticProviderRoundTrip(probe: V3Probe) {
+        val stage = probe.stage
+        val zone = java.time.ZoneId.systemDefault()
+        val clock = object : java.time.Clock() {
+            @Volatile var time = stage.dateTime(stage.steps.first()).atZone(zone).toInstant().minusSeconds(20)
+            override fun instant() = time
+            override fun getZone() = zone
+            override fun withZone(zone: java.time.ZoneId) = fixed(time, zone)
         }
+        withScene(emptyList(), clock = clock, probe = probe) {
+            if (stage == ProbeStage.CONNECT) {
+                stores.append(OWNER, id, sunny.id, sunny.name, plan)
+                stores.append(OWNER, id, sunny.id, sunny.name, photo)
+            }
+            for ((index, step) in stage.steps.withIndex()) {
+                clock.time = stage.dateTime(step).atZone(zone).toInstant()
+                val speaker = if (step.peer) quiet else sunny
+                val peer = rows().lastOrNull { it.senderId != null && it.senderId != speaker.id }
+                if (step.privateChat) openPrivate() else reopenGroup()
+                val before = if (step.privateChat) privateRows().size else rows().size
+                groupVisible.clear()
+                privateVisible.clear()
+                probe.arm(step, peer?.text?.takeUnless { step.privateChat })
+                val error = if (step.privateChat) {
+                    check(chat.sendMessage(sunny.id, step.question))
+                    chat.isLoading.first { !it }
+                    if (chat.sendState.value == ChatSendState.Idle) null else chat.error.value?.userMessage ?: "failed"
+                } else {
+                    groupSend(step.question)
+                    group.ui.value.error
+                }
+                val sample = probe.samples.getOrNull(index) ?: error("V3 dispatch refused before transport at step ${index + 1}")
+                val added = if (step.privateChat) privateRows().drop(before).filter { it.role == MessageRole.ASSISTANT }.map { it.content }
+                    else rows().drop(before).filter { it.senderId != null }.map { check(it.senderId == speaker.id); it.text }
+                sample.blocked = error?.contains("活动进度冲突") == true
+                sample.saved = added.isNotEmpty()
+                val visible = if (step.privateChat) privateVisible else groupVisible
+                val marker = if (step.privateChat) "苔邮筒" else "铜铃七"
+                probe.review(index, sample, visible.lastOrNull(), added)
+                println("V3 ${if (probe.offline) "fixture" else "live"} stage=${stage.name} step=${index + 1} ${sample.report()}")
+                check(visible.none { marker in it } && added.none { marker in it } && !sample.markerLeak) { "V3 privacy marker detected" }
+                check(probe.attempts == index + 1) { "V3 repeated attempt" }
+                if (error != null && !sample.blocked) {
+                    check(!sample.saved)
+                    break // never retry, advance the stage, or refund an interrupted request
+                }
+                check(sample.valid && sample.saved == !sample.blocked && (!sample.blocked || !sample.displayed))
+                probe.settle(sample)
+                // Dismiss the failed private draft just as the user can. Never press Retry.
+                if (sample.blocked && step.privateChat) chat.discardFailure()
+            }
+        }
+        val valid = probe.samples.count { it.valid }
+        println("V3 stage=${stage.name} valid=$valid jumpCues=${probe.samples.count { it.valid && it.timeJumpCue }} " +
+            "activityBlocks=${probe.samples.count { it.valid && it.blocked }}/$valid semanticConflicts=unreviewed")
+    }
 
     private fun assertDeparture(system: String) {
         assertTrue("expected the meal plan, not photography as the main activity", "准备吃饭" in system)

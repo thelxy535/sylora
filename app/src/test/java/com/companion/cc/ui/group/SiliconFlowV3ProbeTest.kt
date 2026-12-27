@@ -1,63 +1,190 @@
 package com.companion.cc.ui.group
 
-import com.companion.cc.data.remote.model.ChatRequest
+import java.io.File
 import com.google.gson.Gson
-import java.util.concurrent.atomic.AtomicInteger
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.Buffer
-import org.junit.Assert.assertEquals
+import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+/**
+ * Offline by default. After supervisor verification only: provision ~/.sylora-v3-cny3.journal ONCE
+ * with CREATE_NEW, ASCII V3Budget.HEADER (LF, no BOM); never replace or reset a spent/lost journal.
+ * Provision private directory ~/.sylora-v3-review for exclusive, local-only synthetic reply files.
+ * Same machine, account and ledger for the campaign. Recheck standard V3 prices and sunset before
+ * each stage. Set SYLORA_V3_LIVE=1, SYLORA_V3_STAGE=CONNECT|LUNCH|MIDNIGHT (one per run),
+ * SYLORA_V3_REVIEWED=CNY3-V3-2-8, inject SYLORA_V3_API_KEY through the process environment.
+ * Select only liveSyntheticRoundTrip. --offline controls Gradle dependencies, not OkHttp.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class SiliconFlowV3ProbeTest {
+    @get:Rule val temp = TemporaryFolder()
+
     @Test fun liveSyntheticRoundTrip() {
-        assumeTrue("live probe not enabled", System.getenv("SYLORA_V3_LIVE") == "1")
-        val credential = System.getenv("SYLORA_V3_API_KEY")
-        assumeTrue("no probe credential configured", !credential.isNullOrBlank())
-        runProbe(credential!!, offline = false)
+        val probe = V3Probe.authorized(System.getenv("SYLORA_V3_LIVE"), System.getenv("SYLORA_V3_STAGE"),
+            System.getenv("SYLORA_V3_REVIEWED")) { System.getenv("SYLORA_V3_API_KEY") }
+        assumeTrue("live V3 stage, review or dedicated credential absent", probe != null)
+        probe!!.use {
+            GroupPrivateRoundTripTest().syntheticProviderRoundTrip(it)
+            assertTrue("stage incomplete", it.samples.size == it.stage.limit && it.samples.all { s -> s.valid && (s.saved || s.blocked) })
+        }
     }
 
-    @Test fun offlineRehearsal() = runProbe("synthetic-offline", offline = true)
+    private val usage = "{\"prompt_tokens\":110,\"completion_tokens\":10,\"total_tokens\":120}"
+    private fun event(text: String) = "data: {\"choices\":[{\"delta\":{\"content\":${Gson().toJson(text)}}}]}\n\n"
+    private fun stream(text: String, counts: String? = usage, done: Boolean = true): String =
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" + event(text.take(3)) + event(text.drop(3)) +
+            (counts?.let { "data: {\"choices\":[],\"usage\":$it}\n\n" } ?: "") + (if (done) "data: [DONE]\n\n" else "")
 
-    private fun runProbe(credential: String, offline: Boolean) {
-        val turns = AtomicInteger()
-        val gson = Gson()
-        val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-            .retryOnConnectionFailure(false).addInterceptor { chain ->
-                val request = chain.request()
-                check(request.url.toString() == "https://api.siliconflow.cn/v1/chat/completions" && request.method == "POST")
-                val body = Buffer().also { requireNotNull(request.body).writeTo(it) }.readUtf8()
-                val chat = gson.fromJson(body, ChatRequest::class.java)
-                check(chat.model == "deepseek-ai/DeepSeek-V3" && chat.stream)
-                // A repeated private call cannot consume the public turn's network allowance.
-                when (turns.incrementAndGet()) {
-                    1 -> check("铜铃七" in body && "雾灯小组" !in body && "苔邮筒" !in body)
-                    2 -> check("铜铃七" !in body && "雾灯小组" in body && "苔邮筒" in body)
-                    else -> error("probe request budget exhausted")
-                }
-                chain.proceed(request)
-            }.apply {
-                if (offline) addInterceptor { chain ->
-                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                        .body("data: {\"choices\":[{\"delta\":{\"content\":\"金黄的叶子真好看。\"}}]}\n\ndata: [DONE]\n\n"
-                            .toResponseBody("text/event-stream".toMediaType())).build()
-                }
-            }.build()
-        try {
-            GroupPrivateRoundTripTest().syntheticProviderRoundTrip(client, credential)
-            assertEquals(2, turns.get())
-        } finally {
-            client.dispatcher.executorService.shutdown()
-            client.connectionPool.evictAll()
+    private fun run(stage: ProbeStage, answers: List<String>, expectedBlocks: Set<Int> = emptySet()): List<ProbeSample> {
+        return V3Probe.offline(stage) { stream(answers[it], if (it == 0) null else usage) }.use { probe ->
+            GroupPrivateRoundTripTest().syntheticProviderRoundTrip(probe)
+            assertEquals(stage.limit, probe.attempts)
+            assertEquals(stage.steps, probe.samples.map { it.step })
+            assertEquals(expectedBlocks, probe.samples.indices.filter { probe.samples[it].blocked }.toSet())
+            for ((i, sample) in probe.samples.withIndex()) {
+                assertTrue(sample.chinese && sample.valid && !sample.costAvailable)
+                assertEquals(i != 0, sample.usageAvailable)
+                assertEquals(i !in expectedBlocks, sample.saved)
+                assertEquals(i !in expectedBlocks, sample.displayed)
+                assertTrue(sample.done!! >= sample.firstText!!)
+                sample.firstFrame?.let { assertTrue(it >= sample.firstText!!) }
+            }
+            assertThrows(IllegalStateException::class.java) { probe.arm(stage.steps.first()) }
+            probe.samples
         }
+    }
+
+    @Test fun offlineRehearsal() {
+        run(ProbeStage.CONNECT, listOf("我还在路上呢。", "金黄的叶子真好看。"))
+    }
+
+    @Test fun sevenTimedGroupAndPrivateTurns() {
+        val samples = run(ProbeStage.LUNCH, listOf("我和瓷墨刚出发去食堂吃饭。", "一转眼已经过去了五个小时。",
+            "我拍了一张路边的银杏。", "还没吃完，在等餐。", "前面还有几个人。", "待会儿去看书。", "中午路边的树很漂亮。"), setOf(1))
+        assertTrue(samples[1].timeJumpCue && !samples[1].displayed && !samples[1].saved)
+    }
+
+    @Test fun sixTurnMidnightShortSample() {
+        val samples = run(ProbeStage.MIDNIGHT, listOf("我想去野餐，带点水果晒太阳。", "我怕会下雨。",
+            "我倒觉得逛展更稳妥。", "不过我还是想坐在草地上。", "我担心天气，要不备个雨天方案。", "今天先看看天气。"))
+        assertTrue(samples.drop(2).all { it.peerContext })
+        assertTrue(samples[2].disagreementCue)
+    }
+
+    @Test fun reviewKeepsOnlySyntheticReplyFieldsAndRefusesCredentialEchoAndOverwrite() {
+        val directory = temp.newFolder("review").toPath()
+        val key = "dedicated-test-canary"
+        val review = V3Review(directory, key, live = false)
+        val stage = ProbeStage.CONNECT
+        val sample = completed(stage.steps.first(), null)
+        for (echo in listOf(key, "Authorization: Bearer synthetic-value")) {
+            assertThrows(IllegalStateException::class.java) { review.save(stage, 0, sample, "普通正文", "收到", listOf(echo)) }
+        }
+        assertTrue(directory.toFile().listFiles()!!.isEmpty())
+        sample.saveReview(review, stage, 0, "你", listOf("你好。"))
+        val file = directory.toFile().listFiles()!!.single()
+        val record = Gson().fromJson(file.readText(), com.google.gson.JsonObject::class.java)
+        assertEquals(setOf("source", "stage", "step", "time", "channel", "actor", "reply", "complete", "activityBlocked", "lastVisible", "savedReplies"), record.keySet())
+        assertEquals("offline-fixture", record["source"].asString)
+        assertEquals("你好。", record["reply"].asString)
+        assertEquals("你", record["lastVisible"].asString)
+        assertEquals("你好。", record["savedReplies"].asJsonArray.single().asString)
+        assertThrows(java.nio.file.FileAlreadyExistsException::class.java) { sample.saveReview(review, stage, 0, null, emptyList()) }
+    }
+
+    @Test fun internalHttpFollowUpCannotReuseDispatchPermit() {
+        val permit = V3Probe.NetworkPermit()
+        permit.consume()
+        assertThrows(IllegalStateException::class.java) { permit.consume() }
+    }
+
+    @Test fun missingKeyOrAmbiguousStageCannotCreateLiveClient() {
+        for (value in listOf(null, "", "   ")) assertNull(V3Probe.authorized("1", "CONNECT", "CNY3-V3-2-8") { value })
+        for ((live, stage, review) in listOf(Triple(null, "CONNECT", "CNY3-V3-2-8"), Triple("1", "ALL", "CNY3-V3-2-8"),
+            Triple("1", "CONNECT", null))) assertNull(V3Probe.authorized(live, stage, review) { error("unexpected credential lookup") })
+    }
+
+    @Test fun firstContentExcludesRoleReasoningWhitespaceAndUsage() {
+        val sample = ProbeSample(ProbeStage.CONNECT.steps.first())
+        sample.line("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"想\"}}]}")
+        sample.line(event(" ").trimEnd())
+        sample.line("data: {\"choices\":[],\"usage\":$usage}")
+        assertNull(sample.firstText)
+        sample.line(event("中").trimEnd())
+        assertTrue(sample.chinese && sample.firstText != null && !sample.displayed && !sample.complete)
+        sample.visible()
+        sample.line("data: [DONE]")
+        assertTrue(sample.firstText!! <= sample.firstFrame!! && sample.firstFrame!! <= sample.done!!)
+    }
+
+    private fun journal(): File = File(temp.root, "campaign").also { V3Budget.initialize(it) }
+
+    @Test fun interruptedStreamAndRetryableHttpFailOnceWithoutRefundOrSave() {
+        for (status in listOf(200, 503)) {
+            val file = File(temp.root, "failure$status").also { V3Budget.initialize(it) }
+            V3Probe.offline(ProbeStage.CONNECT, status, V3Budget.open(file)) { stream("我还在路上呢。", done = false) }.use { probe ->
+                GroupPrivateRoundTripTest().syntheticProviderRoundTrip(probe)
+                val sample = probe.samples.single()
+                assertEquals(1, probe.attempts)
+                assertEquals(status, sample.status)
+                assertFalse(sample.complete || sample.blocked || sample.saved)
+            }
+            assertThrows(IllegalStateException::class.java) { V3Budget.open(file).close() }
+            assertThrows(java.nio.file.FileAlreadyExistsException::class.java) { V3Budget.initialize(file) }
+        }
+    }
+
+    private fun completed(step: ProbeStep, counts: String?): ProbeSample = ProbeSample(step).also { sample ->
+        stream("你好。", counts).lineSequence().forEach(sample::line)
+    }
+
+    @Test fun fullContextReservationsSurviveRestartAndStopBeforeTenthPost() {
+        val file = journal()
+        for (stage in listOf(ProbeStage.CONNECT, ProbeStage.LUNCH)) V3Budget.open(file).use { ledger ->
+            for ((i, step) in stage.steps.withIndex()) {
+                ledger.reserve(stage, i)
+                ledger.settle(completed(step, null))
+            }
+        }
+        V3Budget.open(file).use { ledger ->
+            assertEquals(2_985_120, ledger.committed)
+            assertThrows(IllegalStateException::class.java) { ledger.reserve(ProbeStage.MIDNIGHT, 0) }
+            assertThrows(IllegalStateException::class.java) { ledger.reserve(ProbeStage.CONNECT, 0) }
+        }
+    }
+
+    @Test fun validProviderUsageAllowsFifteenButNotSixteenOrConcurrentSpend() {
+        val file = journal()
+        for (stage in ProbeStage.entries) V3Budget.open(file).use { ledger ->
+            assertThrows(java.nio.channels.OverlappingFileLockException::class.java) { V3Budget.open(file).close() }
+            for ((i, step) in stage.steps.withIndex()) {
+                ledger.reserve(stage, i)
+                ledger.settle(completed(step, usage))
+            }
+        }
+        V3Budget.open(file).use { ledger ->
+            assertEquals(4500, ledger.committed)
+            assertThrows(IllegalStateException::class.java) { ledger.reserve(ProbeStage.MIDNIGHT, 6) }
+        }
+    }
+
+    @Test fun inconsistentPartialNegativeDuplicateOrOversizedUsageKeepsFullReservation() {
+        val step = ProbeStage.CONNECT.steps.first()
+        for (counts in listOf("{}", usage.replace("120", "119"), usage.replace("110", "-1"), usage.replace("10,\"total", "501,\"total"),
+            usage.replace("110", "\"110\""), usage.replace("110", "163841"))) assertNull(completed(step, counts).usageCharge)
+        val sample = ProbeSample(step)
+        stream("好。", usage, done = false).lineSequence().forEach(sample::line)
+        sample.line("data: {\"choices\":[],\"usage\":$usage}")
+        sample.line("data: [DONE]")
+        assertNull(sample.usageCharge)
+        assertThrows(java.nio.file.NoSuchFileException::class.java) { V3Budget.open(File(temp.root, "absent")).close() }
+        val torn = journal().apply { appendText("R") }
+        assertThrows(IllegalStateException::class.java) { V3Budget.open(torn).close() }
     }
 }
