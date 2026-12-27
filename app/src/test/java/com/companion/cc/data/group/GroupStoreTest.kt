@@ -125,14 +125,14 @@ class GroupStoreTest {
         assertEquals(at, outingState.at)
         assertEquals(at + 10_000, outingState.updatedAt)
         val hint = outingState.guidance(at + 12_000)
-        assertTrue("正在吃饭" in hint && "拍照" in hint && "同行者" in hint)
+        assertTrue("正在排队等餐" in hint && "拍照" in hint && "同行者" in hint)
 
         activityLine(lunch, 72, at + 13_000, "我在排队。")
         val lunchState = requireNotNull(store.recentActivity("u1", "a", at + 14_000))
         assertEquals(at + 1_000, lunchState.at)
         assertEquals(at + 13_000, lunchState.updatedAt)
         val separate = lunchState.guidance(at + 14_000)
-        assertTrue("正在吃饭" in separate)
+        assertTrue("正在排队等餐" in separate)
         assertFalse("拍照" in separate || "同行者" in separate)
     }
 

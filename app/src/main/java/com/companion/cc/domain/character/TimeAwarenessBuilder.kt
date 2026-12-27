@@ -38,7 +38,7 @@ object TimeAwarenessBuilder {
             val seconds = if (gapMs < 60_000) "（${gapMs / 1000} 秒）" else ""
             lines.add("距离你上次发言已过 ${humanizeGap(gapMs)}$seconds")
             if (gapMs < RecentActivity.WINDOW_MS) {
-                lines.add("仍是同一段聊天：默认延续刚才的动作、位置、穿着和正在做的事，不要自行换场")
+                lines.add("仍是同一段聊天：承接有依据的进度、位置和穿着，不要自行换场。一次动作不代表一直在做，经过时间也不等于已经完成。")
             }
         }
         if (!commitment.isNullOrBlank() && commitmentDueAtMs != null && commitmentDueAtMs > nowMs) {

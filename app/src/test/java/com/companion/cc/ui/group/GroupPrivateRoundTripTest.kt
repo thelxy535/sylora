@@ -503,9 +503,51 @@ class GroupPrivateRoundTripTest {
                 assertFalse(cut, "已经在途中" in call.system || "苔邮筒" in call.text || "银杏" in call.text)
                 when (cut) {
                     "photo" -> assertTrue("准备吃饭" in call.system && "已经拍过照片" !in call.system)
-                    "plan" -> assertTrue("正在拍照" in call.system && "准备吃饭" !in call.system)
+                    "plan" -> assertTrue("拍过照片" in call.system && "正在拍照" !in call.system && "准备吃饭" !in call.system)
                     else -> assertFalse(cut, "【你的实际进度】" in call.system)
                 }
+            }
+        }
+    }
+
+    @Test fun slidingWindowSeparatesRecentConfirmationFromExpiredPlansAndIncidentalPhotos() {
+        val baseline = java.time.Instant.parse("2026-09-05T04:00:00Z")
+        for ((seconds, confirmation) in listOf(1800L to true, 1860L to true, 1800L to false, 1860L to false,
+            1815L to false, 3480L to true)) {
+            val now = java.time.Clock.fixed(baseline.plusSeconds(seconds), java.time.ZoneId.systemDefault())
+            withScene(listOf(listOf("谢谢你惦记。纸鹤扣只告诉你。"), listOf("等会儿再聊。")), clock = now) {
+                suspend fun declare(content: String, offset: Long) {
+                    val line = stores.append(OWNER, id, sunny.id, sunny.name, content)
+                    db.openHelper.writableDatabase.execSQL("UPDATE group_lines SET createdAt=? WHERE id=?",
+                        arrayOf(baseline.plusSeconds(offset).toEpochMilli(), line.id))
+                }
+                declare(plan, 0)
+                declare(photo, 15)
+                if (confirmation) declare("我还在排队。", 28 * 60)
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                reopenGroup()
+                groupSend("@青柚 现在怎么样？")
+                assertGroupSuccess()
+                assertEquals(2, wire.calls.size)
+                for (call in wire.calls) {
+                    assertPersona(call, sunny, quiet)
+                    val system = call.system
+                    assertFalse("$seconds $confirmation", listOf("准备吃饭", "正在吃饭", "正在拍照", "这段安排有同行者").any { it in system })
+                    if (confirmation && seconds < 3480) {
+                        assertTrue("${seconds - 1680} 秒前最后确认正在排队。" in system)
+                        assertFalse("排队等餐" in system || "秒前开始这段安排" in system)
+                    } else {
+                        assertFalse("【你的实际进度】" in system)
+                        assertEquals(!confirmation && seconds < 1815, "【近期提到的事】" in system)
+                    }
+                }
+                val (privateCall, publicCall) = wire.calls
+                assertTrue(listOf(ROOM, quiet.name, "苔邮筒", "银杏").none { it in privateCall.text })
+                assertTrue("仅历史发言]" in publicCall.text && "苔邮筒" in publicCall.text)
+                assertFalse("纸鹤扣" in publicCall.text || "铜铃七" in publicCall.text)
             }
         }
     }

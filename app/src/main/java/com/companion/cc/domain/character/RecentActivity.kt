@@ -17,10 +17,11 @@ class RecentActivity private constructor(
     private val departure: Boolean,
     private val snapshot: Boolean = false,
     private val outside: Boolean = false,
-    private val correction: Boolean = false
+    private val correction: Boolean = false,
+    private val phaseAt: Long = updatedAt
 ) {
     private enum class Kind(val label: String, val cue: Regex) {
-        MEAL("吃饭", Regex("食堂|餐厅|吃(?:个|点)?(?:早|午|晚|夜)?饭|吃[早午晚]餐|吃夜宵|打饭|用餐|干饭|排队|拿到饭|吃完|吃饱|吃好|用完餐")),
+        MEAL("吃饭", Regex("食堂|餐厅|吃(?:个|点)?(?:早|午|晚|夜)?饭|吃[早午晚]餐|吃夜宵|打饭|用餐|干饭|拿到饭|吃完|吃饱|吃好|用完餐")),
         CLASS("上课", Regex("上课|去教室|听课|下课")), STUDY("学习", Regex("自习|学习|复习|写作业|去图书馆")),
         WORK("工作", Regex("上班|工作|加班|去公司|下班")), MEETING("开会", Regex("开会|去会议室|散会")),
         EXERCISE("运动", Regex("跑步|健身|打球|锻炼|运动")), HOME("回家", Regex("回(?:到|了|去)?(?:家|宿舍)|到家")),
@@ -28,12 +29,14 @@ class RecentActivity private constructor(
         READ("看书", Regex("看书|读书|看小说")), WALK("散步", Regex("散步|遛弯|遛狗")),
         PHOTO("拍照", Regex("拍(?:照|摄|照片|视频|风景|花草|树叶|落叶|银杏|完|了?[一二两三几\\d]+张)|摄影|修图|选片"))
     }
-    private enum class Phase(val label: String) { PLAN("准备"), TRAVEL("在路上，目的为"), ACTIVE("正在"), ENDED("已结束") }
+    private enum class Phase(val label: String) {
+        PLAN("准备"), TRAVEL("在路上，目的为"), ACTIVE("正在"), QUEUE("正在排队"), PHOTO_TAKEN("拍过一张照片"), ENDED("已结束")
+    }
 
     /** Inputs are current-speaker declarations in chronological order from the same visibility scope. */
     fun advance(next: RecentActivity): RecentActivity {
         if (next.updatedAt < updatedAt) return this
-        if (next.updatedAt - at >= WINDOW_MS || phase == Phase.ENDED) return next
+        if (next.updatedAt - at >= WINDOW_MS || phase == Phase.ENDED || incidentalPhoto) return next
         if (next.correction) {
             // A location correction does not cancel dinner or silently replace the companion.
             if (next.phase == Phase.PLAN && next.current.isEmpty()) return RecentActivity(at, next.updatedAt,
@@ -41,20 +44,30 @@ class RecentActivity private constructor(
             return next
         }
         // Taking one picture is a moment within an outing, not a new destination.
-        if (next.incidentalPhoto && Kind.PHOTO !in current && departure) return RecentActivity(at, next.updatedAt,
-            phase, current, itinerary + Kind.PHOTO, together || next.together, departure, snapshot = true, outside = outside || next.outside)
+        if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || phase == Phase.QUEUE)) return RecentActivity(at, next.updatedAt,
+            phase, current, itinerary + Kind.PHOTO, together || next.together, departure, snapshot = true,
+            outside = outside || next.outside, phaseAt = phaseAt)
+        // An unqualified queue does not by itself establish what the person is queuing for.
+        if (next.phase == Phase.QUEUE && next.current.isEmpty() && Kind.MEAL !in current) return next
         if (next.current.isNotEmpty() && next.current.none { it in itinerary }) return next
         return RecentActivity(at, next.updatedAt, next.phase, next.current.ifEmpty { current },
             itinerary + next.itinerary, together || next.together, departure, snapshot || next.snapshot, outside || next.outside)
     }
 
-    private val incidentalPhoto get() = snapshot && phase == Phase.ACTIVE && current.size == 1 && Kind.PHOTO in current
+    internal val incidentalPhoto get() = phase == Phase.PHOTO_TAKEN
 
     fun guidance(now: Long): String {
         val elapsed = now - at
         if (elapsed !in 0 until WINDOW_MS) return ""
+        if (incidentalPhoto) return "\n【近期提到的事】${elapsed / 1000} 秒前拍过照片。这是一次已发生的动作，不代表现在还在拍摄，也不能凭它确定当前安排。"
         return buildString {
-            append("\n【你的实际进度】${elapsed / 1000} 秒前开始这段安排。最近一次明确进度：${phase.label}${current.joinToString("和") { it.label }.ifBlank { "之前的活动" }}。")
+            append("\n【你的实际进度】")
+            if (phase == Phase.QUEUE) {
+                if (phaseAt != at) append("${elapsed / 1000} 秒前开始这段安排。")
+                append("${(now - phaseAt) / 1000} 秒前最后确认正在排队")
+                if (Kind.MEAL in current) append("等餐")
+                append("。这是当时的进度，不能据此断定现在仍在排队、已经取餐或吃完。")
+            } else append("${elapsed / 1000} 秒前开始这段安排。最近一次明确进度：${phase.label}${current.joinToString("和") { it.label }.ifBlank { "之前的活动" }}。")
             if (snapshot && Kind.PHOTO !in current) append(if (outside) "途中已经拍过照片，原安排并未因此结束。" else "已经拍过照片，但不能凭这一点推断已出门。")
             if (departure && phase == Phase.PLAN) append(if (outside) "你已经在途中，不要从头再出发。" else "这只是先前的安排；既不要重报刚要出门，也不要编造已经取到餐。可以接着聊，无需报告位置。")
             val remaining = if (snapshot) itinerary - current - Kind.PHOTO else itinerary - current
@@ -80,6 +93,7 @@ class RecentActivity private constructor(
         private val plan = Regex("^(?:正准备|准备|打算|正要|马上要|计划|要(?!是)|快去|出发去|去)")
         private val travel = Regex("(?:路上|途中)|^(?:快到|正往|正去|正在去|走向|前往|赶往)")
         private val active = Regex("^(?:正在|还在|在|正|开始|到了?|走到|拿到|排队|拍了)")
+        private val queuing = Regex("^(?:(?:仍然|依然|仍|还|正)?在)?(?:食堂|餐厅)?排(?:着)?队")
         private val quickPhoto = Regex("^(?:(?:在|从|隔着)?(?:窗边|窗前|窗台|阳台|路边|途中|窗户)|顺路|顺手|顺便|路上|随手)?拍(?:了|下了?|完)?[一二两三几\\d]+张")
         private val canceled = Regex("^(?:取消(?:了)?|不(?:再)?(?:去)?(?:食堂)?吃(?:饭|[早午晚]餐)了|不去(?:食堂)?了)")
         private val ended = Regex("^(?:吃完|吃好|吃饱|用完餐|拍完(?!了?[一二两三几\\d]+张)|修完|看完|写完|练完|跑完|做完|开完会|下课|下班|散会|睡醒|结束了|取消了|不去了|回[去来]了|回(?:到|了|去)?(?:宿舍|家|学校|公司)|到家了)")
@@ -123,14 +137,16 @@ class RecentActivity private constructor(
                     if (deferred.containsMatchIn(w) && !plan.containsMatchIn(w)) continue
                     val first = if (quickPhoto.containsMatchIn(w)) w else sequence.split(w, limit = 2).first()
                     val phase = when {
+                        quickPhoto.containsMatchIn(first) -> Phase.PHOTO_TAKEN
+                        queuing.containsMatchIn(first) -> Phase.QUEUE
                         travel.containsMatchIn(first) -> Phase.TRAVEL
                         plan.containsMatchIn(first) -> Phase.PLAN
                         ended.containsMatchIn(first) || canceled.containsMatchIn(first) -> Phase.ENDED
-                        quickPhoto.containsMatchIn(first) || active.containsMatchIn(first) || index == 2 || first.endsWith("呢") -> Phase.ACTIVE
+                        active.containsMatchIn(first) || index == 2 || first.endsWith("呢") -> Phase.ACTIVE
                         else -> continue
                     }
                     val current = kinds(first)
-                    if (current.isEmpty() && phase != Phase.ENDED) continue
+                    if (current.isEmpty() && phase != Phase.ENDED && phase != Phase.QUEUE && phase != Phase.PHOTO_TAKEN) continue
                     val together = raw.startsWith("我们") || raw.startsWith("我俩") || raw.startsWith("咱") ||
                         raw.contains("一起") || raw.contains("一块") || companion.containsMatchIn(pronoun.replaceFirst(raw, ""))
                     val next = RecentActivity(at, at, phase, current, kinds(w), together, phase == Phase.TRAVEL || phase == Phase.PLAN,
@@ -145,7 +161,7 @@ class RecentActivity private constructor(
 
         /** Protected replies are validated before the first emission. No retry, rewrite or second request. */
         fun checkedReply(activity: RecentActivity?, now: Long, source: Flow<String>, publicTurn: Boolean = false): Flow<String> {
-            if (activity == null || now - activity.at !in 0 until WINDOW_MS) return source
+            if (activity == null || activity.incidentalPhoto || now - activity.at !in 0 until WINDOW_MS) return source
             val fresh = activity.departure && now - activity.at < 60_000L
             return flow {
                 val buffer = StringBuilder()
@@ -177,7 +193,7 @@ class RecentActivity private constructor(
                 // Count the unobserved legs separately. Finishing a meal is not the same claim as
                 // finishing, returning, and editing. Prior active progress shortens the lower bound.
                 if (activity.departure && (returned && (finished || edits) || finished && edits)) {
-                    val minimum = (if (activity.phase == Phase.ACTIVE) 0L else 45_000L) +
+                    val minimum = (if (activity.phase == Phase.ACTIVE || activity.phase == Phase.QUEUE) 0L else 45_000L) +
                         (if (finished) 60_000L else 0L) + (if (returned) 60_000L else 0L) + (if (edits) 30_000L else 0L)
                     if (now - activity.at < minimum) conflict = true
                 }

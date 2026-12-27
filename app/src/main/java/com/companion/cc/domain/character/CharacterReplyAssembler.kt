@@ -143,7 +143,7 @@ class CharacterReplyAssembler @Inject constructor(
         }
         sb.append(TimeAwarenessBuilder.build(
             nowMs = nowMs,
-            lastChatAtMs = maxOf(lastChatAt ?: 0L, activity?.at ?: 0L),
+            lastChatAtMs = maxOf(lastChatAt ?: 0L, activity?.takeUnless { it.incidentalPhoto }?.updatedAt ?: 0L),
             commitment = openCommitment?.promise,
             commitmentDueAtMs = openCommitment?.dueAt
         ))

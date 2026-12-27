@@ -137,7 +137,11 @@ class GroupResponder @Inject constructor(
                 val at = context.lines[entry.index].createdAt
                 val age = if (room.mode != GroupMode.CHAT || at !in 1..now) "" else {
                     val elapsed = now - at
-                    if (elapsed < 60_000) "[${elapsed / 1000} 秒前] " else "[${TimeAwarenessBuilder.humanizeGap(elapsed)}前] "
+                    when {
+                        elapsed < 60_000 -> "[${elapsed / 1000} 秒前] "
+                        elapsed < RecentActivity.WINDOW_MS -> "[${TimeAwarenessBuilder.humanizeGap(elapsed)}前] "
+                        else -> "[${TimeAwarenessBuilder.humanizeGap(elapsed)}前，仅历史发言] "
+                    }
                 }
                 "$age${entry.label}：${entry.text}"
             }

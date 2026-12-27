@@ -820,7 +820,7 @@ class ChatViewModelResolverTest {
         assertEquals(at, state.at)
         assertEquals(queue.timestamp, state.updatedAt)
         val hint = state.guidance(at + 40_000)
-        assertTrue("正在吃饭" in hint && "拍照" in hint && "同行者" in hint)
+        assertTrue("正在排队等餐" in hint && "拍照" in hint && "同行者" in hint)
         verify(streamSendMessageUseCase).invoke(any(), any(), any(), any(), any())
         assertTrue(viewModel.error.value?.userMessage.orEmpty().contains("活动进度冲突"))
         verify(messageRepository, never()).saveMessage(argThat { role == MessageRole.ASSISTANT })
