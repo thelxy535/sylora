@@ -140,6 +140,32 @@ class V3LoopbackTest {
         }
     }
 
+    @Test fun rejectedSyntheticReplyIsReviewableButHasNoVisibleFrameOrSavedAssistant() {
+        val answers = listOf("我和瓷墨刚出发去食堂吃饭。", "一转眼已经过去了五个小时。", "我拍了一张路边的银杏。",
+            "还没吃完，在等餐。", "前面还有几个人。", "待会儿去看书。", "中午路边的树很漂亮。")
+        val (arrivals, samples, records) = exercise("conflict", ProbeStage.LUNCH, { ledger ->
+            for ((i, step) in ProbeStage.CONNECT.steps.withIndex()) {
+                ledger.reserve(ProbeStage.CONNECT, i)
+                val sample = ProbeSample(step)
+                (prefix + usage + "data: [DONE]\n").lineSequence().forEach(sample::line)
+                ledger.settle(sample)
+            }
+        }) { socket, i ->
+            val bytes = ("data: {\"choices\":[{\"delta\":{\"content\":${gson.toJson(answers[i])}}}]}\n\n" + usage + "data: [DONE]\n\n").toByteArray()
+            socket.head(200, bytes.size)
+            socket.write(bytes)
+        }
+        assertEquals(7, arrivals.size)
+        assertEquals(7, records.size)
+        val receipt = records[1]
+        assertTrue(receipt["activityBlocked"].asBoolean && receipt["complete"].asBoolean)
+        assertEquals(answers[1], receipt["reply"].asString)
+        assertTrue(receipt["lastVisible"].isJsonNull && receipt["savedReplies"].asJsonArray.size() == 0)
+        assertTrue(samples.all { !it.costAvailable } && samples.count { it.saved } == 6)
+        assertTrue(records.last()["savedReplies"].asJsonArray.single().asString == answers.last())
+        println("V3 loopback conflict rawPreserved=true lastVisible=null savedReplies=0 providerFee=unknown")
+    }
+
     @Test fun exhaustedSharedBudgetNeverReachesServerOrCreatesReceipt() {
         val (arrivals, samples, records) = exercise("exhausted", ProbeStage.MIDNIGHT, { ledger ->
             for (stage in listOf(ProbeStage.CONNECT, ProbeStage.LUNCH)) for ((i, step) in stage.steps.withIndex()) {

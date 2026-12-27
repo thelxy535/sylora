@@ -74,21 +74,24 @@ internal class ProbeSample(val step: ProbeStep) {
     private var output: Int? = null
     private var total: Int? = null
     private var usageEvents = 0
+    private var textAfterUsage = false
+    private val eventData = StringBuilder()
     val usageCharge: Int? get() {
         val prompt = input ?: return null
         val completion = output ?: return null
-        if (!complete || usageEvents != 1 || prompt !in 1..V3Budget.INPUT || completion !in 1..V3Budget.OUTPUT ||
+        if (!complete || usageEvents != 1 || textAfterUsage || prompt !in 1..V3Budget.INPUT || completion !in 1..V3Budget.OUTPUT ||
             total != prompt + completion) return null
         return prompt * 2 + completion * 8
     }
     private var cost: String? = null
+    private var currency: String? = null
     private var chunks = 0
     var status = 0
     var blocked = false
     var saved = false
     val complete get() = done != null
     val usageAvailable get() = total != null || input != null || output != null
-    val costAvailable get() = cost != null
+    val costAvailable get() = complete && usageEvents == 1 && !textAfterUsage && cost != null
     val displayed get() = firstFrame != null
     var peerContext = false
     val valid get() = complete && firstText != null
@@ -107,29 +110,43 @@ internal class ProbeSample(val step: ProbeStep) {
     fun line(line: String) {
         if (complete) return
         val fragment = parser.accept(line)
-        if (fragment != null) text.append(fragment)
+        if (fragment != null) {
+            text.append(fragment)
+            if (fragment.isNotEmpty() && usageEvents != 0) textAfterUsage = true
+        }
         if (!fragment.isNullOrBlank()) {
             if (firstText == null) firstText = start.elapsedNow().inWholeMicroseconds
             chunks++
         }
-        if (parser.completed) done = start.elapsedNow().inWholeMicroseconds
-        if (line.startsWith("data:") && "\"usage\"" in line && line.trimEnd().endsWith('}')) {
-            val json = try { GSON.fromJson(line.substring(5), JsonObject::class.java) }
-                catch (_: com.google.gson.JsonSyntaxException) { return }
-            val usage = json["usage"]?.takeIf { it.isJsonObject }?.asJsonObject ?: return
-            usageEvents++
-            fun number(name: String) = usage[name]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString
-            input = number("prompt_tokens")?.toIntOrNull()
-            output = number("completion_tokens")?.toIntOrNull()
-            total = number("total_tokens")?.toIntOrNull()
-            cost = number("cost")?.takeIf { DECIMAL.matches(it) } ?: cost
+        if (parser.completed) {
+            done = start.elapsedNow().inWholeMicroseconds
+            return
         }
+        if (line.startsWith("data:")) {
+            if (eventData.isNotEmpty()) eventData.append('\n')
+            eventData.append(line.removePrefix("data:").removePrefix(" "))
+            if (!eventData.endsWith('}')) return
+        } else if (line.isNotEmpty() || eventData.isEmpty()) return
+        val json = try { GSON.fromJson(eventData.toString(), JsonObject::class.java) }
+            catch (_: com.google.gson.JsonSyntaxException) { return } // incomplete multi-line data field
+        eventData.clear()
+        val field = json["usage"]?.takeUnless { it.isJsonNull } ?: return
+        usageEvents++
+        if (!field.isJsonObject) return
+        val usage = field.asJsonObject
+        fun number(name: String) = usage[name]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString
+        input = number("prompt_tokens")?.toIntOrNull()
+        output = number("completion_tokens")?.toIntOrNull()
+        total = number("total_tokens")?.toIntOrNull()
+        cost = number("cost")?.takeIf { DECIMAL.matches(it) }
+        currency = usage["currency"]?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it == "CNY" || it == "USD" }
     }
 
     fun report() = "at=${step.time} channel=${if (step.privateChat) "private" else "group"} " +
         "actor=${if (step.peer) "B" else "A"} http=$status chunks=$chunks chinese=$chinese " +
         "firstTextUs=${firstText ?: "NA"} firstFrameUs=${firstFrame ?: "NA"} doneUs=${done ?: "NA"} " +
-        "prompt=${input ?: "NA"} completion=${output ?: "NA"} total=${total ?: "NA"} usageCost=${cost ?: "unknown"} " +
+        "prompt=${input ?: "NA"} completion=${output ?: "NA"} total=${total ?: "NA"} " +
+        "usageCost=${if (costAvailable) cost else "unknown"} currency=${if (costAvailable) currency ?: "unknown" else "unknown"} " +
         "peerContext=$peerContext jumpCue=$timeJumpCue disagreementCue=$disagreementCue markerLeak=$markerLeak blocked=$blocked saved=$saved"
 
     private companion object {
@@ -141,7 +158,7 @@ internal class ProbeSample(val step: ProbeStep) {
 }
 
 /** Observe bytes as the production reader pulls them, never buffer the whole HTTP body first. */
-private class ObservedBody(private val upstream: ResponseBody, sample: ProbeSample) : ResponseBody() {
+internal class ObservedBody(private val upstream: ResponseBody, sample: ProbeSample) : ResponseBody() {
     override fun contentType() = upstream.contentType()
     override fun contentLength() = upstream.contentLength()
     private val observed = object : ForwardingSource(upstream.source()) {

@@ -1,6 +1,12 @@
 package com.companion.cc.ui.group
 
 import java.io.File
+import okio.Buffer
+import okio.Source
+import okio.Timeout
+import okio.buffer
+import okhttp3.ResponseBody
+import com.companion.cc.data.remote.api.StreamSseParser
 import com.google.gson.Gson
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -172,6 +178,66 @@ class SiliconFlowV3ProbeTest {
             assertEquals(4500, ledger.committed)
             assertThrows(IllegalStateException::class.java) { ledger.reserve(ProbeStage.MIDNIGHT, 6) }
         }
+    }
+
+    @Test fun fragmentedUtf8AndUsageAreMeasuredOnlyAfterCompleteEventLines() {
+        val sample = ProbeSample(ProbeStage.CONNECT.steps.first())
+        val first = event("你").toByteArray()
+        val split = first.indexOf(0xe4.toByte()) + 1
+        val reads = listOf(first.copyOfRange(0, split), first.copyOfRange(split, first.size),
+            "data: {\"choices\":[],\"usage\":{\"prompt_to".toByteArray(),
+            "kens\":110,\"completion_tokens\":10,\"total_tokens\":120}}\n\n".toByteArray(), "data: [DONE]\n\n".toByteArray())
+        val source = object : Source {
+            var i = 0
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                if (i >= reads.size) return -1
+                when (i) {
+                    1 -> assertNull(sample.firstText)
+                    2 -> assertTrue(sample.firstText != null && sample.chinese)
+                    3 -> assertFalse(sample.usageAvailable)
+                    4 -> assertTrue(sample.usageAvailable && !sample.complete)
+                }
+                val bytes = reads[i++]
+                check(bytes.size <= byteCount)
+                sink.write(bytes)
+                return bytes.size.toLong()
+            }
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+        }.buffer()
+        val body = object : ResponseBody() {
+            override fun source() = source
+            override fun contentLength() = -1L
+            override fun contentType(): okhttp3.MediaType? = null
+        }
+        val parser = StreamSseParser()
+        val delivered = StringBuilder()
+        ObservedBody(body, sample).use { observed ->
+            while (!parser.completed) parser.accept(observed.source().readUtf8LineStrict())?.let(delivered::append)
+        }
+        assertEquals("你", delivered.toString())
+        assertEquals(300, sample.usageCharge)
+        assertFalse(sample.costAvailable)
+    }
+
+    @Test fun multilineUsageMustMatchSingleLineAndNeverHideASecondUsageEvent() {
+        val step = ProbeStage.CONNECT.steps.first()
+        val billing = "data: {\"choices\":[],\n" +
+            "data: \"usage\":{\"prompt_tokens\":110,\"completion_tokens\":10,\n" +
+            "data: \"total_tokens\":120,\"cost\":0.0003,\"currency\":\"CNY\"}}\n\n"
+        fun observed(events: String) = ProbeSample(step).also { sample ->
+            (event("你好。") + events + "data: [DONE]\n").lineSequence().forEach(sample::line)
+        }
+        val split = observed(billing)
+        assertEquals(300, split.usageCharge)
+        assertTrue(split.costAvailable && "usageCost=0.0003" in split.report() && "currency=CNY" in split.report())
+        val duplicate = observed("data: {\"usage\":$usage,\"choices\":[]}\n\n" + billing)
+        assertNull(duplicate.usageCharge)
+        assertFalse(duplicate.costAvailable)
+        val missingUnit = observed(billing.replace(",\"currency\":\"CNY\"", ""))
+        assertTrue("currency=unknown" in missingUnit.report())
+        val notFinal = observed(billing + event("还有正文。"))
+        assertNull(notFinal.usageCharge)
     }
 
     @Test fun inconsistentPartialNegativeDuplicateOrOversizedUsageKeepsFullReservation() {

@@ -1,6 +1,6 @@
 package com.companion.cc.ui.group
 
-import com.google.gson.Gson
+import com.google.gson.GsonBuilder
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -44,13 +44,14 @@ internal class V3Review(private val directory: Path, private val credential: Str
                     .setPermissions(AclEntryPermission.values().toSet()).build())
                 check(targetAcl.acl.none { it.type() == AclEntryType.ALLOW && it.principal() != user })
             }
-            val bytes = ByteBuffer.wrap(Gson().toJson(record).toByteArray(Charsets.UTF_8))
+            val bytes = ByteBuffer.wrap(JSON.toJson(record).toByteArray(Charsets.UTF_8))
             while (bytes.hasRemaining()) check(file.write(bytes) > 0)
             file.force(true)
         }
     }
 
     private companion object {
+        val JSON = GsonBuilder().serializeNulls().create()
         val SECRET = Regex("(?i)\\b(?:bearer\\s+\\S+|sk-[a-z0-9_-]{8,}|authorization\\s*:|api[_-]?key\\s*[:=])")
     }
 }
