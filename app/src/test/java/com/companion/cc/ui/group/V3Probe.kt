@@ -98,7 +98,7 @@ internal class ProbeSample(val step: ProbeStep) {
     // evidence of exact text in context, not proof of retrieval origin or semantic understanding.
     var matchedSavedSteps: List<Int> = emptyList()
     var hasActivityProjection = false
-    var attributedSteps: List<String> = emptyList()
+    var sourceCandidates: List<String> = emptyList() // visible speakers/questions, never a unique origin
     var priorQuestionSteps: List<Int> = emptyList()
     var blockedTextMatches: List<Int> = emptyList()
     val asksAboutLunch get() = "今天中午" in step.question
@@ -157,7 +157,7 @@ internal class ProbeSample(val step: ProbeStep) {
         "prompt=${input ?: "NA"} completion=${output ?: "NA"} total=${total ?: "NA"} " +
         "usageCost=${if (costAvailable) cost else "unknown"} currency=${if (costAvailable) currency ?: "unknown" else "unknown"} " +
         "peerContext=$peerContext exactSavedStepMatches=$matchedSavedSteps activityProjection=$hasActivityProjection " +
-        "attributed=$attributedSteps priorQuestions=$priorQuestionSteps blockedTextMatches=$blockedTextMatches lunchHint=$asksAboutLunch " +
+        "sourceCandidates=$sourceCandidates priorQuestions=$priorQuestionSteps blockedTextMatches=$blockedTextMatches lunchHint=$asksAboutLunch " +
         "jumpCue=$timeJumpCue disagreementCue=$disagreementCue markerLeak=$markerLeak blocked=$blocked saved=$saved"
 
     private companion object {
@@ -268,7 +268,14 @@ internal class V3Probe private constructor(
             check("铜铃七" !in raw && "雾灯小组" in system && "苔邮筒" in raw)
             check((if (step.peer) "以「瓷墨」" else "以「青柚」") in system)
         }
-        val peerContext = previousPeerLine?.let { line -> chat.messages.any { line in it.content } } == true
+        val transcript = if (step.privateChat) "" else chat.messages.single { it.role == "user" }.content
+        fun containsGroupLine(label: String, text: String): Boolean {
+            val expected = "$label：$text"
+            return transcript.lineSequence().any { line ->
+                (if (line.startsWith('[')) line.substringAfter("] ", line) else line) == expected
+            }
+        }
+        val peerContext = previousPeerLine?.let { containsGroupLine(if (step.peer) "青柚" else "瓷墨", it) } == true
         previousPeerLine = null
         if (!offline) check(beforeSunset())
         budget?.reserve(stage, samples.size)
@@ -277,21 +284,32 @@ internal class V3Probe private constructor(
         sample.matchedSavedSteps = savedInScene.mapNotNull { (number, replies) ->
             number.takeIf { replies.all { reply -> reply.isNotBlank() && chat.messages.any { reply in it.content } } }
         }
-        sample.attributedSteps = savedInScene.mapNotNull { (number, replies) ->
-            val origin = stage.steps[number - 1]
-            if (origin.privateChat != step.privateChat) return@mapNotNull null
-            val name = if (origin.peer) "瓷墨" else "青柚"
-            val label = if (origin.peer == step.peer) "你（$name）" else name
-            val attributed = replies.all { reply -> chat.messages.any { message ->
-                if (step.privateChat) message.role == "assistant" && reply in message.content
-                else message.role == "user" && "$label：$reply" in message.content
-            } }
-            if (!attributed) return@mapNotNull null
-            val day = if (stage.dateTime(origin).toLocalDate() == stage.dateTime(step).toLocalDate()) "today" else "yesterday"
-            "$number:${if (origin.peer) "B" else "A"}:$day"
+        fun candidate(number: Int, speaker: String): String {
+            val sameDay = stage.dateTime(stage.steps[number - 1]).toLocalDate() == stage.dateTime(step).toLocalDate()
+            return "$number:$speaker:${if (sameDay) "today" else "yesterday"}"
         }
-        sample.priorQuestionSteps = samples.mapIndexedNotNull { index, prior ->
-            (index + 1).takeIf { chat.messages.any { it.role == "user" && prior.step.question in it.content } }
+        val visibleQuestions = (1..samples.size + 1).filter { number ->
+            val q = stage.steps[number - 1]
+            q.privateChat == step.privateChat && if (step.privateChat)
+                chat.messages.any { it.role == "user" && it.content == q.question }
+            else containsGroupLine("用户", q.question)
+        }
+        sample.priorQuestionSteps = visibleQuestions.filter { it <= samples.size }
+        sample.sourceCandidates = buildList {
+            for ((number, replies) in savedInScene) {
+                val origin = stage.steps[number - 1]
+                if (origin.privateChat != step.privateChat) continue
+                val name = if (origin.peer) "瓷墨" else "青柚"
+                val label = if (origin.peer == step.peer) "你（$name）" else name
+                if (replies.all { reply -> if (step.privateChat)
+                    chat.messages.any { it.role == "assistant" && it.content == reply }
+                    else containsGroupLine(label, reply) }) add(candidate(number, if (origin.peer) "B" else "A"))
+            }
+            for (number in visibleQuestions) {
+                val question = stage.steps[number - 1].question
+                if (savedInScene.any { (_, replies) -> replies.any { it.isNotBlank() && it in question } })
+                    add(candidate(number, "user"))
+            }
         }
         sample.blockedTextMatches = samples.mapIndexedNotNull { index, prior ->
             (index + 1).takeIf { prior.blocked && chat.messages.any { prior.replyAppearsIn(it.content) } }

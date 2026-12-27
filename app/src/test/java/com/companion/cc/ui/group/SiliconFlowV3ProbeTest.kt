@@ -79,7 +79,7 @@ class SiliconFlowV3ProbeTest {
         assertEquals(listOf(4), samples.last().matchedSavedSteps)
         assertFalse(samples.last().hasActivityProjection)
         assertTrue(samples[1].hasActivityProjection && samples.none { 2 in it.matchedSavedSteps })
-        assertEquals(listOf("4:A:today"), samples.last().attributedSteps)
+        assertEquals(listOf("4:A:today"), samples.last().sourceCandidates)
         assertTrue(samples.last().asksAboutLunch && samples.last().priorQuestionSteps == listOf(2, 4))
         assertTrue(samples.drop(2).all { it.blockedTextMatches.isEmpty() })
     }
@@ -92,8 +92,16 @@ class SiliconFlowV3ProbeTest {
         assertTrue(1 in samples[2].matchedSavedSteps && 3 in samples[3].matchedSavedSteps &&
             4 in samples[4].matchedSavedSteps && 5 in samples[5].matchedSavedSteps)
         assertTrue(samples.drop(2).none { 2 in it.matchedSavedSteps })
-        assertTrue("3:B:yesterday" in samples[3].attributedSteps && "1:A:yesterday" in samples[3].attributedSteps)
-        assertTrue("4:A:today" in samples[4].attributedSteps && "5:B:today" in samples[5].attributedSteps)
+        assertTrue("3:B:yesterday" in samples[3].sourceCandidates && "1:A:yesterday" in samples[3].sourceCandidates)
+        assertTrue("4:A:today" in samples[4].sourceCandidates && "5:B:today" in samples[5].sourceCandidates)
+    }
+
+    @Test fun identicalPublicPrivateAndQuestionTextDoesNotEstablishUniqueOrigin() {
+        val samples = run(ProbeStage.MIDNIGHT, listOf("顾虑", "顾虑", "顾虑", "先不决定。", "我再想想。", "好啊。"))
+        val afterMidnight = samples[3]
+        assertEquals(listOf(1, 2, 3), afterMidnight.matchedSavedSteps)
+        assertEquals(setOf("1:A:yesterday", "3:B:yesterday", "3:user:yesterday", "4:user:today"),
+            afterMidnight.sourceCandidates.toSet())
     }
 
     @Test fun reviewKeepsOnlySyntheticReplyFieldsAndRefusesCredentialEchoAndOverwrite() {
@@ -110,7 +118,7 @@ class SiliconFlowV3ProbeTest {
         val file = directory.toFile().listFiles()!!.single()
         val record = Gson().fromJson(file.readText(), com.google.gson.JsonObject::class.java)
         assertEquals(setOf("source", "stage", "step", "time", "channel", "actor", "reply", "complete", "activityBlocked",
-            "lastVisible", "savedReplies", "exactSavedStepMatches", "activityProjection", "attributedSteps", "priorQuestionSteps",
+            "lastVisible", "savedReplies", "exactSavedStepMatches", "activityProjection", "sourceCandidates", "priorQuestionSteps",
             "blockedTextMatches", "asksAboutLunch"), record.keySet())
         assertEquals("offline-fixture", record["source"].asString)
         assertEquals("你好。", record["reply"].asString)

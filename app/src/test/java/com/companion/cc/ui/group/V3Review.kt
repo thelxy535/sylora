@@ -27,7 +27,7 @@ internal class V3Review(private val directory: Path, private val credential: Str
             "actor" to if (sample.step.peer) "B" else "A", "reply" to raw, "complete" to sample.complete,
             "activityBlocked" to sample.blocked, "lastVisible" to shown, "savedReplies" to saved,
             "exactSavedStepMatches" to sample.matchedSavedSteps, "activityProjection" to sample.hasActivityProjection,
-            "attributedSteps" to sample.attributedSteps, "priorQuestionSteps" to sample.priorQuestionSteps,
+            "sourceCandidates" to sample.sourceCandidates, "priorQuestionSteps" to sample.priorQuestionSteps,
             "blockedTextMatches" to sample.blockedTextMatches, "asksAboutLunch" to sample.asksAboutLunch)
         val target = directory.resolve("sylora-v3-${stage.name}-${index + 1}.json")
         val acl = Files.getFileAttributeView(directory, AclFileAttributeView::class.java, NOFOLLOW_LINKS)
