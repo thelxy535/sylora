@@ -203,7 +203,8 @@ class GroupResponder @Inject constructor(
 
         currentCoroutineContext().ensureActive()
         val source = router.stream(messages, params, userId, speakerId)
-        RecentActivity.checkedReply(activity, now, source, publicTurn = true).collect { emit(it) }
+        val replies = if (room.mode == GroupMode.CHAT) RecentActivity.checkedReply(activity, now, source, publicTurn = true) else source
+        replies.collect { emit(it) }
     }
 
     // ---- member validation and target resolution ----

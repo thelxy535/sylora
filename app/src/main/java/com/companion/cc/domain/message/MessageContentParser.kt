@@ -96,6 +96,42 @@ object MessageContentParser {
         )
     }
 
+    /** End of the next literal or stage token. An unfinished token needs more input. */
+    internal fun tokenAt(text: CharSequence, start: Int, endOfStream: Boolean, lineIsBlank: Boolean): Pair<Int, Boolean>? {
+        val length = text.length
+        val open = text[start]
+        val end = when (open) {
+            '[' -> {
+                if (start + 1 < length && tags.none { it.first().equals(text[start + 1], ignoreCase = true) })
+                    return start + 1 to false
+                text.indexOf(']', start + 1)
+            }
+            '(', '（' -> text.indexOfAny(charArrayOf(')', '）', '\n'), start + 1)
+            '*', '_' -> {
+                if (!lineIsBlank) return start + 1 to false
+                text.indexOfAny(charArrayOf(open, '\n'), start + 1)
+            }
+            else -> error("not a stage delimiter")
+        }
+        if (end < 0 && !endOfStream) return null
+        if (end < 0) {
+            val rest = text.substring(start)
+            val incomplete = open == '[' && (incompleteActionRegex.matches(rest) || incompleteSceneRegex.matches(rest) ||
+                tags.any { it.startsWith(rest.drop(1), ignoreCase = true) })
+            return (if (incomplete) length else start + 1) to incomplete
+        }
+        if (text[end] == '\n') return start + 1 to false
+        if ((open == '*' || open == '_') && end + 1 == length && !endOfStream) return null
+        if ((open == '*' || open == '_') && end + 1 < length && !text[end + 1].isWhitespace()) return start + 1 to false
+        val token = text.substring(start, end + 1)
+        val isStage = when (open) {
+            '[' -> actionRegex.matches(token) || sceneRegex.matches(token)
+            '(', '（' -> (start == 0 || text[start - 1] != ']') && parse(token).action != null
+            else -> parse(token).action != null
+        }
+        return (if (isStage) end + 1 else start + 1) to isStage
+    }
+
     private fun parseScene(raw: String): SceneState? {
         val fields = raw.split(';', '；', ',', '，').mapNotNull { part ->
             val pair = part.split('=', '：', ':', limit = 2)

@@ -81,7 +81,8 @@ class GroupPrivateRoundTripTest {
     private fun <T> withScene(
         replies: List<List<String>>, databaseName: String? = null, existingRoom: String? = null,
         clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
-        client: OkHttpClient? = null, credential: String = "synthetic-offline", play: suspend Scene.() -> T
+        client: OkHttpClient? = null, credential: String = "synthetic-offline", interrupted: Set<Int> = emptySet(),
+        play: suspend Scene.() -> T
     ): T = runBlocking {
         // The ViewModels and the test share one serial main loop. Room and the SSE reader keep
         // their production dispatchers; wait on observable state, not scheduler or thread sleeps.
@@ -108,7 +109,7 @@ class GroupPrivateRoundTripTest {
         val catalog = DefaultCharacterCatalog(users, characters, loader, mock())
         val resolver = DefaultCharacterPromptResolver(loader, users, characters)
         val gson = Gson()
-        val wire = OfflineSse(gson, replies)
+        val wire = OfflineSse(gson, replies, interrupted)
         val models = mock<LocalModelRepository>()
         val engine = mock<LocalInferenceEngine>()
         val api = mock<SiliconFlowApi>()
@@ -151,7 +152,7 @@ class GroupPrivateRoundTripTest {
                 // Eager observers also see transient stream values that disappear by turn completion.
                 app.launch(Dispatchers.Unconfined) { group.ui.collect { if (it.partial.isNotEmpty()) groupVisible += it.partial } }
                 app.launch(Dispatchers.Unconfined) { chat.activeStream.collect { if (!it?.text.isNullOrEmpty()) privateVisible += it!!.text } }
-                Scene(db, stores, messages, id, group, chat, wire, groupVisible, privateVisible).play().also {
+                Scene(db, stores, messages, id, group, chat, wire, groupVisible, privateVisible, settings).play().also {
                     assertTrue(wire.calls.all { it.url == "${BASE}chat/completions" && it.method == "POST" &&
                         it.body.model == MODEL && it.body.stream })
                     verifyNoInteractions(models, engine, api)
@@ -169,7 +170,7 @@ class GroupPrivateRoundTripTest {
     private inner class Scene(
         val db: AppDatabase, val stores: GroupStore, val messages: MessageRepositoryImpl, val id: String,
         val group: GroupViewModel, val chat: ChatViewModel, val wire: OfflineSse,
-        val groupVisible: MutableList<String>, val privateVisible: MutableList<String>
+        val groupVisible: MutableList<String>, val privateVisible: MutableList<String>, val settings: SettingsManager
     ) {
         suspend fun groupSend(text: String) {
             group.draft(text)
@@ -637,6 +638,168 @@ class GroupPrivateRoundTripTest {
         assertTrue(mismatches.joinToString("\n"), mismatches.isEmpty())
     }
 
+    @Test fun conflictingStageFieldsAreNeverShownSavedOrReplayedInProtectedTurns() {
+        val solo = "我说错了，小麦没来，我一个人去吃饭。"
+        val queue = "我还在排队。"
+        val now = java.time.Clock.fixed(java.time.Instant.parse("2026-09-05T04:05:00Z"), java.time.ZoneId.systemDefault())
+        val errors = mutableListOf<String>()
+        for ((speech, stage) in listOf(solo to "[动作: 和小麦一起吃饭]", solo to "[场景: 活动=和小麦一起吃饭]",
+            queue to "[动作: 已经回宿舍修图]", queue to "[场景: 房间=宿舍; 活动=正在修图]")) {
+            val bad = listOf(speech, stage)
+            val ok = listOf("嗯，看到了。")
+            withScene(listOf(bad, bad, ok, ok), clock = now) {
+                val original = stores.append(OWNER, id, sunny.id, sunny.name, plan)
+                db.openHelper.writableDatabase.execSQL("UPDATE group_lines SET createdAt=? WHERE id=?",
+                    arrayOf(now.millis() - 300_000L, original.id))
+                groupSend("@青柚 怎么样？")
+                if (group.ui.value.error.orEmpty().contains("活动进度冲突").not() || groupVisible.isNotEmpty() ||
+                    rows().any { it.text == bad.joinToString("") }) errors += "群未拦截 $stage"
+                assertEquals(1, wire.calls.size)
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                if (chat.sendState.value !is ChatSendState.RetryableFailure || privateVisible.isNotEmpty() ||
+                    privateRows().any { it.role == MessageRole.ASSISTANT }) errors += "私聊未拦截 $stage"
+                assertEquals(2, wire.calls.size)
+                // Explicit private retry; the rejected completion must not be in its request.
+                chat.retryLastMessage()
+                chat.isLoading.first { !it }
+                reopenGroup()
+                groupSend("@青柚 再聊一句吧。")
+                assertEquals(4, wire.calls.size)
+                if (wire.calls.takeLast(2).any { stage in it.text || speech in it.text || "明确独行" in it.system ||
+                    "最后确认正在排队" in it.system }) errors += "后续请求带入未提交进度 $stage"
+                assertFalse("铜铃七" in wire.calls.last().text)
+            }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
+    @Test fun unprotectedTurnsStreamSpeechButCommitOnlyCompatibleStageFields() {
+        val queue = "我还在排队。"
+        val solo = "我一个人去吃饭。"
+        val next = listOf("等会儿聊。")
+        val cases = listOf(
+            // Across both tag names and field boundaries. The first stage cue precedes speech.
+            listOf("[动", "作: 已经回宿舍修图]", "我还", "在排队。", "[动作: 轻轻点头]", "[场", "景: 房间=宿舍; 活动=正在修图; 手持=蓝杯]") to queue,
+            listOf("我一个人", "去吃饭。", "[动作: 和小麦一起吃饭，轻轻点头]", "[场景: 活动=和小麦一起吃饭; 手持=蓝杯]") to solo)
+        for ((chunks, speech) in cases) for (privateTurn in listOf(true, false)) {
+            withScene(listOf(chunks, next, next)) {
+                if (privateTurn) {
+                    openPrivate()
+                    assertTrue(chat.sendMessage(sunny.id, question))
+                    chat.isLoading.first { !it }
+                    assertEquals(ChatSendState.Idle, chat.sendState.value)
+                    val saved = privateRows().single { it.role == MessageRole.ASSISTANT }
+                    assertEquals(speech, saved.content)
+                    assertEquals("轻轻点头", saved.action)
+                    val state = argumentCaptor<String>()
+                    verify(settings, atLeastOnce()).saveInnerState(eq("$OWNER:${sunny.id}"), state.capture())
+                    assertTrue("蓝杯" in state.lastValue)
+                    assertTrue(listOf("小麦", "修图", "宿舍").none { it in state.lastValue })
+                    val source = retainedSnapshot(saved.id)
+                    assertTrue(speech in source && "轻轻点头" in source)
+                    assertTrue(listOf("小麦", "修图", "宿舍").none { it in source })
+                    reopenGroup()
+                } else {
+                    groupSend("@青柚 在做什么？")
+                    assertGroupSuccess()
+                    val raw = rows().last().text
+                    val parsed = com.companion.cc.domain.message.MessageContentParser.parse(raw)
+                    assertEquals(speech, parsed.dialogue)
+                    assertEquals("轻轻点头", parsed.action)
+                    assertEquals("蓝杯", parsed.scene?.heldItem)
+                    assertTrue(listOf("小麦", "修图", "宿舍").none { it in raw })
+                }
+                val shown = if (privateTurn) privateVisible else groupVisible
+                assertTrue("expected an immediate dialogue prefix, got $shown", shown.any { it == "我还" || it == "我一个人" })
+                assertTrue(shown.none { "修图" in it || "小麦" in it || "宿舍" in it })
+                groupSend("@青柚 接下来呢？")
+                assertGroupSuccess()
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, "再聊一句？"))
+                chat.isLoading.first { !it }
+                assertEquals(3, wire.calls.size)
+                assertTrue(wire.calls.takeLast(2).none { "和小麦一起吃饭" in it.text || "回宿舍修图" in it.text || "正在修图" in it.text })
+                if (privateTurn) assertFalse(speech in wire.calls[1].text || "铜铃七" in wire.calls[1].text)
+            }
+        }
+    }
+
+    private suspend fun Scene.retainedSnapshot(messageId: String): String {
+        val changes = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val observer = object : androidx.room.InvalidationTracker.Observer("memory_sources") {
+            override fun onInvalidated(tables: Set<String>) { changes.trySend(Unit) }
+        }
+        db.invalidationTracker.addObserver(observer)
+        try {
+            while (true) {
+                db.memorySourceDao().findAllInScope("user:$OWNER:companion:${sunny.id}").firstOrNull { it.messageId == messageId }
+                    ?.let { return it.contentSnapshot }
+                changes.receive()
+            }
+        } finally {
+            db.invalidationTracker.removeObserver(observer)
+            changes.close()
+        }
+    }
+
+    @Test fun stageOnlyAndInterruptedTurnsDoNotInventOrCommitEmptySpeech() {
+        val mixed = listOf("[动作: 我还在排队，已经回宿舍修图]")
+        val valid = listOf("[动", "作: 轻轻点头]")
+        val interrupted = listOf("你好呀。", "[场景: 房间=宿")
+        for (privateTurn in listOf(true, false)) for ((chunks, broken) in listOf(mixed to false, valid to false, interrupted to true)) {
+            withScene(listOf(chunks), interrupted = if (broken) setOf(0) else emptySet()) {
+                if (privateTurn) {
+                    openPrivate()
+                    assertTrue(chat.sendMessage(sunny.id, question))
+                    chat.isLoading.first { !it }
+                    if (chunks == valid) {
+                        assertEquals(ChatSendState.Idle, chat.sendState.value)
+                        assertEquals("轻轻点头", privateRows().last().action)
+                    } else {
+                        assertTrue(chat.sendState.value is ChatSendState.RetryableFailure)
+                        assertTrue(privateRows().none { it.role == MessageRole.ASSISTANT })
+                        assertTrue(privateVisible.none { "修图" in it || "宿" in it })
+                    }
+                } else {
+                    groupSend("@青柚 怎么样？")
+                    if (chunks == valid) {
+                        assertGroupSuccess()
+                        assertTrue("轻轻点头" in rows().last().text)
+                    } else {
+                        assertNotNull(group.ui.value.error)
+                        assertTrue(rows().none { it.senderId == sunny.id })
+                        assertTrue(groupVisible.none { "修图" in it || "宿" in it })
+                    }
+                }
+                assertEquals(1, wire.calls.size)
+            }
+        }
+    }
+
+    @Test fun quotedRememberedFutureAndOrdinaryActionsAreRetainedInGroupAndPrivate() {
+        val speech = "我一个人去吃饭。"
+        val action = "读出她的话：“和小麦一起吃饭”，回忆昨天和小麦一起吃饭，明天再和小麦一起吃饭，轻轻点头"
+        val chunks = listOf(speech, "[动作: $action]")
+        for (existingPlan in listOf(true, false)) withScene(listOf(chunks, chunks, listOf("看到了。"))) {
+            if (existingPlan) stores.append(OWNER, id, sunny.id, sunny.name, plan)
+            groupSend("@青柚 说说看？")
+            assertGroupSuccess()
+            assertTrue(action in rows().last().text)
+            openPrivate()
+            assertTrue(chat.sendMessage(sunny.id, question))
+            chat.isLoading.first { !it }
+            assertEquals(ChatSendState.Idle, chat.sendState.value)
+            assertEquals(action, privateRows().last().action)
+            reopenGroup()
+            groupSend("@青柚 还有呢？")
+            assertTrue("明确独行" in wire.calls.last().system)
+            assertFalse("铜铃七" in wire.calls.last().text)
+            assertEquals(3, wire.calls.size)
+        }
+    }
+
     // Called by the separately selected live probe. No user database, settings, logs or app data.
     internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
         withScene(emptyList(), client = client, credential = credential) {
@@ -679,7 +842,7 @@ class GroupPrivateRoundTripTest {
 
     /** Terminal application interceptor: captures only the request body and public endpoint.
      * Never inspects headers, opens a socket, calls proceed(), or uses recorded traffic. */
-    private class OfflineSse(gson: Gson, replies: List<List<String>>) {
+    private class OfflineSse(gson: Gson, replies: List<List<String>>, interrupted: Set<Int>) {
         val calls = CopyOnWriteArrayList<Sent>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -689,7 +852,7 @@ class GroupPrivateRoundTripTest {
                 for (part in replies[calls.lastIndex]) {
                     append("data: {\"choices\":[{\"delta\":{\"content\":${gson.toJson(part)}}}]}\n\n")
                 }
-                append("data: [DONE]\n\n")
+                if (calls.lastIndex !in interrupted) append("data: [DONE]\n\n")
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(events.toResponseBody("text/event-stream".toMediaType())).build()

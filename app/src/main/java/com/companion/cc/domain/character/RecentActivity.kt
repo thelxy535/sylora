@@ -1,6 +1,8 @@
 package com.companion.cc.domain.character
 
 import com.companion.cc.domain.message.MessageContentParser
+import com.companion.cc.domain.message.ParsedMessageContent
+import com.companion.cc.domain.message.withCheckedStage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
@@ -156,12 +158,15 @@ class RecentActivity private constructor(
         private fun kinds(words: String) = Kind.entries.filterTo(linkedSetOf()) { it.cue.containsMatchIn(words) }
         private fun words(raw: String) = modifiers.replaceFirst(companion.replaceFirst(pronoun.replaceFirst(raw, ""), ""), "")
         private fun clauses(text: String) = quoted.replace(text, "").splitToSequence(clause).map { it.trim() }
-            .filter { it.isNotEmpty() && !notOwnStatus.containsMatchIn(it) }
+            .filter { it.isNotEmpty() && !notOwnStatus.containsMatchIn(it) && !remembered.containsMatchIn(it) }
 
-        fun fromReply(text: String, at: Long): RecentActivity? {
-            val parsed = MessageContentParser.parse(text.take(600))
+        fun fromReply(text: String, at: Long): RecentActivity? = fromParts(MessageContentParser.parse(text.take(600)), at)
+
+        internal fun fromParts(parsed: ParsedMessageContent, at: Long): RecentActivity? {
             var result: RecentActivity? = null
             for ((index, source) in listOf(parsed.dialogue, parsed.action.orEmpty(), parsed.scene?.activity.orEmpty()).withIndex()) {
+                // A stage direction can supply missing evidence, not reverse a spoken correction or queue.
+                if (index > 0 && result?.let { it.party?.together == false || it.isQueue } == true) break
                 var explicitCorrection = false
                 for (raw in clauses(source)) {
                     val cue = correctionCue.find(raw)
@@ -186,7 +191,8 @@ class RecentActivity private constructor(
                         travel.containsMatchIn(first) -> Phase.TRAVEL
                         plan.containsMatchIn(first) -> Phase.PLAN
                         ended.containsMatchIn(first) || canceled.containsMatchIn(first) -> Phase.ENDED
-                        active.containsMatchIn(first) || index == 2 || first.endsWith("呢") -> Phase.ACTIVE
+                        active.containsMatchIn(first) || alone != null && Kind.entries.any { it.cue.find(first)?.range?.first == 0 } ||
+                            index == 2 || first.endsWith("呢") -> Phase.ACTIVE
                         else -> continue
                     }
                     val current = when (queue) {
@@ -198,7 +204,7 @@ class RecentActivity private constructor(
                     val together = raw.startsWith("我们") || raw.startsWith("我俩") || raw.startsWith("咱") ||
                         raw.contains("一起") || raw.contains("一块") || companion.containsMatchIn(pronoun.replaceFirst(raw, ""))
                     val party = when {
-                        alone != null && (phase == Phase.PLAN || phase == Phase.TRAVEL) -> Party(false, at)
+                        alone != null && phase != Phase.PHOTO_TAKEN && queue == null && phase != Phase.ENDED -> Party(false, at)
                         together && alone == null -> Party(true, at)
                         else -> null
                     }
@@ -212,15 +218,72 @@ class RecentActivity private constructor(
             return result
         }
 
+        private val remembered = Regex("^(?:我)?(?:回忆|想起|记得|记起|回想)")
+        private val stageParty = Regex("^(?:(?:正在|正|在)?(?:和|与|跟|同)[^，。！？；;]{1,12}?(?:一起|一块|(?=吃))|我们(?:一起|一块))")
+        private fun presentWords(raw: String): String? {
+            val clean = quoted.replace(raw.trim(), "")
+            if (clean.isBlank() || notOwnStatus.containsMatchIn(clean) || remembered.containsMatchIn(clean)) return null
+            val w = words(clean)
+            return w.takeUnless { deferred.containsMatchIn(it) || plan.containsMatchIn(it) || notYet.containsMatchIn(it) }
+        }
+
+        // Split only outside quotations. Preserve the wording of accepted clauses, including quoted commas.
+        private val stageClauses = Regex("(?:“[^”]*”|「[^」]*」|\"[^\"]*\"|[^，,。！!；;\\n])+|[，,。！!；;\\n]+")
+        private fun checkedStage(parsed: ParsedMessageContent, now: Long): ParsedMessageContent {
+            val scene = parsed.scene
+            if (parsed.action == null && scene == null) return parsed
+            val actionParts = parsed.action?.let { stageClauses.findAll(it).map { m -> m.value }.toList() }.orEmpty()
+            val stage = actionParts + listOfNotNull(scene?.location, scene?.room, scene?.activity, scene?.posture, scene?.heldItem, scene?.clothing)
+            val speech = fromParts(ParsedMessageContent(parsed.dialogue, null), now)
+            val stageOnly = speech == null
+            val anchor = speech ?: stage.asSequence().mapNotNull { fromReply(it, now) }
+                .firstOrNull { it.party?.together == false || it.isQueue } ?: return parsed
+            val solo = anchor.party?.together == false
+            if (!solo && !anchor.isQueue) return parsed
+            fun sharesOuting(raw: String): Boolean {
+                if (!solo || presentWords(raw) == null) return false
+                val unquoted = quoted.replace(raw.trim(), "")
+                val subject = modifiers.replaceFirst(if (unquoted.startsWith("我们")) unquoted else unquoted.removePrefix("我"), "")
+                val peer = stageParty.find(subject) ?: return false
+                if (peer.value.any { it == '没' || it == '不' }) return false
+                val predicate = subject.substring(peer.range.last + 1).removePrefix("正在")
+                return anchor.current.any { it.cue.find(predicate)?.range?.first == 0 }
+            }
+            fun home(raw: String) = presentWords(raw)?.let { indoors.matches(it) || arrival.find(it)?.range?.first == 0 } == true
+            fun edit(raw: String) = presentWords(raw)?.let { editing.containsMatchIn(it) || arrivalThenEdit.find(it)?.range?.first == 0 } == true
+            val returnedToEdit = anchor.isQueue && stage.any(::home) && stage.any(::edit)
+            if (!returnedToEdit && stage.none(::sharesOuting)) return parsed
+            fun conflicts(part: String): Boolean {
+                if (sharesOuting(part) || returnedToEdit && (home(part) || edit(part))) return true
+                if (!stageOnly) return false
+                // Without spoken evidence, neither of two incompatible stage claims outranks the other.
+                val declaration = fromReply(part, now) ?: return false
+                return solo && declaration.party?.together == false || returnedToEdit && declaration.isQueue
+            }
+            val safeAction = if (actionParts.none(::conflicts)) parsed.action else buildString {
+                var separator = ""
+                for (part in actionParts) when {
+                    part.first() in "，,。！!；;\n" -> if (isNotEmpty()) separator = part
+                    !conflicts(part) -> { append(separator); append(part); separator = "" }
+                }
+            }.ifBlank { null }
+            fun safe(value: String) = if (conflicts(value)) "" else value
+            val safeScene = scene?.copy(location = safe(scene.location), room = safe(scene.room), activity = safe(scene.activity),
+                posture = safe(scene.posture), heldItem = safe(scene.heldItem), clothing = safe(scene.clothing))?.takeUnless { it.isEmpty() }
+            return parsed.copy(action = safeAction, scene = safeScene)
+        }
+
         /** Protected replies are validated before the first emission. No retry, rewrite or second request. */
         fun checkedReply(activity: RecentActivity?, now: Long, source: Flow<String>, publicTurn: Boolean = false): Flow<String> {
-            if (activity == null || activity.incidentalPhoto || now - activity.at !in 0 until WINDOW_MS) return source
+            if (activity == null || activity.incidentalPhoto || now - activity.at !in 0 until WINDOW_MS)
+                return source.withCheckedStage({ checkedStage(it, now) }, { throw ActivityConflict() })
             val fresh = activity.departure && now - activity.at < 60_000L
             return flow {
                 val buffer = StringBuilder()
                 source.collect { buffer.append(it) }
                 val text = buffer.toString()
                 val parsed = MessageContentParser.parse(text)
+                if (checkedStage(parsed, now) != parsed) throw ActivityConflict()
                 val scene = parsed.scene
                 var conflict = false
                 var finished = false

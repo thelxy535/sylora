@@ -921,8 +921,8 @@ class ChatViewModel @Inject constructor(
                     if (message.timestamp <= plan.updatedAt || message.timestamp > now ||
                         message.role != MessageRole.ASSISTANT || message.origin != "chat" ||
                         message.userId != user || message.companionId != character) continue
-                    RecentActivity.fromReply(message.content, message.timestamp)?.let { state = state.advance(it) }
-                    message.action?.let { RecentActivity.fromReply(it, message.timestamp) }?.let { state = state.advance(it) }
+                    val parts = com.companion.cc.domain.message.ParsedMessageContent(message.content, message.action)
+                    RecentActivity.fromParts(parts, message.timestamp)?.let { state = state.advance(it) }
                 }
                 state
             }
