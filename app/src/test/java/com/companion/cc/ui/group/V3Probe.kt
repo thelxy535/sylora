@@ -17,7 +17,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -160,7 +160,8 @@ private class ObservedBody(private val upstream: ResponseBody, sample: ProbeSamp
 /** Exactly one dispatch permit per scheduled user action. A retry cannot spend the next turn. */
 internal class V3Probe private constructor(
     val stage: ProbeStage, private val credential: String?, private val fixture: ((Int) -> String)?,
-    private val budget: V3Budget?, private val fixtureStatus: Int = 200, private val review: V3Review? = null
+    private val budget: V3Budget?, private val fixtureStatus: Int = 200, private val review: V3Review? = null,
+    private val loopbackPort: Int? = null
 ) : Closeable {
     val samples = mutableListOf<ProbeSample>()
     private val gson = Gson()
@@ -172,9 +173,11 @@ internal class V3Probe private constructor(
     }
     var attempts = 0
         private set
-    val offline get() = fixture != null
+    val offline get() = credential == null
+    private val wireUrl = loopbackPort?.let { "http://127.0.0.1:$it/v1/chat/completions" } ?: URL
     val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(30, TimeUnit.SECONDS)
+        .apply { if (loopbackPort != null) proxy(java.net.Proxy.NO_PROXY) }
         .addInterceptor { chain ->
             // Production custom personas request 2000 tokens. Cap only this test's outgoing JSON;
             // dispatch independently checks the exact bounded body later handed to OkHttp.
@@ -184,14 +187,22 @@ internal class V3Probe private constructor(
             val requested = json["max_tokens"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toIntOrNull()
             require(requested != null && requested > 0)
             json.addProperty("max_tokens", minOf(requested, V3Budget.OUTPUT))
-            chain.proceed(request.newBuilder().post(gson.toJson(json).toRequestBody(body.contentType())).build())
+            val bytes = gson.toJson(json).toByteArray(Charsets.UTF_8)
+            val singlePost = object : RequestBody() {
+                override fun contentType() = body.contentType()
+                override fun contentLength() = bytes.size.toLong()
+                override fun writeTo(sink: okio.BufferedSink) { sink.write(bytes) }
+                // Avoid even opening a follow-up connection for 503 / Retry-After: 0.
+                override fun isOneShot() = true
+            }
+            chain.proceed(request.newBuilder().post(singlePost).build())
         }.addInterceptor(::dispatch)
         .addNetworkInterceptor { chain ->
             // Also forbid OkHttp follow-ups (including a 503 with Retry-After: 0).
             val outbound = chain.request()
-            check(!offline && outbound.method == "POST" && outbound.url.toString() == URL)
+            check(fixture == null && outbound.method == "POST" && outbound.url.toString() == wireUrl)
             requireNotNull(outbound.tag(NetworkPermit::class.java)).consume()
-            chain.proceed(outbound)
+            chain.proceed(outbound).also { samples.last().status = it.code }
         }.build()
 
     @Synchronized fun arm(step: ProbeStep, previousPeer: String? = null) {
@@ -235,8 +246,9 @@ internal class V3Probe private constructor(
         sample.peerContext = peerContext
         samples += sample
         val response = fixture?.let { synthetic(request, it(samples.lastIndex)) } ?: run {
-            chain.proceed(request.newBuilder().tag(NetworkPermit::class.java, NetworkPermit())
-                .header("Authorization", "Bearer ${requireNotNull(credential)}").build())
+            val token = if (loopbackPort != null) "offline-loopback-fixture" else requireNotNull(credential)
+            chain.proceed(request.newBuilder().url(wireUrl).tag(NetworkPermit::class.java, NetworkPermit())
+                .header("Authorization", "Bearer $token").build())
         }
         sample.status = response.code
         // Never expose a retryable StreamHttpException or a provider error body to the router.
@@ -261,6 +273,12 @@ internal class V3Probe private constructor(
         private const val URL = "https://api.siliconflow.cn/v1/chat/completions"
         fun offline(stage: ProbeStage, status: Int = 200, budget: V3Budget? = null, fixture: (Int) -> String) =
             V3Probe(stage, null, fixture, budget, status)
+
+        // No host, DNS, proxy, key, live review directory or TLS overrides accepted on this path.
+        fun loopback(stage: ProbeStage, port: Int, ledger: V3Budget, review: V3Review): V3Probe {
+            require(port in 1..65535)
+            return V3Probe(stage, null, null, ledger, review = review, loopbackPort = port)
+        }
 
         private fun beforeSunset() = LocalDate.now(ZoneId.of("Asia/Shanghai")) < LocalDate.of(2027, 1, 8)
 
