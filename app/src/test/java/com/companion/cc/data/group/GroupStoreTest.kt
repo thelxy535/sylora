@@ -1,0 +1,415 @@
+package com.companion.cc.data.group
+
+import androidx.room.Room
+import com.companion.cc.data.local.database.AppDatabase
+import com.companion.cc.data.local.entity.CharacterCleanupTaskEntity
+import com.companion.cc.data.local.entity.CharacterMemoryCapsuleEntity
+import com.companion.cc.data.local.entity.MessageEntity
+import com.companion.cc.data.mapper.CustomCharacterMapper
+import com.companion.cc.data.repository.RoomCharacterDeletionTransaction
+import com.companion.cc.domain.character.RecentActivity
+import com.companion.cc.domain.group.GroupMode
+import com.companion.cc.domain.group.GroupRules
+import com.companion.cc.domain.model.CustomCharacter
+import com.companion.cc.domain.model.PersonalityTraits
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+
+@RunWith(RobolectricTestRunner::class)
+class GroupStoreTest {
+    private lateinit var database: AppDatabase
+    private lateinit var store: GroupStore
+
+    @Before
+    fun setUp() {
+        database = Room.inMemoryDatabaseBuilder(
+            RuntimeEnvironment.getApplication(),
+            AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+        store = GroupStore(database)
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `create update and append enforce size validation`() = runTest {
+        val roomId = store.create("u1", "  周末茶会  ", listOf("a", "b"), GroupMode.CHAT)
+        val room = store.rooms("u1").first().single()
+        assertEquals("周末茶会", room.name)
+        assertEquals(listOf("a", "b"), room.memberIds)
+        assertEquals(GroupMode.CHAT, room.mode)
+
+        assertRejected { store.create("u1", "   ", listOf("a", "b"), GroupMode.CHAT) }
+        assertRejected { store.create("u1", "x".repeat(41), listOf("a", "b"), GroupMode.CHAT) }
+        assertRejected { store.create("u1", "群", listOf("a"), GroupMode.CHAT) }
+        assertRejected {
+            store.create("u1", "群", listOf("a", "b", "c", "d", "e", "f", "g", "h", "i"), GroupMode.CHAT)
+        }
+        assertRejected { store.create("u1", "群", listOf("a", "a"), GroupMode.CHAT) }
+        assertRejected { store.create("u1", "群", listOf("a", "  "), GroupMode.CHAT) }
+        assertRejected { store.create("   ", "群", listOf("a", "b"), GroupMode.CHAT) }
+        assertRejected { store.append("u1", roomId, null, "我", "   ") }
+        assertRejected { store.append("u1", roomId, null, "我", "") }
+        assertRejected { store.append("u1", "missing-room", null, "我", "你好") }
+
+        val forty = "群".repeat(40)
+        val renamed = store.create("u1", forty, listOf("a", "b"), GroupMode.CHAT)
+        assertEquals(forty, store.rooms("u1").first().first { it.id == renamed }.name)
+
+        assertRejected { store.update("u1", roomId, "改名", listOf("a"), GroupMode.CHAT) }
+        assertRejected { store.update("u1", roomId, "改名", listOf("a", "a"), GroupMode.CHAT) }
+        assertRejected { store.update("u1", roomId, "改名", listOf("a", "b"), GroupMode.STORY) }
+        assertRejected { store.update("u1", "missing-room", "改名", listOf("a", "b"), GroupMode.CHAT) }
+
+        store.update("u1", roomId, "新茶会", listOf("b", "c"), GroupMode.CHAT)
+        val updated = store.rooms("u1").first().first { it.id == roomId }
+        assertEquals("新茶会", updated.name)
+        assertEquals(listOf("b", "c"), updated.memberIds)
+    }
+
+    @Test fun `recent public activity projects no text and obeys membership mode expiry and deletion`() = runTest {
+        val room = store.create("u1", "秘密房间", listOf("a", "b"), GroupMode.CHAT)
+        val start = store.append("u1", room, "a", "甲", "我准备去食堂吃饭，暗号是蓝鸟。")
+        store.append("u1", room, "b", "乙", "我正在看书。")
+        store.append("u1", room, null, "我", "我准备回家")
+        store.append("u1", room, "a", "甲", "嗯嗯。")
+        for (mode in listOf(GroupMode.ROLEPLAY, GroupMode.STORY)) {
+            val other = store.create("u1", "故事", listOf("a", "b"), mode)
+            store.append("u1", other, "a", "甲", "我正在开会。")
+        }
+        val now = start.createdAt + 45_000
+        val progress = requireNotNull(store.recentActivity("u1", "a", now)).guidance(now)
+        assertTrue("45 秒前" in progress && "准备吃饭" in progress)
+        assertFalse(listOf("蓝鸟", "食堂", "秘密房间", "开会", "看书", "回家").any { it in progress })
+        assertEquals("", store.privateMemories("u1", "a"))
+        assertEquals(null, store.recentActivity("u2", "a", now))
+        assertEquals(null, store.recentActivity("u1", "a", start.createdAt - 1))
+        assertEquals(null, store.recentActivity("u1", "a", start.createdAt + RecentActivity.WINDOW_MS))
+        store.update("u1", room, "群", listOf("b", "c"), GroupMode.CHAT)
+        store.update("u1", room, "群", listOf("a", "b"), GroupMode.CHAT)
+        assertEquals(null, store.recentActivity("u1", "a", now))
+        assertTrue("正在看书" in requireNotNull(store.recentActivity("u1", "b", now)).guidance(now))
+        store.delete("u1", room)
+        assertEquals(null, store.recentActivity("u1", "b", now))
+    }
+
+    private suspend fun activityLine(room: String, seq: Long, at: Long, text: String) {
+        database.groupDao().insertLine(GroupLineEntity(
+            id = "$room-$seq", seq = seq, roomId = room, userId = "u1", senderId = "a",
+            senderName = "甲", text = text, createdAt = at, remembered = false
+        ))
+    }
+
+    @Test fun `latest declaration selects a room without inheriting another rooms clock or companions`() = runTest {
+        val outing = store.create("u1", "外出", listOf("a", "b"), GroupMode.CHAT)
+        val lunch = store.create("u1", "午饭", listOf("a", "b"), GroupMode.CHAT)
+        val at = 2_000_000L
+        activityLine(outing, 1, at, "我们准备去食堂吃饭然后拍银杏。")
+        activityLine(lunch, 1, at + 1_000, "我准备去吃饭。")
+        activityLine(outing, 2, at + 10_000, "我在排队。")
+        repeat(70) { activityLine(lunch, it + 2L, at + 11_000, "嗯。") }
+
+        val outingState = requireNotNull(store.recentActivity("u1", "a", at + 12_000))
+        assertEquals(at, outingState.at)
+        assertEquals(at + 10_000, outingState.updatedAt)
+        val hint = outingState.guidance(at + 12_000)
+        assertTrue("正在吃饭" in hint && "拍照" in hint && "同行者" in hint)
+
+        activityLine(lunch, 72, at + 13_000, "我在排队。")
+        val lunchState = requireNotNull(store.recentActivity("u1", "a", at + 14_000))
+        assertEquals(at + 1_000, lunchState.at)
+        assertEquals(at + 13_000, lunchState.updatedAt)
+        val separate = lunchState.guidance(at + 14_000)
+        assertTrue("正在吃饭" in separate)
+        assertFalse("拍照" in separate || "同行者" in separate)
+    }
+
+    @Test fun `a single roadside photo does not replace the shared meal outing in private projection`() = runTest {
+        val room = store.create("u1", "外出", listOf("a", "b"), GroupMode.CHAT)
+        val at = 2_000_000L
+        activityLine(room, 1, at, "我和小麦准备去食堂吃饭。")
+        activityLine(room, 2, at + 10_000, "我拍了一张路边的银杏。")
+        val state = requireNotNull(store.recentActivity("u1", "a", at + 10_000))
+        assertEquals(at, state.at)
+        val hint = state.guidance(at + 10_000)
+        assertTrue("吃饭" in hint && "同行者" in hint)
+        assertFalse("小麦" in hint || "银杏" in hint)
+    }
+
+    @Test
+    fun `rooms and lines are isolated per account`() = runTest {
+        val roomId = store.create("u1", "秘密群", listOf("a", "b"), GroupMode.CHAT)
+        val line = store.append("u1", roomId, "a", "甲", "只属于 u1")
+        store.remember("u1", roomId, line.id, true)
+        store.create("u2", "另一个群", listOf("a", "b"), GroupMode.CHAT)
+
+        val u2Rooms = store.rooms("u2").first()
+        assertEquals(listOf("另一个群"), u2Rooms.map { it.name })
+        assertTrue(store.lines("u2", roomId, 20).first().isEmpty())
+        assertTrue(store.context("u2", roomId, "a").isEmpty())
+        assertEquals("", store.privateMemories("u2", "a"))
+
+        assertRejected { store.append("u2", roomId, null, "我", "越权") }
+        assertRejected { store.update("u2", roomId, "篡改", listOf("a", "b"), GroupMode.CHAT) }
+        store.remember("u2", roomId, line.id, false)
+        store.delete("u2", roomId)
+
+        assertEquals(1, store.rooms("u1").first().size)
+        assertEquals(listOf("只属于 u1"), store.lines("u1", roomId, 20).first().map { it.text })
+        assertTrue(store.lines("u1", roomId, 20).first().single().remembered)
+        assertTrue(store.privateMemories("u1", "a").contains("只属于 u1"))
+        assertTrue(store.privateMemories("u1", "a").contains("秘密群"))
+    }
+
+    @Test
+    fun `lines returns the most recent window old to new`() = runTest {
+        val roomId = store.create("u1", "聊天", listOf("a", "b"), GroupMode.CHAT)
+        val appended = (1..5).map { index ->
+            store.append("u1", roomId, if (index % 2 == 0) "a" else null, if (index % 2 == 0) "甲" else "我", "m$index")
+        }
+
+        assertEquals(listOf("m3", "m4", "m5"), store.lines("u1", roomId, 3).first().map { it.text })
+        assertEquals(appended.map { it.id }, store.lines("u1", roomId, 99).first().map { it.id })
+        assertTrue(store.lines("u1", roomId, 0).first().isEmpty())
+        assertTrue(store.lines("u1", roomId, -2).first().isEmpty())
+        assertTrue(store.lines("u1", "missing", 10).first().isEmpty())
+        assertTrue(store.lines("u1", roomId, 1).first().single().senderId == null)
+    }
+
+    @Test
+    fun `context is bounded deduplicated and keeps old marked memories`() = runTest {
+        val roomId = store.create("u1", "聊天", listOf("a", "b"), GroupMode.CHAT)
+        val first = store.append("u1", roomId, "a", "甲", "旧记忆一")
+        val second = store.append("u1", roomId, "b", "乙", "旧记忆二")
+        store.remember("u1", roomId, first.id, true)
+        store.remember("u1", roomId, second.id, true)
+        repeat(30) { index ->
+            store.append("u1", roomId, if (index % 2 == 0) "a" else "b", "成员", "近期${index + 1}")
+        }
+
+        val context = store.context("u1", roomId, "a")
+        assertEquals(context.map { it.id }.distinct().size, context.size)
+        assertEquals(context.map { it.id }, store.lines("u1", roomId, 200).first().map { it.id }.filter { row ->
+            row in context.map { it.id }
+        })
+        assertEquals("旧记忆一", context.first().text)
+        assertTrue(context.any { it.text == "旧记忆二" })
+        assertTrue(context.any { it.text == "近期30" })
+        assertFalse(context.any { it.text == "近期1" })
+        assertTrue(context.size <= GroupRules.CONTEXT_RECENT_LIMIT + GroupRules.CONTEXT_REMEMBERED_LIMIT)
+
+        // Marking a line that is also inside the recent window must not duplicate it.
+        val recentMarked = context.last()
+        store.remember("u1", roomId, recentMarked.id, true)
+        val deduped = store.context("u1", roomId, "a")
+        assertEquals(deduped.map { it.id }.distinct().size, deduped.size)
+        assertEquals(1, deduped.count { it.id == recentMarked.id })
+        assertTrue(deduped.first().text == "旧记忆一")
+
+        // Many remembered lines stay bounded too.
+        repeat(25) { index ->
+            val line = store.append("u1", roomId, "a", "甲", "标记${index + 1}")
+            store.remember("u1", roomId, line.id, true)
+        }
+        val bounded = store.context("u1", roomId, "a")
+        assertTrue(bounded.size <= GroupRules.CONTEXT_RECENT_LIMIT + GroupRules.CONTEXT_REMEMBERED_LIMIT)
+        assertEquals(bounded.map { it.id }.distinct().size, bounded.size)
+        assertEquals("标记25", bounded.last().text)
+    }
+
+    @Test
+    fun `new removed and rejoined members cannot read messages from their absence`() = runTest {
+        val roomId = store.create("u1", "茶话会", listOf("a", "b"), GroupMode.CHAT)
+        val before = store.append("u1", roomId, "a", "甲", "入群前的秘密")
+        store.remember("u1", roomId, before.id, true)
+
+        store.update("u1", roomId, "茶话会", listOf("a", "b", "c"), GroupMode.CHAT)
+        assertTrue(store.context("u1", roomId, "c").isEmpty())
+        assertEquals("", store.privateMemories("u1", "c"))
+
+        val cPresent = store.append("u1", roomId, "c", "丙", "入群后的问候")
+        store.remember("u1", roomId, cPresent.id, true)
+        assertEquals(listOf(cPresent.id), store.context("u1", roomId, "c").map { it.id })
+        val cMemories = store.privateMemories("u1", "c")
+        assertTrue(cMemories.contains("入群后的问候"))
+        assertTrue(cMemories.contains("茶话会"))
+        assertTrue(cMemories.contains("丙"))
+        assertFalse(cMemories.contains("入群前的秘密"))
+
+        // b is removed: no read access at all while absent.
+        store.update("u1", roomId, "茶话会", listOf("a", "c"), GroupMode.CHAT)
+        assertTrue(store.context("u1", roomId, "b").isEmpty())
+        assertEquals("", store.privateMemories("u1", "b"))
+        assertRejected { store.append("u1", roomId, "b", "乙", "迟到的回复") }
+        val bAbsent = store.append("u1", roomId, "a", "甲", "乙不在时的谈话")
+        store.remember("u1", roomId, bAbsent.id, true)
+
+        // b rejoins later: older lines and the absence window stay hidden, including marked memories.
+        store.update("u1", roomId, "茶话会", listOf("a", "b", "c"), GroupMode.CHAT)
+        assertTrue(store.context("u1", roomId, "b").isEmpty())
+        assertEquals("", store.privateMemories("u1", "b"))
+        val bBack = store.append("u1", roomId, "b", "乙", "乙回来后")
+        store.remember("u1", roomId, bBack.id, true)
+        assertEquals(listOf(bBack.id), store.context("u1", roomId, "b").map { it.id })
+        val bMemories = store.privateMemories("u1", "b")
+        assertTrue(bMemories.contains("乙回来后"))
+        assertFalse(bMemories.contains("乙不在时的谈话"))
+        assertFalse(bMemories.contains("入群前的秘密"))
+
+        // Existing members keep visibility of the whole shared history.
+        val aMemories = store.privateMemories("u1", "a")
+        assertTrue(aMemories.contains("入群前的秘密"))
+        assertTrue(aMemories.contains("乙不在时的谈话"))
+        assertTrue(aMemories.contains("乙回来后"))
+    }
+
+    @Test
+    fun `private memories only expose marked lines from chat groups and revoke on delete`() = runTest {
+        val chat = store.create("u1", "日常群", listOf("a", "b"), GroupMode.CHAT)
+        store.append("u1", chat, null, "我", "没有标记的话")
+        val marked = store.append("u1", chat, "b", "小笔", "标记的共同记忆")
+        store.remember("u1", chat, marked.id, true)
+
+        val story = store.create("u1", "剧情群", listOf("a", "b"), GroupMode.STORY)
+        val storyLine = store.append("u1", story, "a", "甲", "剧情里的秘密")
+        store.remember("u1", story, storyLine.id, true)
+
+        val roleplay = store.create("u1", "扮演群", listOf("a", "b"), GroupMode.ROLEPLAY)
+        val roleLine = store.append("u1", roleplay, "a", "甲", "扮演里的秘密")
+        store.remember("u1", roleplay, roleLine.id, true)
+
+        val memories = store.privateMemories("u1", "a")
+        assertTrue(memories.contains("日常群"))
+        assertTrue(memories.contains("小笔"))
+        assertTrue(memories.contains("标记的共同记忆"))
+        assertFalse(memories.contains("没有标记的话"))
+        assertFalse(memories.contains("剧情里的秘密"))
+        assertFalse(memories.contains("扮演里的秘密"))
+        assertFalse(memories.contains("剧情群"))
+
+        // Unmarking removes it from private memory while keeping group context.
+        store.remember("u1", chat, marked.id, false)
+        assertEquals("", store.privateMemories("u1", "a"))
+        assertTrue(store.context("u1", chat, "a").any { it.id == marked.id })
+
+        // Deleting the group revokes every shared memory it held.
+        store.remember("u1", chat, marked.id, true)
+        assertTrue(store.privateMemories("u1", "a").isNotEmpty())
+        store.delete("u1", chat)
+        assertEquals("", store.privateMemories("u1", "a"))
+        assertTrue(store.context("u1", chat, "a").isEmpty())
+        assertTrue(store.lines("u1", chat, 20).first().isEmpty())
+        assertEquals(listOf(story, roleplay).toSet(), store.rooms("u1").first().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `private memories are length bounded and private chat never leaks into groups`() = runTest {
+        val chat = store.create("u1", "很长很长的群", listOf("a", "b"), GroupMode.CHAT)
+        database.messageDao().insertMessage(
+            MessageEntity("private-1", "u1", "a", "user", "普通私聊内容", 1L)
+        )
+        repeat(20) { index ->
+            val line = store.append(
+                "u1", chat, if (index % 2 == 0) "a" else null,
+                if (index % 2 == 0) "甲" else "我",
+                "私有记忆${index + 1}-" + "内容".repeat(40)
+            )
+            store.remember("u1", chat, line.id, true)
+        }
+
+        val memories = store.privateMemories("u1", "a")
+        assertTrue(memories.isNotEmpty())
+        assertTrue(memories.length <= GroupRules.PRIVATE_MEMORY_MAX_CHARS)
+        assertTrue(memories.contains("很长很长的群"))
+        assertTrue(memories.contains("甲"))
+        assertTrue(memories.contains("我"))
+        assertFalse(memories.contains("普通私聊内容"))
+        // Newest whole entries fit first; older ones are dropped instead of cutting a line mid-way.
+        assertTrue(memories.contains("私有记忆20-"))
+        assertTrue(memories.contains("私有记忆10-"))
+        assertFalse(memories.contains("私有记忆9-"))
+        assertTrue(memories.lines().first().contains("私有记忆10-"))
+        assertTrue(memories.lines().last().contains("私有记忆20-"))
+        assertTrue(memories.lines().all { it.startsWith("群聊「很长很长的群」· ") })
+        assertTrue(memories.lines().all { it.contains("：") })
+        assertTrue(memories.lines().all { it.endsWith("内容") })
+
+        // Group lines are also kept out of private chat storage.
+        store.append("u1", chat, null, "我", "群里才说的话")
+        val privateMessages = database.messageDao().getAllMessagesOnce("u1", "a")
+        assertEquals(listOf("普通私聊内容"), privateMessages.map { it.content })
+        assertFalse(store.context("u1", chat, "a").any { it.text == "普通私聊内容" })
+        assertFalse(store.privateMemories("u1", "a").contains("群里才说的话"))
+    }
+
+    @Test
+    fun `deleting a character removes membership and authored lines from groups`() = runTest {
+        database.customCharacterDao().insert(
+            CustomCharacterMapper.toEntity(
+                CustomCharacter(
+                    id = "a",
+                    userId = "u1",
+                    name = "甲",
+                    avatar = null,
+                    description = "",
+                    personality = PersonalityTraits.default(),
+                    backstory = "",
+                    greetingMessage = "",
+                    exampleDialogues = emptyList(),
+                    voiceConfig = null,
+                    behaviorRules = null
+                )
+            )
+        )
+        val roomId = store.create("u1", "群", listOf("a", "b"), GroupMode.CHAT)
+        val byA = store.append("u1", roomId, "a", "甲", "甲说的话")
+        val byB = store.append("u1", roomId, "b", "乙", "乙说的话")
+        val byUser = store.append("u1", roomId, null, "我", "用户说的话")
+        store.remember("u1", roomId, byA.id, true)
+        store.remember("u1", roomId, byB.id, true)
+        store.remember("u1", roomId, byUser.id, true)
+
+        val deleted = RoomCharacterDeletionTransaction(database).deleteAtomically(
+            userId = "u1",
+            characterId = "a",
+            capsuleFactory = {
+                CharacterMemoryCapsuleEntity(
+                    id = "capsule", userId = "u1", sourceCharacterId = "a", schemaVersion = 2,
+                    revivalTokenHash = "hash", encryptedRevivalToken = "token",
+                    encryptedPayload = "payload", createdAt = 1L, deletedAt = 1L
+                )
+            },
+            cleanupTask = CharacterCleanupTaskEntity(
+                id = "cleanup", userId = "u1", characterId = "a", createdAt = 1L, updatedAt = 1L
+            )
+        )
+
+        assertTrue(deleted)
+        val room = store.rooms("u1").first().single()
+        assertEquals(listOf("b"), room.memberIds)
+        assertEquals(listOf(byB.id, byUser.id), store.lines("u1", roomId, 20).first().map { it.id })
+        assertTrue(store.context("u1", roomId, "a").isEmpty())
+        assertEquals("", store.privateMemories("u1", "a"))
+        val remaining = store.privateMemories("u1", "b")
+        assertTrue(remaining.contains("乙说的话"))
+        assertTrue(remaining.contains("用户说的话"))
+        assertFalse(remaining.contains("甲说的话"))
+    }
+
+    private suspend fun assertRejected(block: suspend () -> Unit) {
+        val error = runCatching { block() }.exceptionOrNull()
+        assertTrue("expected IllegalArgumentException but was $error", error is IllegalArgumentException)
+    }
+}

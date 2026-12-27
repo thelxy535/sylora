@@ -1,0 +1,425 @@
+package com.companion.cc.data.group
+
+import androidx.room.withTransaction
+import com.companion.cc.data.local.database.AppDatabase
+import com.companion.cc.domain.character.RecentActivity
+import com.companion.cc.domain.group.GroupLine
+import com.companion.cc.domain.group.GroupMode
+import com.companion.cc.domain.group.GroupRoom
+import com.companion.cc.domain.group.GroupRules
+import com.companion.cc.domain.model.ExportGroup
+import com.companion.cc.domain.model.ExportGroupLine
+import com.companion.cc.domain.model.ExportGroupMember
+import java.util.UUID
+import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+
+/**
+ * Account-scoped persistence for multi-character group chats.
+ *
+ * Every query is keyed by the owning account. A member only sees lines created
+ * after the sequence barrier recorded when they (re)joined, so removed or newly
+ * added characters can never read earlier group history or turn it into memory.
+ * Shared memory lives exclusively in `group_lines.remembered`.
+ */
+class GroupStore @Inject constructor(
+    private val database: AppDatabase
+) {
+    private val dao: GroupDao = database.groupDao()
+
+    fun rooms(userId: String): Flow<List<GroupRoom>> {
+        val owner = userId.trim()
+        if (owner.isEmpty()) return flowOf(emptyList())
+        return dao.observeRoomRows(owner).map { rows ->
+            rows.groupBy { it.id }.values.map { entries ->
+                val first = entries.first()
+                GroupRoom(
+                    id = first.id,
+                    name = first.name,
+                    memberIds = entries.mapNotNull { it.memberId },
+                    mode = GroupRules.validMode(first.mode),
+                    updatedAt = first.updatedAt
+                )
+            }
+        }
+    }
+
+    fun lines(userId: String, roomId: String, limit: Int): Flow<List<GroupLine>> {
+        val owner = userId.trim()
+        val room = roomId.trim()
+        if (owner.isEmpty() || room.isEmpty() || limit <= 0) return flowOf(emptyList())
+        return dao.observeLatestLines(owner, room, limit).map { rows ->
+            rows.asReversed().map { it.toDomain() }
+        }
+    }
+
+    suspend fun create(
+        userId: String,
+        name: String,
+        memberIds: List<String>,
+        mode: GroupMode
+    ): String {
+        val owner = requireOwner(userId)
+        val cleanName = GroupRules.validName(name)
+        val ids = GroupRules.validMemberIds(memberIds)
+        val roomId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            dao.insertRoom(
+                GroupRoomEntity(
+                    id = roomId,
+                    userId = owner,
+                    name = cleanName,
+                    mode = mode.name,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            dao.insertMembers(
+                ids.mapIndexed { position, characterId ->
+                    GroupMemberEntity(
+                        roomId = roomId,
+                        userId = owner,
+                        characterId = characterId,
+                        joinedAfterSeq = 0L,
+                        joinedAt = now,
+                        position = position
+                    )
+                }
+            )
+        }
+        return roomId
+    }
+
+    suspend fun update(
+        userId: String,
+        roomId: String,
+        name: String,
+        memberIds: List<String>,
+        mode: GroupMode
+    ) {
+        val owner = requireOwner(userId)
+        val room = roomId.trim()
+        require(room.isNotEmpty()) { "群聊不存在" }
+        val cleanName = GroupRules.validName(name)
+        val ids = GroupRules.validMemberIds(memberIds)
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            val existing = dao.findRoom(owner, room) ?: throw IllegalArgumentException("群聊不存在")
+            // Mode is fixed for the lifetime of a room: a story group must never become a
+            // private-chat memory source by switching into CHAT.
+            require(existing.mode == mode.name) { "群聊模式不可修改" }
+            val maxSeq = dao.maxSeq(owner, room)
+            val previous = dao.members(owner, room).associateBy { it.characterId }
+            dao.updateRoom(owner, room, cleanName, existing.mode, now)
+            dao.deleteMembers(owner, room)
+            dao.insertMembers(
+                ids.mapIndexed { position, characterId ->
+                    val kept = previous[characterId]
+                    GroupMemberEntity(
+                        roomId = room,
+                        userId = owner,
+                        characterId = characterId,
+                        // New members start after everything already said; kept members keep their barrier.
+                        joinedAfterSeq = kept?.joinedAfterSeq ?: maxSeq,
+                        joinedAt = kept?.joinedAt ?: now,
+                        position = position
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun delete(userId: String, roomId: String) {
+        val owner = userId.trim()
+        val room = roomId.trim()
+        if (owner.isEmpty() || room.isEmpty()) return
+        database.withTransaction {
+            if (dao.findRoom(owner, room) == null) return@withTransaction
+            dao.deleteLines(owner, room)
+            dao.deleteMembers(owner, room)
+            dao.deleteRoom(owner, room)
+        }
+    }
+
+    suspend fun append(
+        userId: String,
+        roomId: String,
+        senderId: String?,
+        senderName: String,
+        text: String
+    ): GroupLine {
+        val owner = requireOwner(userId)
+        val room = roomId.trim()
+        require(room.isNotEmpty()) { "群聊不存在" }
+        require(text.isNotBlank()) { "消息不能为空" }
+        val speakerId = senderId?.trim()
+        val speakerName = senderName.trim().ifBlank { if (speakerId == null) "用户" else "成员" }
+        val now = System.currentTimeMillis()
+        return database.withTransaction {
+            dao.findRoom(owner, room) ?: throw IllegalArgumentException("群聊不存在")
+            if (speakerId != null) require(dao.member(owner, room, speakerId) != null) { "角色已不在群中" }
+            val entity = GroupLineEntity(
+                id = UUID.randomUUID().toString(),
+                seq = dao.maxSeq(owner, room) + 1L,
+                roomId = room,
+                userId = owner,
+                senderId = speakerId,
+                senderName = speakerName,
+                text = text,
+                createdAt = now,
+                remembered = false
+            )
+            dao.insertLine(entity)
+            dao.touchRoom(owner, room, now)
+            entity.toDomain()
+        }
+    }
+
+    /** Recompute from current membership, so deletion or rejoining revokes the signal immediately. */
+    suspend fun recentActivity(userId: String, characterId: String, now: Long): RecentActivity? = database.withTransaction {
+        val owner = requireOwner(userId)
+        val since = now - RecentActivity.WINDOW_MS
+        val byRoom = mutableMapOf<String, RecentActivity>()
+        var latest: RecentActivity? = null
+        var cursor: OwnActivityLine? = null
+        val pageSize = 64
+        do {
+            val page = dao.recentOwnLines(owner, characterId, since, now,
+                cursor?.createdAt ?: since, cursor?.seq ?: 0L, cursor?.roomId.orEmpty(), pageSize)
+            for (row in page) {
+                val next = RecentActivity.fromReply(row.text, row.createdAt) ?: continue
+                val state = byRoom[row.roomId]?.advance(next) ?: next
+                byRoom[row.roomId] = state
+                if (latest == null || state.updatedAt >= latest.updatedAt) latest = state
+            }
+            cursor = page.lastOrNull()
+        } while (page.size == pageSize)
+        latest
+    }
+
+    suspend fun remember(userId: String, roomId: String, lineId: String, enabled: Boolean) {
+        val owner = userId.trim()
+        val room = roomId.trim()
+        val line = lineId.trim()
+        if (owner.isEmpty() || room.isEmpty() || line.isEmpty()) return
+        database.withTransaction {
+            if (dao.findRoom(owner, room) == null) return@withTransaction
+            dao.setRemembered(owner, room, line, enabled)
+        }
+    }
+
+    /**
+     * Visible shared memories plus recent lines for one current member, bounded,
+     * de-duplicated and ordered old to new.
+     */
+    suspend fun context(userId: String, roomId: String, characterId: String): List<GroupLine> {
+        val owner = userId.trim()
+        val room = roomId.trim()
+        val member = characterId.trim()
+        if (owner.isEmpty() || room.isEmpty() || member.isEmpty()) return emptyList()
+        return database.withTransaction {
+            dao.findRoom(owner, room) ?: return@withTransaction emptyList()
+            val membership = dao.member(owner, room, member) ?: return@withTransaction emptyList()
+            val remembered = dao.visibleRememberedLines(
+                owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_REMEMBERED_LIMIT
+            )
+            val recent = dao.visibleRecentLines(
+                owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_RECENT_LIMIT
+            )
+            (remembered + recent)
+                .associateBy { it.id }
+                .values
+                .sortedBy { it.seq }
+                .map { it.toDomain() }
+        }
+    }
+
+    /**
+     * Source-labelled text from explicitly remembered lines in daily (CHAT)
+     * groups the character still belongs to and was present for. Story and
+     * roleplay groups are ignored; other accounts and private chats are never read.
+     */
+    suspend fun privateMemories(userId: String, characterId: String): String {
+        val owner = userId.trim()
+        val member = characterId.trim()
+        if (owner.isEmpty() || member.isEmpty()) return ""
+        val rows = dao.privateMemoryRows(
+            owner, member, GroupMode.CHAT.name, GroupRules.PRIVATE_MEMORY_LINE_LIMIT
+        )
+        if (rows.isEmpty()) return ""
+        val seen = HashSet<String>()
+        // Rows arrive newest first: keep the newest whole entries that fit, drop older ones.
+        val kept = ArrayList<String>()
+        val max = GroupRules.PRIVATE_MEMORY_MAX_CHARS
+        var used = 0
+        for (row in rows) {
+            if (row.text.isBlank() || !seen.add(row.lineId)) continue
+            val speaker = row.senderName.trim().ifBlank {
+                if (row.senderId == null) "用户" else "成员"
+            }
+            val entry = "群聊「${row.roomName.trim()}」· $speaker：${row.text.trim()}"
+            if (kept.isEmpty() && entry.length > max) {
+                kept += truncate(entry, max)
+                break
+            }
+            val cost = entry.length + if (kept.isEmpty()) 0 else 1
+            if (used + cost > max) break
+            kept += entry
+            used += cost
+        }
+        return kept.asReversed().joinToString("\n")
+    }
+
+    /** Snapshot of one account's rooms for backup. Never reads another account. */
+    suspend fun export(userId: String): List<ExportGroup> {
+        val owner = requireOwner(userId)
+        return database.withTransaction {
+            dao.roomsOnce(owner).map { room ->
+                val members = dao.members(owner, room.id)
+                val lines = dao.allLines(owner, room.id)
+                ExportGroup(
+                    id = room.id,
+                    userId = room.userId,
+                    name = room.name,
+                    mode = room.mode,
+                    createdAt = room.createdAt,
+                    updatedAt = room.updatedAt,
+                    members = members.map {
+                        ExportGroupMember(
+                            characterId = it.characterId,
+                            joinedAfterSeq = it.joinedAfterSeq,
+                            joinedAt = it.joinedAt
+                        )
+                    },
+                    lines = lines.map {
+                        ExportGroupLine(
+                            id = it.id,
+                            seq = it.seq,
+                            senderId = it.senderId,
+                            senderName = it.senderName,
+                            text = it.text,
+                            createdAt = it.createdAt,
+                            remembered = it.remembered
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * Imports validated backup groups under the current account. Existing rooms
+     * owned by this account are skipped; rooms owned by another account fail the
+     * surrounding restore transaction instead of being overwritten.
+     */
+    suspend fun import(userId: String, groups: List<ExportGroup>): Int {
+        val owner = requireOwner(userId)
+        if (groups.isEmpty()) return 0
+        return database.withTransaction {
+            var imported = 0
+            for (group in groups) {
+                val roomId = group.id.trim()
+                require(roomId.isNotEmpty()) { "群聊缺少 ID" }
+                val name = GroupRules.validName(group.name)
+                GroupRules.validMemberIds(group.members.map { it.characterId }, restoring = true)
+                val mode = GroupRules.validMode(group.mode)
+                require(group.members.all { it.joinedAfterSeq >= 0L && it.joinedAt >= 0L }) {
+                    "群成员时间无效"
+                }
+                val lineIds = group.lines.map { it.id.trim() }
+                require(lineIds.all { it.isNotBlank() } && lineIds.size == lineIds.toSet().size) {
+                    "群消息 ID 无效"
+                }
+                require(group.lines.all { line ->
+                    line.senderId == null || line.senderId.isNotBlank()
+                }) { "群消息发送者无效" }
+                val seqs = group.lines.map { it.seq }
+                require(seqs.all { it > 0L } && seqs.size == seqs.toSet().size) { "群消息序号无效" }
+                require(group.lines.all { it.text.isNotBlank() && it.createdAt >= 0L }) {
+                    "群消息内容无效"
+                }
+
+                val existing = dao.findRoomAnyOwner(roomId)
+                if (existing != null) {
+                    if (existing.userId == owner) continue
+                    throw IllegalArgumentException("群聊属于其他账户，已拒绝覆盖")
+                }
+                // Line ids are global primary keys; a collision with another room aborts the
+                // surrounding restore transaction instead of silently dropping lines.
+
+                val now = System.currentTimeMillis()
+                val createdAt = group.createdAt.takeIf { it > 0L } ?: now
+                val updatedAt = group.updatedAt.takeIf { it > 0L } ?: createdAt
+                dao.insertRoom(
+                    GroupRoomEntity(
+                        id = roomId,
+                        userId = owner,
+                        name = name,
+                        mode = mode.name,
+                        createdAt = createdAt,
+                        updatedAt = updatedAt
+                    )
+                )
+                dao.insertMembers(
+                    group.members.mapIndexed { position, member ->
+                        GroupMemberEntity(
+                            roomId = roomId,
+                            userId = owner,
+                            characterId = member.characterId.trim(),
+                            joinedAfterSeq = member.joinedAfterSeq,
+                            joinedAt = member.joinedAt.takeIf { it > 0L } ?: createdAt,
+                            position = position
+                        )
+                    }
+                )
+                if (group.lines.isNotEmpty()) {
+                    dao.insertLines(
+                        group.lines.map { line ->
+                            GroupLineEntity(
+                                id = line.id.trim(),
+                                seq = line.seq,
+                                roomId = roomId,
+                                userId = owner,
+                                senderId = line.senderId?.trim()?.takeIf { it.isNotEmpty() },
+                                senderName = line.senderName.trim()
+                                    .ifBlank { if (line.senderId == null) "用户" else "成员" },
+                                text = line.text,
+                                createdAt = line.createdAt,
+                                remembered = line.remembered
+                            )
+                        }
+                    )
+                }
+                imported++
+            }
+            imported
+        }
+    }
+
+    private fun requireOwner(userId: String): String {
+        val owner = userId.trim()
+        require(owner.isNotEmpty()) { "用户标识无效" }
+        return owner
+    }
+
+    private fun GroupLineEntity.toDomain() = GroupLine(
+        id = id,
+        senderId = senderId,
+        senderName = senderName,
+        text = text,
+        createdAt = createdAt,
+        remembered = remembered
+    )
+
+    private fun truncate(text: String, max: Int): String {
+        if (max <= 0) return ""
+        if (text.length <= max) return text
+        if (max == 1) return "…"
+        var end = max - 1
+        if (end > 0 && Character.isHighSurrogate(text[end - 1])) end--
+        return text.substring(0, end) + "…"
+    }
+}

@@ -103,7 +103,8 @@ class BackupRestoreUseCase @Inject constructor(
             memoriesImported = imported.memoriesImported,
             skipped = imported.messagesSkipped + imported.charactersSkipped,
             rebound = imported.ownerRebound,
-            safetySnapshotId = safetySnapshotId
+            safetySnapshotId = safetySnapshotId,
+            groupsImported = imported.groupsImported
         )
     }
 
@@ -227,7 +228,8 @@ sealed interface RestoreOutcome {
         val memoriesImported: Int,
         val skipped: Int,
         val rebound: Boolean,
-        val safetySnapshotId: String?
+        val safetySnapshotId: String?,
+        val groupsImported: Int = 0
     ) : RestoreOutcome
 
     data class Failure(val message: String) : RestoreOutcome

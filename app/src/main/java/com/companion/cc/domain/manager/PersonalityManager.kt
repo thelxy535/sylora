@@ -13,9 +13,6 @@ import com.companion.cc.domain.model.PersonalityConfig
 import com.companion.cc.domain.model.Prompts
 import com.companion.cc.domain.model.Relationship
 import com.companion.cc.domain.model.SpeakingStyle
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,7 +32,6 @@ import javax.inject.Singleton
 @Singleton
 class PersonalityManager @Inject constructor(
     private val configLoader: CompanionConfigLoader,
-    private val timeContextManager: TimeContextManager,
     private val eventTracker: EventTracker
 ) {
     // Resolver 缓存的配置（由 ChatViewModel 在 setCharacter 时填充）
@@ -138,22 +134,9 @@ class PersonalityManager @Inject constructor(
         parts.add(config.prompts.system)
         parts.add("")
 
-        // 2. 当前日期时间
-        parts.add(getCurrentDateTime())
-        parts.add("")
-
-        // 3. 真实感知上下文（时间、事件、用户状态）
+        // CharacterReplyAssembler owns the clock and the gap since the last completed exchange.
         try {
-            val timeContext = timeContextManager.getTimeContext(userId, companionId)
             val eventContext = eventTracker.getEventContext(userId, companionId)
-
-            parts.add("## 时间上下文")
-            parts.add("- 当前时间段：${timeContext.timePeriod.displayName}")
-            if (timeContext.lastInteractionTime != null) {
-                parts.add("- ${timeContext.toHumanReadable()}")
-            }
-            parts.add("")
-
             parts.add("## 用户状态")
             parts.add("- ${eventContext.messageRhythm.toHumanReadable()}")
             parts.add("- 急迫程度：${eventContext.userState.urgencyLevel.displayName}")
@@ -326,35 +309,6 @@ class PersonalityManager @Inject constructor(
         return "你是一个AI助手。"
     }
 
-    /**
-     * 获取当前日期时间信息
-     * @return 格式化的日期时间字符串
-     */
-    private fun getCurrentDateTime(): String {
-        val now = LocalDateTime.now()
-
-        // 日期格式：2024年8月14日 星期三
-        val dateFormatter = DateTimeFormatter.ofPattern("yyyy年MM月dd日 EEEE", Locale.CHINA)
-        val dateStr = now.format(dateFormatter)
-
-        // 时间格式：22:30:45
-        val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
-        val timeStr = now.format(timeFormatter)
-
-        // 时段判断
-        val period = when (now.hour) {
-            in 0..5 -> "凌晨"
-            in 6..8 -> "早上"
-            in 9..11 -> "上午"
-            in 12..13 -> "中午"
-            in 14..17 -> "下午"
-            in 18..19 -> "傍晚"
-            in 20..23 -> "晚上"
-            else -> "夜间"
-        }
-
-        return "## 当前时间\n现在是：$dateStr $period $timeStr"
-    }
 }
 
 /**

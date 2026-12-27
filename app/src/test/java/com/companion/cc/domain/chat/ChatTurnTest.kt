@@ -39,6 +39,15 @@ class ChatTurnTest {
         assertEquals("[引用你的消息：周末去哪里？]\n这里\n[图片中看到的内容：公园]\n下午", context.single()["content"])
     }
 
+    @Test fun sharedMemoriesKeepRecentEntriesButNeverDisplaceThePrivateQuestion() {
+        val memories = "群聊「周末」· 小璨：" + "旧".repeat(700) + "\n群聊「周末」· 白夜：最新的约定"
+        fun request(body: String) = requestHistory(emptyList(), listOf(input("a", body, 1)), emptyList(),
+            emptySet(), memories).single().getValue("content")
+        assertTrue(request("我们约在哪？").contains("白夜：最新的约定"))
+        val longQuestion = "问".repeat(2700) + "最后的问题"
+        assertEquals(longQuestion, request(longQuestion))
+    }
+
     @Test fun unequalInputsThatFitAreKeptInFull() {
         val rows = listOf(input("a", "字".repeat(2100) + "周六", 1), input("b", "还是周日", 2))
         val body = requestHistory(emptyList(), rows, emptyList(), emptySet()).single().getValue("content")

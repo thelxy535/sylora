@@ -10,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 
@@ -18,7 +20,9 @@ class ExportDataUseCaseTest {
     private val settings = mock<SettingsManager>()
     private val characters = mock<com.companion.cc.domain.repository.CustomCharacterRepository>()
     private val memoryCapsules = mock<com.companion.cc.data.local.repository.MemoryCapsuleV2Builder>()
-    private val useCase = ExportDataUseCase(repository, settings, characters, memoryCapsules)
+    private val useCase = ExportDataUseCase(repository, settings, characters, memoryCapsules, mock {
+        onBlocking { export(any()) } doReturn emptyList()
+    })
 
     @Test
     fun exportIncludesFormalMemoryForEveryMessageCompanion() = runTest {

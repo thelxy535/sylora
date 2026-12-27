@@ -40,6 +40,23 @@ class CompanionLifeTest {
         assertEquals(before.lastInteractionAt, nextDay.lastInteractionAt)
     }
 
+    @Test fun `a fresh group plan takes precedence over private routine on local and cloud turns`() = runTest {
+        val now = System.currentTimeMillis()
+        val inner = mock<InnerStateRepository>()
+        whenever(inner.load("u", "c")).thenReturn(InnerState(lastInteractionAt = now - 3 * 3_600_000L,
+            currentActivity = "整理衣柜", scene = "卧室"))
+        val messages = mock<MessageRepository>()
+        whenever(messages.getLatestMessagesOnce("u", "c", 6)).thenReturn(emptyList())
+        val assembler = CharacterReplyAssembler(mock(), EmotionalEngine(), mock(), CharacterBookEngine(), messages, mock(), inner, mock(), mock())
+        val plan = requireNotNull(RecentActivity.fromReply("我准备去吃饭啦！口令是蓝鸟", now - 21_000))
+        for (local in listOf(true, false)) {
+            val prompt = assembler.assemble("角色", "u", "c", "现在干什么？", local = local, groupActivity = plan)
+            assertTrue("准备吃饭" in prompt && "不到一分钟" in prompt && "不能说已经完成" in prompt)
+            assertFalse(listOf("3 小时", "整理衣柜", "卧室", "蓝鸟", "这一生活日的小事").any { it in prompt })
+        }
+        verify(inner, never()).save(any(), any(), any())
+    }
+
     @Test fun `current user row and proactive messages do not hide the last completed chat or advance it`() = runTest {
         val now = System.currentTimeMillis()
         val last = Message("1", "u", "c", MessageRole.ASSISTANT, "晚安", now - 3 * 3_600_000L)

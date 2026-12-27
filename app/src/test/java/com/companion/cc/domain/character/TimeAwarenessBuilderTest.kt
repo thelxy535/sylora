@@ -1,7 +1,10 @@
 package com.companion.cc.domain.character
 
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
@@ -10,8 +13,8 @@ import java.time.ZoneId
 class TimeAwarenessBuilderTest {
     @Test fun `holiday follows local calendar without a previous conversation`() {
         val now = msOf(2026, 12, 25, 0, 1)
-        assertTrue(TimeAwarenessBuilder.build(now, null, null, null)!!.contains("圣诞节"))
-        assertNull(TimeAwarenessBuilder.build(now - 120_000, null, null, null))
+        assertTrue(TimeAwarenessBuilder.build(now, null, null, null).contains("圣诞节"))
+        assertFalse(TimeAwarenessBuilder.build(now - 120_000, null, null, null).contains("圣诞节"))
     }
 
     private fun msOf(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
@@ -21,7 +24,7 @@ class TimeAwarenessBuilderTest {
     fun `block contains current time weekday and chat gap`() {
         val now = msOf(2026, 9, 5, 21, 30) // 周六
         val block = TimeAwarenessBuilder.build(now, lastChatAtMs = now - 2 * 3_600_000L, commitment = null, commitmentDueAtMs = null)
-        assertTrue(block!!.contains("9月5日 周六 21:30"))
+        assertTrue(block.contains("9月5日 周六 21:30"))
         assertTrue(block.contains("2 小时"))
     }
 
@@ -43,7 +46,7 @@ class TimeAwarenessBuilderTest {
             commitmentDueAtMs = null
         )
 
-        assertTrue(block!!.contains("仍是同一段聊天"))
+        assertTrue(block.contains("仍是同一段聊天"))
     }
 
     @Test
@@ -55,15 +58,179 @@ class TimeAwarenessBuilderTest {
             commitment = "提醒用户早点睡",
             commitmentDueAtMs = now + 86_400_000L
         )
-        assertTrue(block!!.contains("提醒用户早点睡"))
+        assertTrue(block.contains("提醒用户早点睡"))
         assertTrue(block.contains("9月6日"))
     }
 
     @Test
-    fun `returns null when there is nothing to say`() {
+    fun `first turn and a future timestamp supply the clock but not an imaginary gap`() {
         val now = msOf(2026, 9, 5, 12, 0)
-        assertNull(TimeAwarenessBuilder.build(now, lastChatAtMs = null, commitment = null, commitmentDueAtMs = null))
-        // 刚聊过且无约定 → 只有当前时间一行也视为无增益？当前实现保留时间行
+        val first = TimeAwarenessBuilder.build(now, null, null, null)
+        assertTrue(first.contains("12:00:00"))
+        assertFalse(first.contains("上次"))
+        assertEquals(first, TimeAwarenessBuilder.build(now, now + 1, null, null))
+        assertTrue(TimeAwarenessBuilder.build(now, now - 59_999, null, null).contains("不到一分钟（59 秒）"))
+        assertTrue(TimeAwarenessBuilder.build(now, now - 60_000, null, null).contains("1 分钟"))
+    }
+
+    @Test fun `a future return is not a completed trip and protected streams release only validated replies`() = runTest {
+        val at = msOf(2026, 9, 5, 23, 59)
+        val plan = requireNotNull(RecentActivity.fromReply("我要去吃个饭了。", at))
+        for (reply in listOf("吃完饭再聊。", "我回去了再给你发消息。", "吃完了吗？", "我还没回去。")) {
+            assertEquals(null, RecentActivity.fromReply(reply, at))
+            assertEquals(listOf(reply), RecentActivity.checkedReply(plan, at + 59_999, flowOf(reply)).toList())
+        }
+        assertEquals(listOf("吃完了"), RecentActivity.checkedReply(plan, at + 60_000, flowOf("吃完", "了")).toList())
+        assertEquals(listOf("你好"), RecentActivity.checkedReply(plan, at + 20, flowOf("你", "好")).toList())
+        assertTrue("在路上" in requireNotNull(RecentActivity.fromReply("快到食堂了", at)).guidance(at))
+        assertTrue("正在吃饭" in requireNotNull(RecentActivity.fromReply("我才到食堂", at)).guidance(at))
+        assertTrue("看书" in requireNotNull(RecentActivity.fromReply("我准备看书然后去吃饭", at)).guidance(at))
+    }
+
+    @Test fun `compound plans keep companions and photography without exposing source text`() {
+        val at = msOf(2026, 9, 5, 12, 0)
+        val plan = requireNotNull(RecentActivity.fromReply("我和小麦准备去公园拍照然后回宿舍修图。", at))
+        val hint = plan.guidance(at + 20_000)
+        assertTrue("回家" in hint && "拍照" in hint)
+        assertTrue("同行者" in hint)
+        assertFalse(listOf("小麦", "公园", "宿舍", "修图").any(hint::contains))
+        assertEquals(null, RecentActivity.fromReply("也许和另一个人去拍照", at))
+        assertFalse(RecentActivity.fromReply("不去拍照", at)?.guidance(at).orEmpty().contains("拍照"))
+    }
+
+    @Test fun `checked replies reject elapsed-time and companion jumps without suppressing ordinary replies`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        val plan = requireNotNull(RecentActivity.fromReply("我们准备一起去拍照", at))
+        for (reply in listOf("拍完已经过去几个小时了。", "我回宿舍修图了。", "我们换成小雨陪我。", "拍完了。")) {
+            assertTrue(reply, runCatching {
+                RecentActivity.checkedReply(plan, at + 20_000, flowOf(reply)).toList()
+            }.exceptionOrNull() is ActivityConflict)
+        }
+        assertEquals(listOf("还在路上，刚走到公园。"), RecentActivity.checkedReply(
+            plan, at + 20_000, flowOf("还在路上，刚走到公园。")
+        ).toList())
+        assertEquals(listOf("拍完以后，我再发给你。"), RecentActivity.checkedReply(
+            plan, at + 20_000, flowOf("拍完以后，我再发给你。")
+        ).toList())
+    }
+
+    @Test fun `plans do not auto complete and a question or another person is not an activity`() = runTest {
+        val at = msOf(2026, 9, 5, 11, 59)
+        val completed = requireNotNull(RecentActivity.fromReply("我已经拍完，晚点回宿舍", at)).guidance(at)
+        assertTrue("已结束拍照" in completed && "回家" !in completed)
+        val progressing = requireNotNull(RecentActivity.fromReply("我和小暖还在去公园拍照的路上", at)).guidance(at + 10_000)
+        assertTrue("在路上" in progressing && "拍照" in progressing && "同行者" in progressing)
+        val plan = requireNotNull(RecentActivity.fromReply("我俩准备去食堂吃饭。", at))
+        assertTrue("准备吃饭" in plan.guidance(at + 59_999))
+        assertTrue("准备吃饭" in plan.guidance(at + 4 * 60_000))
+        assertTrue(plan.guidance(at + RecentActivity.WINDOW_MS).isEmpty())
+        assertTrue(plan.guidance(at - 1).isEmpty())
+        for (text in listOf("准备去吃饭？", "你准备去吃饭吗？", "他正在上课", "我明天准备去食堂", "我不想去吃饭")) {
+            assertEquals(null, RecentActivity.fromReply(text, at))
+        }
+        assertTrue("在路上" in requireNotNull(RecentActivity.fromReply("我在去食堂的路上", at)).guidance(at))
+        assertTrue("已结束吃饭" in requireNotNull(RecentActivity.fromReply("我吃完了。", at)).guidance(at))
+        assertTrue("正在拍照" in requireNotNull(RecentActivity.fromReply("我正在拍照片。", at)).guidance(at))
+        assertTrue("看书" in requireNotNull(RecentActivity.fromReply("我准备看书然后去吃饭", at)).guidance(at))
+        assertTrue("正在看书" in requireNotNull(RecentActivity.fromReply("[场景: 活动=正在看书]", at)).guidance(at))
+        val privateReply = "[动作: 拍完了，回宿舍修图]\n[场景: 地点=宿舍; 活动=修图]"
+        assertTrue(runCatching { RecentActivity.checkedReply(plan, at + 20_000, flowOf(privateReply)).toList() }
+            .exceptionOrNull() is ActivityConflict)
+        assertEquals(listOf("我还在路上，接着和她拍照。"), RecentActivity.checkedReply(
+            plan, at + 20_000, flowOf("我还在路上，接着和她拍照。")
+        ).toList())
+    }
+
+    @Test fun `future appointment and elapsed hours differ on both sides of one minute`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        val plan = requireNotNull(RecentActivity.fromReply("我和小麦准备去吃饭，顺路拍银杏。", at))
+        for (delay in listOf(59_999L, 60_000L, 60_001L)) {
+            for (reply in listOf("我们已经约好两个小时后再回来。", "昨天我们拍了四五个小时。", "刚拿到饭，晚点回宿舍修图。")) {
+                assertEquals("$delay: $reply", listOf(reply), RecentActivity.checkedReply(plan, at + delay, flowOf(reply)).toList())
+            }
+            for (reply in listOf("已经过去四五个小时了。", "一转眼四五小时都过去了。")) {
+                val seen = mutableListOf<String>()
+                assertTrue("$delay: $reply", runCatching {
+                    RecentActivity.checkedReply(plan, at + delay, flowOf("嗯，", reply)).toList(seen)
+                }.exceptionOrNull() is ActivityConflict)
+                assertTrue(seen.isEmpty())
+            }
+        }
+        assertEquals(listOf("好", "呀"), RecentActivity.checkedReply(plan, at + RecentActivity.WINDOW_MS, flowOf("好", "呀")).toList())
+    }
+
+    @Test fun `a roadside snapshot is incidental unless the meal was canceled`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        val departure = "我和小麦准备去吃饭。"
+        val photo = "我拍了一张路边的银杏。"
+        val plan = requireNotNull(RecentActivity.fromReply(departure, at))
+        val taken = requireNotNull(RecentActivity.fromReply(photo, at + 15_000))
+        assertEquals(listOf(photo), RecentActivity.checkedReply(plan, taken.updatedAt, flowOf(photo)).toList())
+        for (progress in listOf(plan.advance(taken), requireNotNull(RecentActivity.fromReply(departure + photo, at)))) {
+            val hint = progress.guidance(at + 25_000)
+            assertEquals(at, progress.at)
+            assertTrue(hint, "25 秒前" in hint && "吃饭" in hint && "同行者" in hint && "已经拍过照片" in hint)
+            assertFalse(hint, listOf("小麦", "银杏", "路边").any(hint::contains))
+        }
+        val cancel = requireNotNull(RecentActivity.fromReply("我不吃饭了。", at + 8_000))
+        val changed = plan.advance(cancel).advance(taken)
+        assertEquals(taken.at, changed.at)
+        assertTrue("正在拍照" in changed.guidance(at + 25_000) && "同行者" !in changed.guidance(at + 25_000))
+        val newPlan = requireNotNull(RecentActivity.fromReply("我准备看书。", at + 10_000))
+        assertEquals(newPlan.at, plan.advance(newPlan).at)
+    }
+
+    @Test fun `public progress has a floor but old forwarded and indoor photos do not prove departure`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        val plan = requireNotNull(RecentActivity.fromReply("我和小麦准备去吃饭。", at))
+        fun update(text: String) = RecentActivity.fromReply(text, at + 9_000)?.let(plan::advance) ?: plan
+        for (prior in listOf(plan, update("我昨天拍了一张路边的银杏。"), update("我转发了一张路边的银杏。"),
+            update("我在窗边拍了一张路边的银杏。"), update("我拍了一张窗外路边的银杏。"))) {
+            assertFalse("你已经在途中" in prior.guidance(at + 10_000))
+            for (bad in listOf("我还没出门。", "我刚准备去吃饭。", "我已经拿到饭了。")) {
+                assertTrue(bad, runCatching { RecentActivity.checkedReply(prior, at + 10_000, flowOf(bad), publicTurn = true).toList() }.exceptionOrNull() is ActivityConflict)
+            }
+            for (ok in listOf("想吃面还是米饭？", "我在排队呢。", "我得看看今天有什么菜。", "计划有变，不吃饭了。")) {
+                assertEquals(ok, listOf(ok), RecentActivity.checkedReply(prior, at + 10_000, flowOf(ok), publicTurn = true).toList())
+            }
+        }
+        val seenOutside = update("我拍了一张路边的银杏。")
+        assertTrue("你已经在途中" in seenOutside.guidance(at + 10_000))
+        val correction = "我刚才说错了，其实还没出门。"
+        assertEquals(listOf(correction), RecentActivity.checkedReply(seenOutside, at + 12_000, flowOf(correction), publicTurn = true).toList())
+        val corrected = seenOutside.advance(requireNotNull(RecentActivity.fromReply(correction, at + 12_000))).guidance(at + 13_000)
+        assertTrue("吃饭" in corrected && "同行者" in corrected && "你已经在途中" !in corrected)
+    }
+
+    @Test fun `a whole round trip cannot become plausible one millisecond after a minute`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        val plan = requireNotNull(RecentActivity.fromReply("我们准备出门去食堂吃饭。", at))
+        for (delay in listOf(59_999L, 60_000L, 60_001L, 90_000L)) {
+            for (bad in listOf("吃完饭回宿舍修图了。", "饭吃完了，我回到宿舍，正在修图。")) {
+                val seen = mutableListOf<String>()
+                assertTrue("$delay $bad", runCatching { RecentActivity.checkedReply(plan, at + delay, flowOf("嗯。", bad)).toList(seen) }.exceptionOrNull() is ActivityConflict)
+                assertTrue(seen.isEmpty())
+            }
+            for (ok in listOf("我改变主意了，不吃饭了。", "我顺手拍了一张。", "吃完以后再回宿舍修图。")) {
+                assertEquals(listOf(ok), RecentActivity.checkedReply(plan, at + delay, flowOf(ok)).toList())
+            }
+        }
+        val later = "吃完饭，回宿舍修图了。"
+        assertEquals(listOf(later), RecentActivity.checkedReply(plan, at + 12 * 60_000, flowOf(later)).toList())
+    }
+
+    @Test fun `a short outing permits individual photographs and meal progress but not returning to edit`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        val plan = requireNotNull(RecentActivity.fromReply("我们准备去食堂吃饭然后拍银杏。", at))
+        val queue = plan.advance(requireNotNull(RecentActivity.fromReply("我在排队。", at + 20_000)))
+        val hint = queue.guidance(at + 45_000)
+        assertTrue("45 秒前" in hint && "正在吃饭" in hint && "拍照" in hint && "同行者" in hint)
+        for (reply in listOf("我刚拿到饭。", "顺路拍了两张。", "我换了镜头。", "拍完一张啦。", "还没回宿舍。")) {
+            assertEquals(reply, listOf(reply), RecentActivity.checkedReply(queue, at + 45_000, flowOf(reply)).toList())
+        }
+        for (reply in listOf("吃完了。", "[场景: 房间=卧室; 活动=修图]", "我们改跟另一个人一起去了。")) {
+            assertTrue(reply, runCatching { RecentActivity.checkedReply(queue, at + 45_000, flowOf(reply)).toList() }.exceptionOrNull() is ActivityConflict)
+        }
     }
 
     @Test
@@ -75,7 +242,6 @@ class TimeAwarenessBuilderTest {
             commitment = "过期约定",
             commitmentDueAtMs = now - 1000L
         )
-        // 只有当前时间一行 → 不产生区块
-        assertNull(block)
+        assertFalse(block.contains("过期约定"))
     }
 }

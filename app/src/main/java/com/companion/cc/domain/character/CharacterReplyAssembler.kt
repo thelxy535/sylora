@@ -52,7 +52,8 @@ class CharacterReplyAssembler @Inject constructor(
         includeTemperament: Boolean = true,
         onTrace: ((String) -> Unit)? = null,
         onRetrievalError: ((Throwable) -> Unit)? = null,
-        local: Boolean = false
+        local: Boolean = false,
+        groupActivity: RecentActivity? = null
     ): String {
         val scope = MemoryScopeKey.forCharacter(userId, companionId)
         val sb = StringBuilder(baseSystem)
@@ -75,14 +76,15 @@ class CharacterReplyAssembler @Inject constructor(
         } catch (_: Exception) {
             null
         } else null
-        val lastChatAt = previousState.lastInteractionAt.takeIf { it > 0 } ?: lastReply?.timestamp
-        val gap = lastChatAt?.let { (nowMs - it).coerceAtLeast(0L) }
-        val continuing = gap != null && gap < 30 * 60_000L
+        val lastChatAt = maxOf(previousState.lastInteractionAt, lastReply?.timestamp ?: 0L).takeIf { it in 1..nowMs }
+        val gap = lastChatAt?.let { nowMs - it }
+        val continuing = gap != null && gap < RecentActivity.WINDOW_MS
+        val activity = groupActivity?.takeIf { nowMs - it.at in 0 until RecentActivity.WINDOW_MS }
         val advanced = CompanionMindEngine.advance(
             previousState, emotion, rhythm, now.hour + now.minute / 60.0, gap ?: 0L
         )
         // Preserve the saved scene, but don't describe an old pose as happening right now.
-        val mind = if (continuing) advanced.state else advanced.state.copy(
+        val mind = if (continuing && activity == null) advanced.state else advanced.state.copy(
             scene = "", currentActivity = "", recentAction = "", physicalScene = null, lastInteractionMeaning = ""
         )
 
@@ -129,18 +131,21 @@ class CharacterReplyAssembler @Inject constructor(
         }
 
         // 3) 时间感知（V9PM 深度③）：当前时间、距上次聊天、未完成的约定
-        runCatching {
-            val openCommitment = if (recalledPromises.isEmpty()) null else
-                commitmentRepository.forCharacter(userId, companionId).asSequence()
-                    .filter { it.status == "ACTIVE" && it.dueAt > nowMs && it.promise in recalledPromises }
-                    .minByOrNull { it.dueAt }
-            TimeAwarenessBuilder.build(
-                nowMs = nowMs,
-                lastChatAtMs = lastChatAt,
-                commitment = openCommitment?.promise,
-                commitmentDueAtMs = openCommitment?.dueAt
-            )?.let { sb.append(it) }
+        val openCommitment = if (recalledPromises.isEmpty()) null else try {
+            commitmentRepository.forCharacter(userId, companionId).asSequence()
+                .filter { it.status == "ACTIVE" && it.dueAt > nowMs && it.promise in recalledPromises }
+                .minByOrNull { it.dueAt }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
+        sb.append(TimeAwarenessBuilder.build(
+            nowMs = nowMs,
+            lastChatAtMs = maxOf(lastChatAt ?: 0L, activity?.at ?: 0L),
+            commitment = openCommitment?.promise,
+            commitmentDueAtMs = openCommitment?.dueAt
+        ))
 
         // 4) 角色自己的连续状态：只注入有内容的部分，避免把角色变成任务清单。
         val interests = customCharacter?.lifeInterests() ?: when (companionId) {
@@ -150,7 +155,7 @@ class CharacterReplyAssembler @Inject constructor(
         val life = CompanionLife(mind.relationshipStage, rhythm, interests)
         sb.append("\n").append(life.guidance(now, continuing = true))
         if (customCharacter == null) sb.append("\n").append(SpeechMannerGuidance.builtIn(companionId))
-        if (includeTemperament) {
+        if (includeTemperament && activity == null) {
             val state = mind
             val physical = state.effectiveSceneState()
             val summary = CompanionTimeline.project(companionId, life, now, state, gap ?: Long.MAX_VALUE)
@@ -239,6 +244,7 @@ class CharacterReplyAssembler @Inject constructor(
             sb.append("\n\n").append(it)
         }
 
+        activity?.let { sb.append(it.guidance(nowMs)) }
         return sb.toString()
     }
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -71,6 +72,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun ImmersiveHomeScreen(
     onOpenModels: () -> Unit,
+    onGroups: () -> Unit,
     onCompanionSelected: (String) -> Unit,
     onCustomCharacterSelected: (String) -> Unit = {},
     onNavigateToCharacterList: () -> Unit = {},
@@ -101,7 +103,7 @@ fun ImmersiveHomeScreen(
     }
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint.copy(alpha = .055f), Color.Transparent)))
         .padding(top = 48.dp).wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth()) {
-        HomeHeader(query, onQuery = { query = it }, onNewChat = onNavigateToCharacterList)
+        HomeHeader(query, onQuery = { query = it }, onNewChat = onNavigateToCharacterList, onGroups = onGroups)
         when (val state = uiState) {
             HomeUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -146,7 +148,7 @@ fun ImmersiveHomeScreen(
 }
 
 @Composable
-private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: () -> Unit) {
+private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: () -> Unit, onGroups: () -> Unit) {
     val ink = LocalVisualTheme.current.tokens.contentPrimary
     Row(
         Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 24.dp, end = 16.dp),
@@ -171,8 +173,9 @@ private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: ()
                 fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
-            V9PMIconButton(Icons.Outlined.Search, "搜索", { onQuery("") }, size = 48.dp)
-            V9PMIconButton(Icons.Outlined.Add, "选择角色开始对话", onNewChat, size = 48.dp, iconSize = 22.dp)
+            V9PMIconButton(Icons.Outlined.Search, "搜索", { onQuery("") })
+            V9PMIconButton(Icons.Outlined.Groups, "群聊与故事", onGroups, iconSize = 24.dp)
+            V9PMIconButton(Icons.Outlined.Add, "选择角色开始对话", onNewChat)
         } else {
             val focus = remember { FocusRequester() }
             val focusManager = LocalFocusManager.current

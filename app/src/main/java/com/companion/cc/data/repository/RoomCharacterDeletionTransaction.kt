@@ -45,6 +45,9 @@ class RoomCharacterDeletionTransaction @Inject constructor(
             database.memoryRetrievalDao().deleteTracesByScope(memoryScope)
             database.memorySourceDao().deleteByScope(memoryScope)
             database.memoryNodeDao().deleteByScope(memoryScope)
+            // Group chats must not keep a deleted character reachable or quote them as memory.
+            database.groupDao().deleteLinesBySender(userId, characterId)
+            database.groupDao().deleteMembershipsByCharacter(userId, characterId)
 
             check(database.customCharacterDao().deleteForUser(characterId, userId) == 1) {
                 "Character was deleted or ownership changed"

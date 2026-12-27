@@ -3,6 +3,8 @@ package com.companion.cc.ui.chat
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.localBase
 import com.companion.cc.domain.character.CharacterPromptResolver
+import com.companion.cc.domain.character.CharacterReplyAssembler
+import com.companion.cc.domain.character.RecentActivity
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.CharacterPromptSource
 import com.companion.cc.domain.character.UnknownCharacterException
@@ -43,6 +45,7 @@ class ChatViewModelResolverTest {
     private lateinit var viewModel: ChatViewModel
     private lateinit var emotionEngine: com.companion.cc.domain.engine.EmotionalEngine
     private lateinit var characterPromptResolver: CharacterPromptResolver
+    private lateinit var replyAssembler: CharacterReplyAssembler
     private lateinit var personalityManager: PersonalityManager
     private lateinit var memoryLayerManager: MemoryLayerManager
     private lateinit var characterCatalog: CharacterCatalog
@@ -53,6 +56,7 @@ class ChatViewModelResolverTest {
     private lateinit var typingStateManager: TypingStateManager
     private lateinit var applicationScope: TestScope
     private lateinit var history: com.companion.cc.data.repository.ChatHistoryRepository
+    private lateinit var groups: com.companion.cc.data.group.GroupStore
     private lateinit var settings: com.companion.cc.data.local.SettingsManager
     private val account = MutableStateFlow("test-user-123")
     private val observed = MutableStateFlow<List<Message>>(emptyList())
@@ -99,6 +103,7 @@ class ChatViewModelResolverTest {
         whenever(mockSettingsManager.userAvatarFlow).thenReturn(flowOf(null))
         whenever(mockSettingsManager.getCompanionAvatarFlow(any())).thenReturn(flowOf(null))
 
+        groups = mock { onBlocking { privateMemories(any(), any()) } doReturn "" }
         viewModel = ChatViewModel(
             getMessagesUseCase = mock {
                 on { invoke(any(), any()) } doReturn observed
@@ -107,6 +112,7 @@ class ChatViewModelResolverTest {
             detectEmotionUseCase = mock(),
             messageRepository = messageRepository,
             history = history,
+            groups = groups,
             memoryManagementUseCase = mock(),
             memoryRepository = mock(),
             captureSettings = mock(),
@@ -164,15 +170,15 @@ class ChatViewModelResolverTest {
             },
             characterPromptResolver = characterPromptResolver,
             typingStateManager = typingStateManager,
-            characterReplyAssembler = mock {
+            characterReplyAssembler = mock<CharacterReplyAssembler> {
                 // 保持旧语义：透传角色 system prompt；若有 onTrace 则回调，模拟真实召回后上报
-                onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any()) } doAnswer { invocation ->
+                onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any(), anyOrNull()) } doAnswer { invocation ->
                     val base = invocation.getArgument<String>(0)
                     val onTrace = invocation.getArgument<(String) -> Unit>(5)
                     onTrace("trace-1")
                     base
                 }
-            },
+            }.also { replyAssembler = it },
             innerStateRepository = mock {
                 onBlocking { load(any(), any()) } doReturn com.companion.cc.domain.character.InnerState(relationshipStage = "初识")
             },
@@ -185,7 +191,7 @@ class ChatViewModelResolverTest {
     /** 供"召回失败"场景使用：让 mock 组装器触发 onRetrievalError。 */
     private fun installFailingRetrievalAssembler() {
         val failingAssembler = mock<com.companion.cc.domain.character.CharacterReplyAssembler> {
-            onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any()) } doAnswer { invocation ->
+            onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any(), anyOrNull()) } doAnswer { invocation ->
                 val base = invocation.getArgument<String>(0)
                 val onRetrievalError = invocation.getArgument<(Throwable) -> Unit>(6)
                 onRetrievalError(IllegalStateException("retrieval unavailable"))
@@ -772,6 +778,81 @@ class ChatViewModelResolverTest {
         assertTrue(viewModel.searchResults.value.isEmpty())
     }
 
+    @Test fun `immediate switch from group rejects a conflicting status before it reaches private history`() = runTest(testDispatcher) {
+        prepareGeneration()
+        val plan = RecentActivity.fromReply("准备去食堂吃饭", System.currentTimeMillis() - 15_000)
+        whenever(groups.recentActivity(eq(testUserId), eq(testCharacterId), any())).thenReturn(plan)
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(
+            flowOf("我正在", "健身。"), flowOf("我还在去食堂的路上。"))
+        viewModel.sendMessage(testCharacterId, "你现在在干什么？")
+        advanceUntilIdle()
+        verify(streamSendMessageUseCase, times(1)).invoke(any(), any(), any(), any(), any())
+        verify(messageRepository, never()).saveMessage(argThat { role == MessageRole.ASSISTANT })
+        assertTrue(viewModel.error.value?.userMessage.orEmpty().contains("活动进度冲突"))
+        viewModel.retryLastMessage()
+        advanceUntilIdle()
+        val saved = argumentCaptor<Message>()
+        verify(messageRepository, times(2)).saveMessage(saved.capture())
+        assertEquals(listOf("你现在在干什么？", "我还在去食堂的路上。"), saved.allValues.map { it.content })
+    }
+
+    @Test fun `non status followup checks continuation from the speakers later private action`() = runTest(testDispatcher) {
+        prepareGeneration()
+        val at = System.currentTimeMillis() - 40_000
+        val plan = requireNotNull(RecentActivity.fromReply("我们准备去食堂吃饭然后拍银杏。", at))
+            .advance(requireNotNull(RecentActivity.fromReply("我在去食堂的路上。", at + 10_000)))
+        whenever(groups.recentActivity(eq(testUserId), eq(testCharacterId), any())).thenReturn(plan)
+        val stale = Message("stale", testUserId, testCharacterId, MessageRole.ASSISTANT, "我正在上课。", at + 5_000)
+        val queue = stale.copy(id = "queue", timestamp = at + 20_000, content = "好呀。", action = "我在排队。")
+        whenever(messageRepository.getLatestMessagesOnce(testUserId, testCharacterId, 100)).thenReturn(listOf(
+            stale, stale.copy(id = "tie", timestamp = plan.updatedAt), queue,
+            stale.copy(id = "user", timestamp = at + 21_000, role = MessageRole.USER),
+            stale.copy(id = "proactive", timestamp = at + 22_000, origin = "proactive"),
+            stale.copy(id = "ack", timestamp = at + 23_000, content = "嗯。")
+        ))
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(flowOf("一转眼", "四五小时都过去了。"))
+        viewModel.sendMessage(testCharacterId, "讲个笑话吧。")
+        advanceUntilIdle()
+
+        val projection = argumentCaptor<RecentActivity>()
+        verify(replyAssembler).assemble(any(), any(), any(), any(), any(), any(), any(), any(), projection.capture())
+        val state = projection.firstValue
+        assertEquals(at, state.at)
+        assertEquals(queue.timestamp, state.updatedAt)
+        val hint = state.guidance(at + 40_000)
+        assertTrue("正在吃饭" in hint && "拍照" in hint && "同行者" in hint)
+        verify(streamSendMessageUseCase).invoke(any(), any(), any(), any(), any())
+        assertTrue(viewModel.error.value?.userMessage.orEmpty().contains("活动进度冲突"))
+        verify(messageRepository, never()).saveMessage(argThat { role == MessageRole.ASSISTANT })
+    }
+
+    @Test fun `group memory is a scoped quote and is not copied into private history`() = runTest(testDispatcher) {
+        prepareGeneration()
+        whenever(groups.privateMemories(testUserId, testCharacterId)).thenReturn("露营群 · 小璨：周六去湖边")
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(flowOf("好呀"))
+        viewModel.sendMessage(testCharacterId, "周六的安排呢？")
+        advanceUntilIdle()
+        val sent = argumentCaptor<List<Map<String, String>>>()
+        verify(streamSendMessageUseCase).invoke(any(), sent.capture(), any(), any(), any())
+        val last = sent.firstValue.last()
+        assertEquals("user", last["role"])
+        assertTrue(last.getValue("content").contains("露营群 · 小璨：周六去湖边"))
+        assertTrue(last.getValue("content").endsWith("周六的安排呢？"))
+        verify(messageRepository).saveMessage(argThat { role == MessageRole.USER && content == "周六的安排呢？" })
+    }
+
+    @Test fun `a failed group memory read never blocks private replies`() = runTest(testDispatcher) {
+        prepareGeneration()
+        whenever(groups.privateMemories(testUserId, testCharacterId)).thenThrow(android.database.sqlite.SQLiteException())
+        whenever(streamSendMessageUseCase(any(), any(), any(), any(), any())).thenReturn(flowOf("可以"))
+        viewModel.sendMessage(testCharacterId, "换个话题吧")
+        advanceUntilIdle()
+        val sent = argumentCaptor<List<Map<String, String>>>()
+        verify(streamSendMessageUseCase).invoke(any(), sent.capture(), any(), any(), any())
+        assertEquals("换个话题吧", sent.firstValue.last()["content"])
+        assertEquals("可以", viewModel.messages.value.last().content)
+    }
+
     @Test fun `detached evidence bypasses cached summaries and long term recall`() = runTest(testDispatcher) {
         prepareGeneration()
         whenever(history.hasDetachedEvidence(testUserId, testCharacterId)).thenReturn(true)
@@ -779,6 +860,7 @@ class ChatViewModelResolverTest {
         viewModel.sendMessage(testCharacterId, "继续")
         advanceUntilIdle()
         verify(memoryLayerManager, never()).getMemoryContext(any(), any())
+        verifyNoInteractions(groups)
         assertNull(viewModel.latestMemoryRetrievalTrace.value)
         assertEquals("可见路径", viewModel.messages.value.last().content)
     }

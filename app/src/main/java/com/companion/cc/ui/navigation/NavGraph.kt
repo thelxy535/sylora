@@ -120,6 +120,7 @@ fun NavGraph(
         composable(Screen.Home.route) {
             VisualScene(route = VisualRoute.HOME) {
                 ImmersiveHomeScreen(
+                    onGroups = { navController.navigateSafely(Screen.Groups.route) },
                     onOpenModels = { navController.openSetup(SetupAction.DOWNLOAD) },
                     onMessageSelected = navController::openMessage,
                     onCompanionSelected = { companionId ->
@@ -130,6 +131,19 @@ fun NavGraph(
                     },
                     onNavigateToCharacterList = {
                         navController.navigateTopLevel(Screen.CharacterList.route)
+                    }
+                )
+            }
+        }
+
+        composable(Screen.Groups.route) {
+            VisualScene(route = VisualRoute.CHAT) {
+                com.companion.cc.ui.group.GroupScreen(
+                    onBack = { navController.navigateUp() },
+                    onPrivate = { character ->
+                        val route = if (character.isCustom()) Screen.CustomCharacterChat.createRoute(character.id)
+                            else Screen.Chat.createRoute(character.id)
+                        navController.navigateSafely(route)
                     }
                 )
             }

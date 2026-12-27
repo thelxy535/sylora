@@ -15,6 +15,7 @@ internal fun routeArgumentOrNull(value: String?): String? =
 sealed class Screen(val route: String) {
     object Splash : Screen("splash")
     object Home : Screen("home")
+    object Groups : Screen("groups")
     object Chat : Screen("chat/{companionId}") {
         fun createRoute(companionId: String) = "chat/${RouteArgumentCodec.encode(companionId)}"
     }

@@ -13,7 +13,39 @@ data class ExportData(
     /** User-authored characters; absent in 1.0 backups. */
     val characters: List<CustomCharacter> = emptyList(),
     /** Formal Memory 2.0 graph per companion, including sources and audit history. */
-    val memoryCapsules: List<MemoryCapsuleV2> = emptyList()
+    val memoryCapsules: List<MemoryCapsuleV2> = emptyList(),
+    /** Multi-character group rooms with membership barriers and shared-memory flags. */
+    val groups: List<ExportGroup> = emptyList()
+)
+
+@Serializable
+data class ExportGroup(
+    val id: String,
+    val userId: String,
+    val name: String,
+    val mode: String,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val members: List<ExportGroupMember> = emptyList(),
+    val lines: List<ExportGroupLine> = emptyList()
+)
+
+@Serializable
+data class ExportGroupMember(
+    val characterId: String,
+    val joinedAfterSeq: Long = 0L,
+    val joinedAt: Long = 0L
+)
+
+@Serializable
+data class ExportGroupLine(
+    val id: String,
+    val seq: Long,
+    val senderId: String? = null,
+    val senderName: String,
+    val text: String,
+    val createdAt: Long = 0L,
+    val remembered: Boolean = false
 )
 
 @Serializable

@@ -553,6 +553,72 @@ val APP_MIGRATION_20_21 = object : Migration(20, 21) {
     }
 }
 
+/** Additive multi-character group tables; existing private chat and memory tables are untouched. */
+val APP_MIGRATION_21_22 = object : Migration(21, 22) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS group_rooms (
+                id TEXT NOT NULL,
+                userId TEXT NOT NULL,
+                name TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                createdAt INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL,
+                PRIMARY KEY(id)
+            )
+        """.trimIndent())
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_group_rooms_userId_updatedAt " +
+                "ON group_rooms(userId, updatedAt)"
+        )
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS group_members (
+                roomId TEXT NOT NULL,
+                userId TEXT NOT NULL,
+                characterId TEXT NOT NULL,
+                joinedAfterSeq INTEGER NOT NULL,
+                joinedAt INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY(roomId, characterId)
+            )
+        """.trimIndent())
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_group_members_userId_characterId " +
+                "ON group_members(userId, characterId)"
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_group_members_userId_roomId " +
+                "ON group_members(userId, roomId)"
+        )
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS group_lines (
+                id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                roomId TEXT NOT NULL,
+                userId TEXT NOT NULL,
+                senderId TEXT,
+                senderName TEXT NOT NULL,
+                text TEXT NOT NULL,
+                createdAt INTEGER NOT NULL,
+                remembered INTEGER NOT NULL,
+                PRIMARY KEY(id)
+            )
+        """.trimIndent())
+        database.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS index_group_lines_roomId_seq " +
+                "ON group_lines(roomId, seq)"
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_group_lines_userId_roomId_seq " +
+                "ON group_lines(userId, roomId, seq)"
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_group_lines_userId_roomId_remembered " +
+                "ON group_lines(userId, roomId, remembered)"
+        )
+    }
+}
+
 val APP_MIGRATION_15_16 = object : Migration(15, 16) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL("""

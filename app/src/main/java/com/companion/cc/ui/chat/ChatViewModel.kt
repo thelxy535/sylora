@@ -27,6 +27,8 @@ import com.companion.cc.domain.character.CompanionLife
 import com.companion.cc.domain.character.localBase
 import com.companion.cc.domain.character.CompanionMindEngine
 import com.companion.cc.domain.character.CompanionRhythmDefaults
+import com.companion.cc.domain.character.ActivityConflict
+import com.companion.cc.domain.character.RecentActivity
 import com.companion.cc.domain.character.InnerState
 import com.companion.cc.domain.character.InnerStateRepository
 import com.companion.cc.domain.character.InnerStateTransition
@@ -94,6 +96,7 @@ class ChatViewModel @Inject constructor(
     private val detectEmotionUseCase: DetectEmotionUseCase,
     private val messageRepository: MessageRepository,
     private val history: ChatHistoryRepository,
+    private val groups: com.companion.cc.data.group.GroupStore,
     private val memoryManagementUseCase: MemoryManagementUseCase,
     private val memoryRepository: MemoryRepository,
     private val captureSettings: MemoryCaptureSettings,
@@ -747,8 +750,11 @@ class ChatViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 if (turn === request) {
-                    val error = if (e is EmptyReply) ChatError.UnknownError("Empty response", "没有收到有效回复，请重试")
-                        else e.toChatError()
+                    val error = when (e) {
+                        is EmptyReply -> ChatError.UnknownError("Empty response", "没有收到有效回复，请重试")
+                        is ActivityConflict -> ChatError.UnknownError("Activity conflict", requireNotNull(e.message))
+                        else -> e.toChatError()
+                    }
                     if (e !is EmptyReply || _error.value == null) _error.value = error
                     _sendState.value = ChatSendState.RetryableFailure(character, _activeStream.value?.text.orEmpty(), error.message)
                     retainFailure(request)
@@ -904,8 +910,27 @@ class ChatViewModel @Inject constructor(
             isolated -> resolved.config.prompts.system
             else -> personalityManager.generateSystemPrompt(character, user, memory.copy(shortTerm = emptyList()))
         }
+        val privateHistory = if (revision) prior else messageRepository.getLatestMessagesOnce(user, character, 100)
+        val now = System.currentTimeMillis()
+        val groupActivity = if (isolated) null else try {
+            groups.recentActivity(user, character, now)?.let { plan ->
+                // A later private update may advance this turn, but never writes back into the room.
+                var state = plan
+                for (message in privateHistory) {
+                    if (message.timestamp <= plan.updatedAt || message.timestamp > now ||
+                        message.role != MessageRole.ASSISTANT || message.origin != "chat" ||
+                        message.userId != user || message.companionId != character) continue
+                    RecentActivity.fromReply(message.content, message.timestamp)?.let { state = state.advance(it) }
+                    message.action?.let { RecentActivity.fromReply(it, message.timestamp) }?.let { state = state.advance(it) }
+                }
+                state
+            }
+        } catch (_: android.database.sqlite.SQLiteException) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
         val prompt = if (isolated) base else characterReplyAssembler.assemble(
-            baseSystem = base, userId = user, companionId = character, query = query, local = local,
+            baseSystem = base, userId = user, companionId = character, query = query, local = local, groupActivity = groupActivity,
             onTrace = { id -> if (turn === request && request.size == inputs.size) {
                 _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(user, character, id)
             } },
@@ -915,14 +940,22 @@ class ChatViewModel @Inject constructor(
             }
         )
         val relevant = if (revision || query.isBlank()) emptyList() else messageRepository.searchMessagesOnce(user, character, query)
-        val recent = if (revision) prior else messageRepository.getLatestMessagesOnce(user, character, 100) +
+        val recent = if (revision) prior else privateHistory +
             messageRepository.getProactiveMessagesOnce(user, character) + relevant
         val targetIds = inputs.mapNotNull { it.replyToId }.distinct()
         val targets = if (targetIds.isEmpty()) emptyList() else history.visible(user, character, targetIds).filter {
             val anchor = request.anchor
             anchor == null || it.timestamp < anchor.timestamp || it.timestamp == anchor.timestamp && it.id < anchor.id
         }
-        val context = requestHistory(recent, inputs, targets, relevant.mapTo(hashSetOf()) { it.id })
+        val shared = if (isolated) "" else try {
+            groups.privateMemories(user, character)
+        } catch (_: android.database.sqlite.SQLiteException) {
+            currentCoroutineContext().ensureActive()
+            if (turn === request && request.size == inputs.size) _error.value = ChatError.UnknownError(
+                "Group memory unavailable", "群聊记忆暂不可用，本次回复未引用共同记忆", false)
+            ""
+        }
+        val context = requestHistory(recent, inputs, targets, relevant.mapTo(hashSetOf()) { it.id }, shared)
         val params = resolved.config.apiParameters.let {
             ApiParameters(temperature = it.temperature.toDouble(), topP = it.topP.toDouble(),
                 frequencyPenalty = it.frequencyPenalty.toDouble(), presencePenalty = it.presencePenalty.toDouble(), maxTokens = it.maxTokens)
@@ -933,9 +966,10 @@ class ChatViewModel @Inject constructor(
         _activeStream.value = ActiveStreamState(id, character, "")
         upsertMessageInState(Message(id, user, character, MessageRole.ASSISTANT, "", System.currentTimeMillis()))
         val response = StringBuilder()
-        streamSendMessageUseCase(
+        val source = streamSendMessageUseCase(
             prompt + "\n需要分段时按自然语意换行，不要编号或重复称呼。", context, params, user, character
-        ).collect { chunk ->
+        )
+        RecentActivity.checkedReply(groupActivity, System.currentTimeMillis(), source).collect { chunk ->
             currentCoroutineContext().ensureActive()
             if (chunk.isNotEmpty()) {
                 response.append(chunk)

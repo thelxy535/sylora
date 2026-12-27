@@ -16,9 +16,20 @@ object MessageContentParser {
     private val incompleteSceneRegex = """\[(?:场景|SCENE)[:：][^\]]*$""".toRegex(RegexOption.IGNORE_CASE)
     private val markdownActionRegex = """^(?:\*\s*(.+?)\s*\*|_\s*(.+?)\s*_)$""".toRegex()
     private val leadingMarkdownActionRegex = """^\s*(?:\*\s*(.+?)\s*\*|_\s*(.+?)\s*_)\s+(.+)$""".toRegex()
-    private val leadingParenRegex = """^\s*[（(]([^（）()]+)[）)]\s*(.*)$""".toRegex()
-    private val trailingParenRegex = """^(.*?)[（(]([^（）()]+)[）)]\s*$""".toRegex()
-    private val actionCueRegex = """(笑|挥|抬|低头|点头|看|望|握|靠|伸|放|拿|走|坐|站|轻|皱|眨|叹|捏|推|起身|转身|靠近|后退|眯|歪|贴|抱|摸|拍|递|喝|咬|沉默|呼吸|垂|耸)""".toRegex()
+    private val parenRegex = """[（(]([^（）()]+)[）)]""".toRegex()
+    private val openParen = """[（(][^（）()\n]*$""".toRegex()
+    private val tags = listOf("动作", "场景", "action", "scene", "stage direction")
+
+    /** Hold an ambiguous suffix until we know whether it is dialogue or a stage direction. */
+    fun parseStream(content: String): ParsedMessageContent {
+        val bracket = content.lastIndexOf('[')
+        val suffix = if (bracket >= 0 && content.length - bracket <= 16) content.substring(bracket + 1) else null
+        val pendingTag = suffix != null && tags.any { it.startsWith(suffix, ignoreCase = true) }
+        val end = if (pendingTag) bracket else content.length
+        return parse(content.substring(0, end).replace(openParen, ""))
+    }
+
+    private val actionCueRegex = """(笑|挥|抬|低头|点头|摇头|看了|看向|望着|望向|握|靠|伸|放下|放回|拿起|走|坐下|站起|轻轻|皱|眨|叹|捏|推|起身|转身|靠近|后退|眯|歪|贴|抱|摸|拍|递|喝|咬|沉默|呼吸|垂|耸|挠|摊手|托腮|揉|挑眉|摆手|扶额|眸|瞥|掏出|掩嘴|撇嘴|嘟嘴|脸红)""".toRegex()
 
     fun parse(content: String): ParsedMessageContent {
         val actions = mutableListOf<String>()
@@ -59,30 +70,23 @@ object MessageContentParser {
                         line
                     }
                 } else {
-                val leading = leadingParenRegex.matchEntire(line)
-                val trailing = trailingParenRegex.matchEntire(line)
-                when {
-                    leading != null && leading.groupValues[2].isBlank() && leading.groupValues[1].isActionLike() -> {
-                        actions.add(leading.groupValues[1].trim())
-                        null
-                    }
-                    leading != null && leading.groupValues[2].isNotBlank() && leading.groupValues[1].isActionLike() -> {
-                        actions.add(leading.groupValues[1].trim())
-                        leading.groupValues[2]
-                    }
-                    trailing != null && trailing.groupValues[1].isNotBlank() && trailing.groupValues[2].isActionLike() -> {
-                        actions.add(trailing.groupValues[2].trim())
-                        trailing.groupValues[1]
-                    }
-                    else -> line
-                }
+                    if ('（' !in line && '(' !in line) return@mapNotNull line
+                    parenRegex.replace(line) { match ->
+                        if (line.getOrNull(match.range.first - 1) == ']') return@replace match.value
+                        val body = match.groupValues[1].trim()
+                        val action = body.removePrefix("动作：").removePrefix("动作:").trim()
+                        if (action.isNotBlank() && (action != body || action.isActionLike())) {
+                            actions.add(action)
+                            ""
+                        } else match.value
+                    }.trimEnd().ifBlank { null }
                 }
             }
         }.joinToString("\n")
 
-        // Preserve parentheses that are part of a sentence, e.g. "我（其实...）".
         dialogue = dialogue.trim()
-        val normalizedActions = actions.map { it.replace(Regex("\\s+"), " ").trim() }
+        val normalizedActions = actions.map { it.removeSurrounding("（", "）").removeSurrounding("(", ")")
+            .replace(Regex("\\s+"), " ").trim() }
             .filter { it.isNotBlank() }
             .distinct()
         return ParsedMessageContent(

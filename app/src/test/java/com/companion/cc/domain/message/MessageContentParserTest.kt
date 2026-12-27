@@ -53,6 +53,20 @@ class MessageContentParserTest {
         assertEquals("抬眼，轻轻笑", parsed.action)
     }
 
+    @Test fun `streamed fragments never reveal tags or legacy actions and final text keeps ordinary parentheses`() {
+        for (suffix in listOf("[动作: 轻轻点头]", "（轻轻点头）", "(轻轻点头)", "[场景: 地点=教室]")) {
+            for (n in 1..suffix.length) {
+                assertEquals("好呀", MessageContentParser.parseStream("好呀" + suffix.take(n)).dialogue)
+            }
+        }
+        val parsed = MessageContentParser.parse("我（轻轻点头）这就来（挥手）\n[动作: （微笑）]")
+        assertEquals("我这就来", parsed.dialogue)
+        assertEquals("微笑，轻轻点头，挥手", parsed.action)
+        assertEquals("几点（北京时间）？", MessageContentParser.parseStream("几点（北京时间）？").dialogue)
+        val formatted = "我（看电影的时候）去过北京（北京站）。\n\n    [一条链接](https://example.com/笑话)"
+        assertEquals(formatted, MessageContentParser.parse(formatted).dialogue)
+    }
+
     @Test
     fun `incomplete action marker is hidden while streaming`() {
         val parsed = MessageContentParser.parse("好呀\n[动作: 把杯子")

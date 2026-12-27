@@ -24,7 +24,7 @@ class ImportDataUseCaseTest {
     private val settings = mock<SettingsManager>()
     private val characters = mock<CustomCharacterRepository>()
     private val memoryImporter = mock<com.companion.cc.data.local.repository.MemoryCapsuleV2Importer>()
-    private val importer = ImportDataUseCase(repository, settings, characters, memoryImporter, DirectTransaction)
+    private val importer = ImportDataUseCase(repository, settings, characters, memoryImporter, DirectTransaction, mock())
     private suspend fun restore(text: String) = importer.restoreStrict(json.decodeFromString<ExportData>(text), "local-user")
 
     @Test
@@ -157,7 +157,8 @@ class ImportDataUseCaseTest {
             settings,
             characters,
             memoryImporter,
-            DirectTransaction
+            DirectTransaction,
+            mock()
         )
         val exportData = json.decodeFromString<ExportData>(payloadWithMemory("local-user"))
 
@@ -195,7 +196,8 @@ class ImportDataUseCaseTest {
             settings,
             characters,
             memoryImporter,
-            transaction
+            transaction,
+            mock()
         )
         val exportData = json.decodeFromString<ExportData>(payload("local-user"))
 
@@ -227,7 +229,8 @@ class ImportDataUseCaseTest {
             settings,
             characters,
             memoryImporter,
-            DirectTransaction
+            DirectTransaction,
+            mock()
         )
         val exportData = json.decodeFromString<ExportData>(duplicatePayload)
 

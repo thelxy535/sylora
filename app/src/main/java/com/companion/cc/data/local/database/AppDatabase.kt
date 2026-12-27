@@ -5,6 +5,10 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import com.companion.cc.data.group.GroupDao
+import com.companion.cc.data.group.GroupLineEntity
+import com.companion.cc.data.group.GroupMemberEntity
+import com.companion.cc.data.group.GroupRoomEntity
 import com.companion.cc.data.local.dao.CustomCharacterDao
 import com.companion.cc.data.local.dao.CharacterCleanupTaskDao
 import com.companion.cc.data.local.dao.CharacterMemoryCapsuleDao
@@ -41,7 +45,7 @@ import com.companion.cc.domain.usecase.MoodStateDao
 import com.companion.cc.domain.usecase.MoodStateEntity
 
 /** Single source of truth for the exported Room schema and migration gates. */
-const val APP_DATABASE_VERSION = 21
+const val APP_DATABASE_VERSION = 22
 
 @Database(
     entities = [
@@ -68,7 +72,10 @@ const val APP_DATABASE_VERSION = 21
         MemoryRetrievalFeedbackEntity::class,
         MemoryScopeQuarantineEntity::class,
         ReflectionJobEntity::class,
-        com.companion.cc.data.local.entity.LocalModelEntity::class
+        com.companion.cc.data.local.entity.LocalModelEntity::class,
+        GroupRoomEntity::class,
+        GroupMemberEntity::class,
+        GroupLineEntity::class
     ],
     version = APP_DATABASE_VERSION,
 )
@@ -98,6 +105,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun memoryScopeQuarantineDao(): MemoryScopeQuarantineDao
     abstract fun reflectionJobDao(): com.companion.cc.data.local.dao.ReflectionJobDao
     abstract fun localModelDao(): com.companion.cc.data.local.dao.LocalModelDao
+    abstract fun groupDao(): GroupDao
 
     companion object {
         @Volatile
@@ -130,7 +138,8 @@ abstract class AppDatabase : RoomDatabase() {
                         APP_MIGRATION_17_18,
                         APP_MIGRATION_18_19,
                         APP_MIGRATION_19_20,
-                        APP_MIGRATION_20_21
+                        APP_MIGRATION_20_21,
+                        APP_MIGRATION_21_22
                     )
                     .build()
                 INSTANCE = instance

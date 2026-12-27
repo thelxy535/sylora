@@ -2,6 +2,8 @@ package com.companion.cc.domain.usecase
 
 import com.companion.cc.data.backup.BackupPolicy
 import com.companion.cc.data.backup.DatabaseTransaction
+import com.companion.cc.data.group.GroupStore
+import com.companion.cc.domain.group.GroupRules
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
 import com.companion.cc.domain.memory.MemoryCapsuleV2Validator
@@ -18,7 +20,8 @@ class ImportDataUseCase @Inject constructor(
     private val settingsManager: SettingsManager,
     private val characterRepository: CustomCharacterRepository,
     private val memoryCapsuleImporter: MemoryCapsuleV2Importer,
-    private val transaction: DatabaseTransaction
+    private val transaction: DatabaseTransaction,
+    private val groupStore: GroupStore
 ) {
     suspend fun restoreStrict(exportData: ExportData, currentUserId: String): ImportResult {
         validateForRestore(exportData)
@@ -61,6 +64,36 @@ class ImportDataUseCase @Inject constructor(
                 throw IllegalArgumentException(
                     validation.exceptionOrNull()?.message ?: "记忆胶囊校验失败"
                 )
+            }
+        }
+        validateGroups(exportData)
+    }
+
+    private fun validateGroups(exportData: ExportData) {
+        val groups = exportData.groups
+        require(groups.all { it.userId == exportData.userId }) { "群聊账户不一致" }
+        val ids = groups.map { it.id.trim() }
+        require(ids.all { it.isNotBlank() } && ids.size == ids.toSet().size) {
+            "备份中存在无效或重复的群聊 ID"
+        }
+        val lineIds = HashSet<String>()
+        groups.forEach { group ->
+            GroupRules.validName(group.name)
+            GroupRules.validMode(group.mode)
+            GroupRules.validMemberIds(group.members.map { it.characterId }, restoring = true)
+            require(group.members.all { it.joinedAfterSeq >= 0L && it.joinedAt >= 0L }) {
+                "群成员时间无效"
+            }
+            val seqs = group.lines.map { it.seq }
+            require(seqs.all { it > 0L } && seqs.size == seqs.toSet().size) {
+                "群消息序号无效"
+            }
+            group.lines.forEach { line ->
+                val lineId = line.id.trim()
+                require(lineId.isNotEmpty() && lineIds.add(lineId)) { "备份中存在无效或重复的群消息 ID" }
+                require(line.text.isNotBlank()) { "备份中存在空群消息" }
+                require(line.senderId == null || line.senderId.isNotBlank()) { "群消息发送者无效" }
+                require(line.createdAt >= 0L) { "群消息时间无效" }
             }
         }
     }
@@ -117,6 +150,8 @@ class ImportDataUseCase @Inject constructor(
         }
         val messagesImported = messageRepository.saveMessagesIgnoringExisting(messages)
 
+        val groupsImported = if (exportData.groups.isEmpty()) 0 else groupStore.import(currentUserId, exportData.groups)
+
         var memoryCapsulesImported = 0
         var memoriesImported = 0
         exportData.memoryCapsules.forEach { capsule ->
@@ -137,7 +172,8 @@ class ImportDataUseCase @Inject constructor(
             memoryCapsulesImported = memoryCapsulesImported,
             memoriesImported = memoriesImported,
             ownerRebound = exportData.userId != currentUserId,
-            charactersSkipped = charactersSkipped
+            charactersSkipped = charactersSkipped,
+            groupsImported = groupsImported
         )
     }
 
@@ -151,5 +187,6 @@ data class ImportResult(
     val memoryCapsulesImported: Int,
     val memoriesImported: Int,
     val ownerRebound: Boolean,
-    val charactersSkipped: Int
+    val charactersSkipped: Int,
+    val groupsImported: Int = 0
 )

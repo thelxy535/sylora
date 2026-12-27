@@ -1,0 +1,191 @@
+package com.companion.cc.domain.character
+
+import com.companion.cc.domain.message.MessageContentParser
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+class ActivityConflict : Exception("回复与刚才的活动进度冲突，未保存这条回复。")
+
+/** A disposable projection. No source text, name, room or location can cross conversations. */
+class RecentActivity private constructor(
+    val at: Long,
+    val updatedAt: Long,
+    private val phase: Phase,
+    private val current: Set<Kind>,
+    private val itinerary: Set<Kind>,
+    private val together: Boolean,
+    private val departure: Boolean,
+    private val snapshot: Boolean = false,
+    private val outside: Boolean = false,
+    private val correction: Boolean = false
+) {
+    private enum class Kind(val label: String, val cue: Regex) {
+        MEAL("吃饭", Regex("食堂|餐厅|吃(?:个|点)?(?:早|午|晚|夜)?饭|吃[早午晚]餐|吃夜宵|打饭|用餐|干饭|排队|拿到饭|吃完|吃饱|吃好|用完餐")),
+        CLASS("上课", Regex("上课|去教室|听课|下课")), STUDY("学习", Regex("自习|学习|复习|写作业|去图书馆")),
+        WORK("工作", Regex("上班|工作|加班|去公司|下班")), MEETING("开会", Regex("开会|去会议室|散会")),
+        EXERCISE("运动", Regex("跑步|健身|打球|锻炼|运动")), HOME("回家", Regex("回(?:到|了|去)?(?:家|宿舍)|到家")),
+        SLEEP("睡觉", Regex("睡觉|午睡|睡了|睡醒")), COOK("做饭", Regex("做饭|做[早午晚]餐|下厨")),
+        READ("看书", Regex("看书|读书|看小说")), WALK("散步", Regex("散步|遛弯|遛狗")),
+        PHOTO("拍照", Regex("拍(?:照|摄|照片|视频|风景|花草|树叶|落叶|银杏|完|了?[一二两三几\\d]+张)|摄影|修图|选片"))
+    }
+    private enum class Phase(val label: String) { PLAN("准备"), TRAVEL("在路上，目的为"), ACTIVE("正在"), ENDED("已结束") }
+
+    /** Inputs are current-speaker declarations in chronological order from the same visibility scope. */
+    fun advance(next: RecentActivity): RecentActivity {
+        if (next.updatedAt < updatedAt) return this
+        if (next.updatedAt - at >= WINDOW_MS || phase == Phase.ENDED) return next
+        if (next.correction) {
+            // A location correction does not cancel dinner or silently replace the companion.
+            if (next.phase == Phase.PLAN && next.current.isEmpty()) return RecentActivity(at, next.updatedAt,
+                Phase.PLAN, current, itinerary, together, departure = true)
+            return next
+        }
+        // Taking one picture is a moment within an outing, not a new destination.
+        if (next.incidentalPhoto && Kind.PHOTO !in current && departure) return RecentActivity(at, next.updatedAt,
+            phase, current, itinerary + Kind.PHOTO, together || next.together, departure, snapshot = true, outside = outside || next.outside)
+        if (next.current.isNotEmpty() && next.current.none { it in itinerary }) return next
+        return RecentActivity(at, next.updatedAt, next.phase, next.current.ifEmpty { current },
+            itinerary + next.itinerary, together || next.together, departure, snapshot || next.snapshot, outside || next.outside)
+    }
+
+    private val incidentalPhoto get() = snapshot && phase == Phase.ACTIVE && current.size == 1 && Kind.PHOTO in current
+
+    fun guidance(now: Long): String {
+        val elapsed = now - at
+        if (elapsed !in 0 until WINDOW_MS) return ""
+        return buildString {
+            append("\n【你的实际进度】${elapsed / 1000} 秒前开始这段安排。最近一次明确进度：${phase.label}${current.joinToString("和") { it.label }.ifBlank { "之前的活动" }}。")
+            if (snapshot && Kind.PHOTO !in current) append(if (outside) "途中已经拍过照片，原安排并未因此结束。" else "已经拍过照片，但不能凭这一点推断已出门。")
+            if (departure && phase == Phase.PLAN) append(if (outside) "你已经在途中，不要从头再出发。" else "这只是先前的安排；既不要重报刚要出门，也不要编造已经取到餐。可以接着聊，无需报告位置。")
+            val remaining = if (snapshot) itinerary - current - Kind.PHOTO else itinerary - current
+            if (remaining.isNotEmpty()) append("同一安排还提到${remaining.joinToString("和") { it.label }}，不要当作已经完成。")
+            if (together) append("这段安排有同行者，后续承接同一位同行者，不替其发言。")
+            if (departure && elapsed < 60_000L) append("还不到一分钟，可以排队、刚到或刚开始；不能说已经完成整段安排、返回或改做别的事。")
+            else append("按实际经过的时间承接，不自动推断完成或返回。")
+            append("不要报秒数或提及信息来源。")
+        }
+    }
+
+    companion object {
+        const val WINDOW_MS = 30 * 60_000L
+        private val clause = Regex("[，,。！!；;\\n]|(?<=[？?])")
+        private val quoted = Regex("“[^”]*”|「[^」]*」|\"[^\"]*\"")
+        private val notOwnStatus = Regex("[？?]|^(?:你|她|他|如果|假如|也许|大概|可能|或许|要不|有人说|听说)|(?:昨天|以前|上次我|明天|要不要|吗|嘛|吧$)")
+        private val pronoun = Regex("^(?:我们|我俩|我|咱们|咱俩)")
+        private val companion = Regex("^(?:和|跟|陪|同)[^，。！？；;]{1,12}?(?=一起|一块|还在|正在|已经|准备|打算|正要|去|走|拍|吃)")
+        private val modifiers = Regex("^(?:一起|一块|也|这会儿|现在|正好|刚好|都|早就|就|先|已经|刚刚|刚才|刚|才)+")
+        private val notYet = Regex("^(?:还没|没|不想|不去(?!了)|不会|别|先别|并未|还未|从未)")
+        private val deferred = Regex("^(?:等|晚点|稍后|之后|以后|再|一会儿|将来|明天|约好)|(?:再(?:聊|给|发|说|回)|的话|以后|之前|后再|才能)")
+        private val sequence = Regex("然后|接着|再去|顺路|顺便|之后|随后")
+        private val plan = Regex("^(?:正准备|准备|打算|正要|马上要|计划|要(?!是)|快去|出发去|去)")
+        private val travel = Regex("(?:路上|途中)|^(?:快到|正往|正去|正在去|走向|前往|赶往)")
+        private val active = Regex("^(?:正在|还在|在|正|开始|到了?|走到|拿到|排队|拍了)")
+        private val quickPhoto = Regex("^(?:(?:在|从|隔着)?(?:窗边|窗前|窗台|阳台|路边|途中|窗户)|顺路|顺手|顺便|路上|随手)?拍(?:了|下了?|完)?[一二两三几\\d]+张")
+        private val canceled = Regex("^(?:取消(?:了)?|不(?:再)?(?:去)?(?:食堂)?吃(?:饭|[早午晚]餐)了|不去(?:食堂)?了)")
+        private val ended = Regex("^(?:吃完|吃好|吃饱|用完餐|拍完(?!了?[一二两三几\\d]+张)|修完|看完|写完|练完|跑完|做完|开完会|下课|下班|散会|睡醒|结束了|取消了|不去了|回[去来]了|回(?:到|了|去)?(?:宿舍|家|学校|公司)|到家了)")
+        private val switchPeer = Regex("(?:换(?:成|了|个)(?:同行者|同伴|搭子)|换成.{1,8}(?:陪|一起|同行)|改(?:和|跟)|(?:跟|和|找)(?:别人|另一个人)|另一个人(?:陪|一起))")
+        private val resetOrigin = Regex("(?:还没(?:有)?|尚未|根本没)(?:出门|出发|动身|离开)|(?:刚刚?|才|现在才)(?:开始)?(?:准备|打算|要)(?:[去走动]|出门|出发|动身)|还在(?:家里|宿舍)(?:没走|没出发)")
+        private val correctionCue = Regex("^(?:我(?:们|俩)?)?(?:其实|纠正一下|更正一下|说错了|改主意了|改变主意了|计划有变|临时有事|临时决定|改成|决定不)")
+        private val acquiredMeal = Regex("(?:已经|刚|才)?(?:拿到|取到|领到|打好)(?:了)?(?:早|午|晚)?(?:饭|餐)")
+        private val roadside = Regex("路边|街边|途中|半路|路旁|路上")
+        private val oldOrIndoor = Regex("旧照|老照|转发|翻出|相册里|前天|之前拍|上次拍|窗边|窗台|窗前|窗外|隔着窗|阳台")
+        private val indoors = Regex("^(?:宿舍|寝室|家|卧室|家里)$")
+        private val editing = Regex("^(?:正在|在|开始)?(?:修图|选片)")
+        private val finishedOuting = Regex("^(?:饭吃完|吃完|吃饱|用完餐|拍完(?!了?[一二两三几\\d]+张))")
+        private val arrival = Regex("回(?:到|了|去)?(?:宿舍|寝室|家)|回去[了啦]|到家")
+        private val arrivalThenEdit = Regex("回(?:到|了|去)?(?:宿舍|寝室|家)(?:后|来|开始)?(?:修图|选片)")
+        private val duration = "(?:[一二两三四五六七八九十几好]+|\\d+)(?:个)?(?:小时|钟头|天)"
+        // A duration belongs to its predicate: 约好两小时后回来 is a deadline, not elapsed time.
+        private val elapsedDuration = Regex("(?:过去了?|过了|相隔|隔了|时隔|耗了|花了|用了|已经(?:等了|走了|拍了|聊了)?|都(?:等了|走了|拍了)?)(?:足足|整整|大约|快)?$duration(?!之?后|以[后内]|内)|$duration(?:已经|都|就)?过去|距(?:离)?(?:刚才|上次|出发).{0,12}(?:有|已|都)?$duration(?!之?后)")
+        private fun kinds(words: String) = Kind.entries.filterTo(linkedSetOf()) { it.cue.containsMatchIn(words) }
+        private fun words(raw: String) = modifiers.replaceFirst(companion.replaceFirst(pronoun.replaceFirst(raw, ""), ""), "")
+        private fun clauses(text: String) = quoted.replace(text, "").splitToSequence(clause).map { it.trim() }
+            .filter { it.isNotEmpty() && !notOwnStatus.containsMatchIn(it) }
+
+        fun fromReply(text: String, at: Long): RecentActivity? {
+            val parsed = MessageContentParser.parse(text.take(600))
+            var result: RecentActivity? = null
+            for ((index, source) in listOf(parsed.dialogue, parsed.action.orEmpty(), parsed.scene?.activity.orEmpty()).withIndex()) {
+                var explicitCorrection = false
+                for (raw in clauses(source)) {
+                    val cue = correctionCue.find(raw)
+                    if (cue != null) explicitCorrection = true
+                    val w = words(if (cue == null) raw else raw.drop(cue.value.length))
+                    if (explicitCorrection && resetOrigin.containsMatchIn(raw) && result == null) {
+                        result = RecentActivity(at, at, Phase.PLAN, emptySet(), emptySet(), false, true, correction = true)
+                    }
+                    val prior = result
+                    if (notYet.containsMatchIn(w) && !canceled.containsMatchIn(w)) continue
+                    if (prior != null && prior.phase == Phase.PLAN && sequence.find(w)?.range?.first == 0 && !quickPhoto.containsMatchIn(w)) {
+                        result = RecentActivity(at, at, prior.phase, prior.current, prior.itinerary + kinds(w), prior.together, prior.departure, prior.snapshot, prior.outside, prior.correction)
+                        continue
+                    }
+                    if (deferred.containsMatchIn(w) && !plan.containsMatchIn(w)) continue
+                    val first = if (quickPhoto.containsMatchIn(w)) w else sequence.split(w, limit = 2).first()
+                    val phase = when {
+                        travel.containsMatchIn(first) -> Phase.TRAVEL
+                        plan.containsMatchIn(first) -> Phase.PLAN
+                        ended.containsMatchIn(first) || canceled.containsMatchIn(first) -> Phase.ENDED
+                        quickPhoto.containsMatchIn(first) || active.containsMatchIn(first) || index == 2 || first.endsWith("呢") -> Phase.ACTIVE
+                        else -> continue
+                    }
+                    val current = kinds(first)
+                    if (current.isEmpty() && phase != Phase.ENDED) continue
+                    val together = raw.startsWith("我们") || raw.startsWith("我俩") || raw.startsWith("咱") ||
+                        raw.contains("一起") || raw.contains("一块") || companion.containsMatchIn(pronoun.replaceFirst(raw, ""))
+                    val next = RecentActivity(at, at, phase, current, kinds(w), together, phase == Phase.TRAVEL || phase == Phase.PLAN,
+                        snapshot = quickPhoto.containsMatchIn(first),
+                        outside = phase == Phase.TRAVEL || quickPhoto.containsMatchIn(first) && roadside.containsMatchIn(first) && !oldOrIndoor.containsMatchIn(source),
+                        correction = explicitCorrection || canceled.containsMatchIn(first))
+                    result = result?.advance(next) ?: next
+                }
+            }
+            return result
+        }
+
+        /** Protected replies are validated before the first emission. No retry, rewrite or second request. */
+        fun checkedReply(activity: RecentActivity?, now: Long, source: Flow<String>, publicTurn: Boolean = false): Flow<String> {
+            if (activity == null || now - activity.at !in 0 until WINDOW_MS) return source
+            val fresh = activity.departure && now - activity.at < 60_000L
+            return flow {
+                val buffer = StringBuilder()
+                source.collect { buffer.append(it) }
+                val text = buffer.toString()
+                val parsed = MessageContentParser.parse(text)
+                val scene = parsed.scene
+                var conflict = false
+                var finished = false
+                var returned = scene != null && (indoors.matches(scene.location) || indoors.matches(scene.room))
+                var edits = false
+                for (sourceText in listOf(parsed.dialogue, parsed.action.orEmpty(), scene?.activity.orEmpty())) {
+                    var corrected = false
+                    for (raw in clauses(sourceText)) {
+                        val cue = correctionCue.find(raw)
+                        if (cue != null) corrected = true
+                        val w = words(if (cue == null) raw else raw.drop(cue.value.length))
+                        if (elapsedDuration.containsMatchIn(raw)) conflict = true
+                        if (activity.departure && !corrected && !deferred.containsMatchIn(raw) && resetOrigin.containsMatchIn(raw)) conflict = true
+                        if (deferred.containsMatchIn(w) || plan.containsMatchIn(w) || notYet.containsMatchIn(w) || canceled.containsMatchIn(w)) continue
+                        if (publicTurn && activity.phase == Phase.PLAN && !activity.outside && !corrected && fresh && acquiredMeal.containsMatchIn(w)) conflict = true
+                        if (activity.together && switchPeer.containsMatchIn(w)) conflict = true
+                        if (fresh && (ended.containsMatchIn(w) || editing.containsMatchIn(w))) conflict = true
+                        finished = finished || finishedOuting.containsMatchIn(w)
+                        returned = returned || arrival.containsMatchIn(w)
+                        edits = edits || editing.containsMatchIn(w) || arrivalThenEdit.containsMatchIn(w)
+                    }
+                }
+                // Count the unobserved legs separately. Finishing a meal is not the same claim as
+                // finishing, returning, and editing. Prior active progress shortens the lower bound.
+                if (activity.departure && (returned && (finished || edits) || finished && edits)) {
+                    val minimum = (if (activity.phase == Phase.ACTIVE) 0L else 45_000L) +
+                        (if (finished) 60_000L else 0L) + (if (returned) 60_000L else 0L) + (if (edits) 30_000L else 0L)
+                    if (now - activity.at < minimum) conflict = true
+                }
+                val jumped = fresh && (scene != null && (indoors.matches(scene.location) || indoors.matches(scene.room)) ||
+                    fromReply(text, now)?.let { it.phase == Phase.ACTIVE && !it.correction && !it.incidentalPhoto && it.current.none(activity.itinerary::contains) } == true)
+                if (conflict || jumped) throw ActivityConflict()
+                emit(text)
+            }
+        }
+    }
+}
