@@ -640,6 +640,103 @@ class GroupPrivateRoundTripTest {
         assertTrue(mismatches.joinToString("\n"), mismatches.isEmpty())
     }
 
+    @Test fun splittingDinnerAndTheReturnAcrossPublicTurnsCannotSkipTheWait() {
+        val leave = "我刚出发去食堂吃饭。"
+        val waiting = "我还在食堂排队等餐。"
+        val pickup = "我刚拿到饭。"
+        val finished = "我吃完了。"
+        val home = "我已经回宿舍修图了。"
+        val returned = "我已经回到宿舍了。"
+        val editing = "我正在修图。"
+        val all = "吃完了，已经回宿舍修图了。"
+        val future = "等吃完饭再回宿舍修图。"
+        val errand = "我正在排队取快递。"
+        val cancel = "计划有变，不吃饭了。"
+        val now = java.time.Instant.parse("2026-09-05T04:20:00Z")
+        data class Case(val steps: List<Pair<Long, String>>, val reply: String, val reject: Boolean)
+        val queue = listOf(40L to waiting)
+        val got = queue + (30L to pickup)
+        val ate = queue + (20L to finished)
+        val errors = mutableListOf<String>()
+        for (c in listOf(
+            Case(queue, pickup + all, true), Case(queue, finished + home, true), Case(queue, pickup, false),
+            Case(got, all, true), Case(ate, home, true), Case(got + (20L to finished), home, true),
+            // Stop at the first impossible step. With enough time the same steps can all be saved separately.
+            Case(got + (20L to finished), returned, true),
+            Case(listOf(480L to waiting, 450L to pickup, 240L to finished, 60L to returned), editing, false),
+            Case(ate, editing, false), Case(got, editing, false),
+            Case(got, "好呀。[动作: 吃完了，已经回宿舍修图了]", true),
+            Case(ate, "在呢。[场景: 房间=宿舍; 活动=正在修图]", true),
+            Case(got, future, false), Case(ate, "我打算晚点回宿舍修图。", false),
+            Case(listOf(400L to waiting, 300L to pickup), all, false),
+            Case(listOf(400L to waiting, 300L to finished), home, false),
+            Case(listOf(40L to errand), home, false), Case(queue + (20L to cancel), home, false),
+            Case(ate + (10L to errand), "我刚取到快递。", false),
+            Case(ate + (10L to errand), home, false), Case(got + (10L to photo), all, true),
+            Case(listOf(130L to waiting, 20L to finished), home, true),
+            Case(listOf(180L to waiting, 170L to finished), home, false)
+        )) {
+            val clock = object : java.time.Clock() {
+                @Volatile var time = now.minusSeconds(1200)
+                override fun instant() = time
+                override fun getZone() = java.time.ZoneId.systemDefault()
+                override fun withZone(zone: java.time.ZoneId) = fixed(time, zone)
+            }
+            val history = listOf(1200L to leave) + c.steps
+            val chunks = listOf(c.reply.take(2), c.reply.drop(2))
+            val secret = "纸鹤扣。"
+            withScene(history.map { listOf(it.second) } + listOf(chunks + secret, chunks), clock = clock) {
+                for ((age, text) in history) {
+                    clock.time = now.minusSeconds(age)
+                    groupSend("@青柚 到哪里了？")
+                    assertGroupSuccess()
+                    val saved = rows().last()
+                    assertEquals(text, saved.text)
+                    assertEquals(sunny.id, saved.senderId)
+                    assertEquals(clock.millis(), saved.createdAt)
+                }
+                val opening = rows().map { it.text }
+                groupVisible.clear()
+                clock.time = now
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                val privateRejected = chat.sendState.value is ChatSendState.RetryableFailure &&
+                    chat.error.value?.userMessage.orEmpty().contains("活动进度冲突")
+                reopenGroup()
+                val back = "@青柚 现在呢？"
+                groupSend(back)
+                val publicRejected = group.ui.value.error?.contains("活动进度冲突") == true
+                assertEquals(history.size + 2, wire.calls.size)
+                val (priv, pub) = wire.calls.takeLast(2)
+                assertTrue(history.all { it.second in pub.text && it.second !in priv.text })
+                assertFalse("铜铃七" in pub.text || secret in pub.text)
+                fun hint(call: Sent) = call.system.substringAfter("【你的实际进度】", "").substringBefore('\n')
+                val progress = hint(priv)
+                assertEquals(progress, hint(pub))
+                val (age, step) = c.steps.last { it.second != photo }
+                if (step == pickup || step == finished) {
+                    assertTrue(progress, "1200 秒前开始这段安排" in progress &&
+                        "${c.steps.first().first} 秒前还在等餐" in progress && "$age 秒前更新了用餐进度" in progress)
+                    assertEquals(step == finished, "已结束吃饭" in progress)
+                    assertFalse("最后确认正在排队" in progress)
+                } else if (step == errand || step == cancel) assertFalse("还在等餐" in progress)
+                val saved = privateRows().map { it.content }
+                val room = rows().map { it.text }
+                val disposition = if (c.reject) {
+                    privateVisible.isEmpty() && groupVisible.isEmpty() && saved == listOf(question) && room == opening + back
+                } else {
+                    c.reply + secret in privateVisible && c.reply in groupVisible &&
+                        saved == listOf(question, c.reply + secret) && room == opening + back + c.reply
+                }
+                if (privateRejected != c.reject || publicRejected != c.reject || !disposition)
+                    errors += "$c rejected=$privateRejected/$publicRejected visible=$privateVisible/$groupVisible saved=$saved/${room.last()} hint=$progress"
+                if (privateRejected) verify(settings, never()).saveInnerState(any(), any())
+            }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
     @Test fun aLateDepartureUsesTheSameTripClockAsAnImmediateOneInBothChats() {
         val now = java.time.Clock.fixed(java.time.Instant.parse("2026-09-05T04:20:00Z"), java.time.ZoneId.systemDefault())
         val leave = "我刚出发去食堂吃饭。"

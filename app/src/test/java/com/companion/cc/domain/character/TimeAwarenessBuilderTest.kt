@@ -329,6 +329,34 @@ class TimeAwarenessBuilderTest {
         check(trip.advance(photo), returned, false)
     }
 
+    @Test fun `meal progress preserves the remaining trip bound only for that meal`() = runTest {
+        val at = msOf(2026, 9, 5, 12, 0)
+        fun event(text: String, seconds: Long) = requireNotNull(RecentActivity.fromReply(text, at + seconds * 1000))
+        val wait = event("我还在食堂排队等餐。", 0)
+        val pickup = wait.advance(event("我刚拿到饭。", 10))
+        val ate = pickup.advance(event("我吃完了。", 20))
+        val home = "我已经回宿舍修图了。"
+        for (activity in listOf(wait, pickup, ate)) {
+            val reply = if (activity === ate) home else "我吃完了。$home"
+            for (public in listOf(false, true)) {
+                val seen = mutableListOf<String>()
+                assertTrue(runCatching {
+                    RecentActivity.checkedReply(activity, at + 40_000, flowOf("嗯，", reply), public).toList(seen)
+                }.exceptionOrNull() is ActivityConflict)
+                assertTrue(seen.isEmpty())
+                assertEquals(listOf(reply), RecentActivity.checkedReply(activity, at + 300_000, flowOf(reply), public).toList())
+            }
+        }
+        for (other in listOf(pickup.advance(event("计划有变，不吃饭了。", 25)),
+            ate.advance(event("我准备看书。", 30)), ate.advance(event("我在排队取快递。", 30)))) {
+            assertFalse("还在等餐" in other.guidance(at + 40_000))
+            assertEquals(listOf("我刚选了本书。"), RecentActivity.checkedReply(other, at + 40_000, flowOf("我刚选了本书。")).toList())
+        }
+        val expired = at + RecentActivity.WINDOW_MS
+        assertEquals("", ate.guidance(expired))
+        assertEquals(listOf("嗯，", home), RecentActivity.checkedReply(ate, expired, flowOf("嗯，", home)).toList())
+    }
+
     @Test fun `a short outing permits individual photographs and meal progress but not returning to edit`() = runTest {
         val at = msOf(2026, 9, 5, 12, 0)
         val plan = requireNotNull(RecentActivity.fromReply("我们准备去食堂吃饭然后拍银杏。", at))

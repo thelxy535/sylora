@@ -24,7 +24,9 @@ class RecentActivity private constructor(
     private val earlierMealAt: Long? = null,
     private val soloStep: Boolean = false,
     // The plan, a later observation and an explicit departure have independent clocks.
-    private val departedAt: Long? = null
+    private val departedAt: Long? = null,
+    // A later meal update supersedes the status, not the lower bound on the remaining trip.
+    private val mealWaitAt: Long? = if (phase == Phase.MEAL_QUEUE) phaseAt else null
 ) {
     // Null means the speaker did not say. An explicit party declaration replaces the old one.
     private data class Party(val together: Boolean, val at: Long)
@@ -54,7 +56,8 @@ class RecentActivity private constructor(
         if (next.correction) {
             if (next.phase == Phase.PLAN && next.party != null && next.current == current)
                 return RecentActivity(at, next.updatedAt, phase, current, itinerary, next.party, departure,
-                    snapshot, outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep, departedAt = departedAt)
+                    snapshot, outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep,
+                    departedAt = departedAt, mealWaitAt = mealWaitAt)
             // A location correction does not cancel dinner or silently replace the companion.
             if (next.phase == Phase.PLAN && next.current.isEmpty()) return RecentActivity(at, next.updatedAt,
                 Phase.PLAN, current, itinerary, party, departure = true)
@@ -63,7 +66,8 @@ class RecentActivity private constructor(
         // Taking one picture is a moment within an outing, not a new destination.
         if (next.incidentalPhoto && (departure || phase == Phase.ACTIVE || isQueue)) return RecentActivity(at, next.updatedAt,
             phase, current, itinerary + Kind.PHOTO, party, departure, snapshot = true,
-            outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep, departedAt = departedAt)
+            outside = outside || next.outside, phaseAt = phaseAt, earlierMealAt = earlierMealAt, soloStep = soloStep,
+            departedAt = departedAt, mealWaitAt = mealWaitAt)
         if (next.phase == Phase.OTHER_QUEUE || next.phase == Phase.QUEUE && Kind.MEAL !in current) {
             // Keep the meal as an earlier plan only. Its clock, companion and departure
             // constraints are not evidence about the new errand.
@@ -72,9 +76,11 @@ class RecentActivity private constructor(
                 next.party, departure = false, earlierMealAt = mealAt, soloStep = next.soloStep)
         }
         if (next.current.isNotEmpty() && next.current.none { it in itinerary }) return next
+        val mealUpdate = Kind.MEAL in next.current && (next.phase == Phase.ACTIVE || next.phase == Phase.ENDED)
         return RecentActivity(at, next.updatedAt, next.phase, next.current.ifEmpty { current },
             itinerary + next.itinerary, next.party ?: party, departure, snapshot || next.snapshot, outside || next.outside,
-            soloStep = next.soloStep, departedAt = departedAt ?: next.departedAt)
+            soloStep = next.soloStep, departedAt = departedAt ?: next.departedAt,
+            mealWaitAt = next.mealWaitAt ?: if (mealUpdate) mealWaitAt else null)
     }
 
     internal val incidentalPhoto get() = phase == Phase.PHOTO_TAKEN
@@ -100,6 +106,9 @@ class RecentActivity private constructor(
                 append("${elapsed / 1000} 秒前明确出发，未说明目的地。")
             } else append("${elapsed / 1000} 秒前开始这段安排。最近一次明确进度：${phase.label}${current.joinToString("和") { it.label }.ifBlank { "之前的活动" }}。")
             if (departedAt != null && departedAt != at) append("${(now - departedAt) / 1000} 秒前明确出发。")
+            if (mealWaitAt != null && phase != Phase.MEAL_QUEUE) {
+                append("${(now - mealWaitAt) / 1000} 秒前还在等餐，${(now - phaseAt) / 1000} 秒前更新了用餐进度。不要把等餐前的时间算进后续行程。")
+            }
             if (snapshot && Kind.PHOTO !in current) append(if (outside) "途中已经拍过照片，原安排并未因此结束。" else "已经拍过照片，但不能凭这一点推断已出门。")
             if (departure && phase == Phase.PLAN) append(if (outside) "你已经在途中，不要从头再出发。" else "这只是先前的安排；既不要重报刚要出门，也不要编造已经取到餐。可以接着聊，无需报告位置。")
             val remaining = if (snapshot) itinerary - current - Kind.PHOTO else itinerary - current
@@ -434,12 +443,13 @@ class RecentActivity private constructor(
                         edits = edits || editing.containsMatchIn(w) || arrivalThenEdit.containsMatchIn(w)
                     }
                 }
-                // A meal queue puts the remaining legs after that observation, even when we
-                // never saw the departure. It says nothing about when the wait began.
-                val waitingForMeal = activity.phase == Phase.MEAL_QUEUE
-                if ((activity.departure || waitingForMeal) && (returned && (finished || edits) || finished && edits)) {
-                    val start = if (waitingForMeal) activity.phaseAt else activity.outingStart
-                    val minimum = (if (activity.phase == Phase.ACTIVE || activity.isQueue) 0L else 45_000L) +
+                // Count a meal already finished in a previous turn on the same trip. Time
+                // before the last confirmed wait cannot pay for any of the subsequent legs.
+                val wait = activity.mealWaitAt
+                if (wait != null && activity.phase == Phase.ENDED && returned) finished = true
+                if ((activity.departure || wait != null) && (returned && (finished || edits) || finished && edits)) {
+                    val start = wait ?: activity.outingStart
+                    val minimum = (if (wait != null || activity.phase == Phase.ACTIVE || activity.isQueue) 0L else 45_000L) +
                         (if (finished) 60_000L else 0L) + (if (returned) 60_000L else 0L) + (if (edits) 30_000L else 0L)
                     if (now - start < minimum) conflict = true
                 }
