@@ -41,6 +41,9 @@ class GroupViewModelTest {
                 log.value += row
                 row
             }
+            onBlocking { appendReply(eq("one"), eq("r"), any(), any(), any(), any()) } doAnswer {
+                log.value += GroupLine(log.value.size.toString(), it.getArgument(2), it.getArgument(3), it.getArgument(4), 0L)
+            }
             onBlocking { context(eq("one"), eq("r"), any()) } doAnswer { GroupTurnContext(log.value) }
         }
         val catalog = mock<CharacterCatalog> { on { observeCharacters() } doReturn flowOf(members) }

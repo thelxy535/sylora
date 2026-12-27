@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
+internal class GroupReplyRevoked : IllegalStateException("群历史或成员已变更，这条回复未保存。")
+
 /**
  * Account-scoped persistence for multi-character group chats.
  *
@@ -177,6 +179,19 @@ class GroupStore @Inject constructor(
             dao.insertLine(entity)
             dao.touchRoom(owner, room, now)
             entity.toDomain()
+        }
+    }
+
+    // A source line UUID survives unrelated appends but not a clear (even if seq is reused).
+    // Rejoining puts that same line behind the speaker's visibility barrier.
+    internal suspend fun requireReplySource(owner: String, room: String, speaker: String, sourceId: String) {
+        if (!dao.canSeeReplySource(owner, room, speaker, sourceId)) throw GroupReplyRevoked()
+    }
+
+    internal suspend fun appendReply(owner: String, room: String, speaker: String, name: String, text: String, sourceId: String) {
+        database.withTransaction {
+            requireReplySource(owner, room, speaker, sourceId)
+            append(owner, room, speaker, name, text)
         }
     }
 

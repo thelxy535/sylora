@@ -117,6 +117,14 @@ interface GroupDao {
         limit: Int
     ): List<GroupLineEntity>
 
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM group_lines l JOIN group_members m
+            ON m.userId = l.userId AND m.roomId = l.roomId
+            WHERE l.id = :sourceId AND l.userId = :owner AND l.roomId = :room
+              AND m.characterId = :speaker AND l.seq > m.joinedAfterSeq)
+    """)
+    suspend fun canSeeReplySource(owner: String, room: String, speaker: String, sourceId: String): Boolean
+
     // A deleted author's last message may have been the join boundary for another member.
     @Query("""
         SELECT MAX(

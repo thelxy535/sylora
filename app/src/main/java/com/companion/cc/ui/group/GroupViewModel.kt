@@ -2,6 +2,7 @@ package com.companion.cc.ui.group
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.companion.cc.data.group.GroupReplyRevoked
 import com.companion.cc.data.group.GroupStore
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.domain.character.ActivityConflict
@@ -212,21 +213,24 @@ internal class GroupViewModel @Inject constructor(
                         break
                     }
                     checkSession()
+                    val sourceId = context.lines.last().id
                     val output = StringBuilder()
                     responder.reply(entry.owner, room, members, person, context).collect { part ->
+                        store.requireReplySource(entry.owner, room.id, person.id, sourceId)
                         currentCoroutineContext().ensureActive()
                         output.append(part)
                         state.update { it.copy(partial = output.toString()) }
                     }
                     checkSession()
                     check(output.isNotBlank())
-                    store.append(entry.owner, room.id, person.id, person.name, output.toString().trim())
+                    store.appendReply(entry.owner, room.id, person.id, person.name, output.toString().trim(), sourceId)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (state.value.owner == entry.owner && state.value.selected == room.id) {
                     state.update { it.copy(error = when {
+                        e is GroupReplyRevoked -> e.message
                         e is ActivityConflict -> e.message + "可点继续。"
                         posted -> "回复中断，已保存的消息不会丢失。检查模型后可继续。"
                         else -> "未能发送，输入已保留"

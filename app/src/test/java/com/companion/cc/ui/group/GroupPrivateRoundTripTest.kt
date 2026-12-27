@@ -2,6 +2,8 @@ package com.companion.cc.ui.group
 
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
+import androidx.room.withTransaction
+import okio.buffer
 import com.companion.cc.data.character.DefaultCharacterCatalog
 import com.companion.cc.data.character.DefaultCharacterPromptResolver
 import com.companion.cc.data.group.GroupStore
@@ -82,7 +84,7 @@ class GroupPrivateRoundTripTest {
         replies: List<List<String>>, databaseName: String? = null, existingRoom: String? = null,
         clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
         client: OkHttpClient? = null, credential: String = "synthetic-offline", interrupted: Set<Int> = emptySet(),
-        play: suspend Scene.() -> T
+        pause: SsePause? = null, play: suspend Scene.() -> T
     ): T = runBlocking {
         // The ViewModels and the test share one serial main loop. Room and the SSE reader keep
         // their production dispatchers; wait on observable state, not scheduler or thread sleeps.
@@ -109,7 +111,7 @@ class GroupPrivateRoundTripTest {
         val catalog = DefaultCharacterCatalog(users, characters, loader, mock())
         val resolver = DefaultCharacterPromptResolver(loader, users, characters)
         val gson = Gson()
-        val wire = OfflineSse(gson, replies, interrupted)
+        val wire = OfflineSse(gson, replies, interrupted, pause)
         val models = mock<LocalModelRepository>()
         val engine = mock<LocalInferenceEngine>()
         val api = mock<SiliconFlowApi>()
@@ -800,6 +802,78 @@ class GroupPrivateRoundTripTest {
         }
     }
 
+    @Test fun pausedReplyCannotCrossClearOrRejoinAndSwitchingDoesNotEraseHistory() {
+        val errors = mutableListOf<String>()
+        val old = listOf("我还在排队。", "袖口有鹿纹章。")
+        val next = listOf("好，我听着。")
+        for (change in listOf("clear", "rejoin", "clearBeforeDone", "rejoinBeforeDone", "switch", "append", "retry")) {
+            val gate = SsePause()
+            val beforeDone = change.endsWith("BeforeDone")
+            val revoked = change.startsWith("clear") || change.startsWith("rejoin")
+            val frames = when {
+                beforeDone -> listOf(listOf(old.joinToString("")), next, next)
+                change == "retry" -> listOf(old, next, next, next)
+                else -> listOf(old, next, next)
+            }
+            withScene(frames, interrupted = if (change == "retry") setOf(0) else emptySet(), pause = gate) {
+                if (!beforeDone) stores.append(OWNER, id, sunny.id, sunny.name, plan)
+                group.draft("@青柚 你在哪儿？")
+                group.send()
+                try {
+                    gate.paused.await()
+                    assertEquals(1, wire.calls.size)
+                    if (beforeDone) group.ui.first { "鹿纹章" in it.partial }
+                    else assertTrue("准备吃饭" in wire.calls.single().system)
+                    when (change) {
+                        "clear", "clearBeforeDone" -> {
+                            db.groupDao().deleteLines(OWNER, id)
+                            // Reuse the old sequence numbers. Neither max(seq) nor room id is an epoch.
+                            repeat(2) { stores.append(OWNER, id, quiet.id, quiet.name, "新记录$it") }
+                        }
+                        "rejoin", "rejoinBeforeDone" -> db.withTransaction {
+                            stores.update(OWNER, id, ROOM, listOf(quiet.id, "third-synthetic"), GroupMode.CHAT)
+                            stores.update(OWNER, id, ROOM, listOf(sunny.id, quiet.id), GroupMode.CHAT)
+                        }
+                        "switch" -> { openPrivate(); reopenGroup() }
+                        "append" -> stores.append(OWNER, id, quiet.id, quiet.name, "普通的新发言。")
+                    }
+                } finally { gate.release.countDown() }
+                gate.closed.await()
+                group.ui.first { !it.generating }
+                assertEquals(1, wire.calls.size)
+                val committed = rows().count { it.senderId == sunny.id && "鹿纹章" in it.text }
+                if (committed != (if (change == "append") 1 else 0)) errors += "$change committed=$committed"
+                if (!beforeDone && change != "append" && groupVisible.any { "鹿纹章" in it }) errors += "$change displayed stale completion"
+                assertTrue(group.ui.value.partial.isEmpty())
+                if (change == "retry") {
+                    assertNotNull(group.ui.value.error)
+                    group.ui.first { it.lines.any { row -> row.text == "@青柚 你在哪儿？" } }
+                    groupContinue()
+                    assertGroupSuccess()
+                    assertEquals(1, rows().count { it.senderId == sunny.id && it.text == next.single() })
+                    assertEquals(1, rows().count { it.senderId == null && it.text == "@青柚 你在哪儿？" })
+                }
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, question))
+                chat.isLoading.first { !it }
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                reopenGroup()
+                groupSend("@青柚 后来呢？")
+                assertGroupSuccess()
+                val (privateCall, publicCall) = wire.calls.takeLast(2)
+                if (revoked) {
+                    if (listOf(privateCall, publicCall).any { "【你的实际进度】" in it.system || "鹿纹章" in it.text || "苔邮筒" in it.text })
+                        errors += "$change carried revoked context into later request"
+                } else if (change != "append") {
+                    assertTrue(listOf(privateCall, publicCall).all { "准备吃饭" in it.system && "鹿纹章" !in it.text })
+                } else assertTrue("最后确认正在排队" in privateCall.system && "鹿纹章" in publicCall.text)
+                assertFalse("铜铃七" in publicCall.text)
+                assertEquals(frames.size, wire.calls.size)
+            }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
     // Called by the separately selected live probe. No user database, settings, logs or app data.
     internal fun syntheticProviderRoundTrip(client: OkHttpClient, credential: String) =
         withScene(emptyList(), client = client, credential = credential) {
@@ -840,9 +914,33 @@ class GroupPrivateRoundTripTest {
         val text get() = body.messages.joinToString("\n") { it.content }
     }
 
-    /** Terminal application interceptor: captures only the request body and public endpoint.
-     * Never inspects headers, opens a socket, calls proceed(), or uses recorded traffic. */
-    private class OfflineSse(gson: Gson, replies: List<List<String>>, interrupted: Set<Int>) {
+    /** Blocks the response body reader between SSE events, not the ViewModel or Room thread. */
+    private class SsePause {
+        val paused = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val closed = CompletableDeferred<Unit>()
+
+        fun body(prefix: String, suffix: String) = object : okhttp3.ResponseBody() {
+            override fun contentType() = "text/event-stream".toMediaType()
+            override fun contentLength() = -1L
+            private val bytes = object : okio.Source {
+                val first = Buffer().writeUtf8(prefix)
+                val rest = Buffer().writeUtf8(suffix)
+                override fun timeout() = okio.Timeout.NONE
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (!first.exhausted()) return first.read(sink, byteCount)
+                    paused.complete(Unit)
+                    check(release.await(30, java.util.concurrent.TimeUnit.SECONDS))
+                    return rest.read(sink, byteCount)
+                }
+                override fun close() { closed.complete(Unit) }
+            }.buffer()
+            override fun source() = bytes
+        }
+    }
+
+    /** Terminal interceptor: never inspects headers, opens a socket or uses recorded traffic. */
+    private class OfflineSse(gson: Gson, replies: List<List<String>>, interrupted: Set<Int>, pause: SsePause?) {
         val calls = CopyOnWriteArrayList<Sent>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -854,8 +952,10 @@ class GroupPrivateRoundTripTest {
                 }
                 if (calls.lastIndex !in interrupted) append("data: [DONE]\n\n")
             }
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body(events.toResponseBody("text/event-stream".toMediaType())).build()
+            val split = events.indexOf("\n\n") + 2
+            val response = if (pause != null && calls.lastIndex == 0) pause.body(events.substring(0, split), events.substring(split))
+                else events.toResponseBody("text/event-stream".toMediaType())
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(response).build()
         }.build()
     }
 
