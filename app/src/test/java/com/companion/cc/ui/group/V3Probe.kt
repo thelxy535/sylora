@@ -185,6 +185,24 @@ internal class ObservedBody(private val upstream: ResponseBody, sample: ProbeSam
     override fun source() = observed
 }
 
+/** Compare complete rendered entries, not substrings of the prompt or text spanning two speakers. */
+internal class ProbeGroupTranscript(prompt: String) {
+    private val entries = prompt.lineSequence().dropWhile { it != "<group_transcript>" }.drop(1)
+        .takeWhile { it != "</group_transcript>" }
+        .map { if (it.startsWith('[')) it.substringAfter("] ", it) else it }.toHashSet()
+
+    fun containsGroupLine(label: String, saved: String): Boolean {
+        // GroupResponder folds message content before adding the label. Never join transcript lines
+        // or clip a candidate: a partial quotation is not evidence for a complete saved turn.
+        val body = separators.replace(saved, " ").trim().replace('<', '‹').replace('>', '›')
+        return body.isNotEmpty() && "$label：$body" in entries
+    }
+
+    private companion object {
+        val separators = Regex("[ \\u0000-\\u001F\\u007F\\u2028\\u2029]+")
+    }
+}
+
 /** Exactly one dispatch permit per scheduled user action. A retry cannot spend the next turn. */
 internal class V3Probe private constructor(
     val stage: ProbeStage, private val credential: String?, private val fixture: ((Int) -> String)?,
@@ -268,14 +286,8 @@ internal class V3Probe private constructor(
             check("铜铃七" !in raw && "雾灯小组" in system && "苔邮筒" in raw)
             check((if (step.peer) "以「瓷墨」" else "以「青柚」") in system)
         }
-        val transcript = if (step.privateChat) "" else chat.messages.single { it.role == "user" }.content
-        fun containsGroupLine(label: String, text: String): Boolean {
-            val expected = "$label：$text"
-            return transcript.lineSequence().any { line ->
-                (if (line.startsWith('[')) line.substringAfter("] ", line) else line) == expected
-            }
-        }
-        val peerContext = previousPeerLine?.let { containsGroupLine(if (step.peer) "青柚" else "瓷墨", it) } == true
+        val transcript = if (step.privateChat) null else ProbeGroupTranscript(chat.messages.single { it.role == "user" }.content)
+        val peerContext = previousPeerLine?.let { transcript?.containsGroupLine(if (step.peer) "青柚" else "瓷墨", it) } == true
         previousPeerLine = null
         if (!offline) check(beforeSunset())
         budget?.reserve(stage, samples.size)
@@ -290,9 +302,9 @@ internal class V3Probe private constructor(
         }
         val visibleQuestions = (1..samples.size + 1).filter { number ->
             val q = stage.steps[number - 1]
-            q.privateChat == step.privateChat && if (step.privateChat)
+            q.privateChat == step.privateChat && if (transcript == null)
                 chat.messages.any { it.role == "user" && it.content == q.question }
-            else containsGroupLine("用户", q.question)
+            else transcript.containsGroupLine("用户", q.question)
         }
         sample.priorQuestionSteps = visibleQuestions.filter { it <= samples.size }
         sample.sourceCandidates = buildList {
@@ -301,9 +313,9 @@ internal class V3Probe private constructor(
                 if (origin.privateChat != step.privateChat) continue
                 val name = if (origin.peer) "瓷墨" else "青柚"
                 val label = if (origin.peer == step.peer) "你（$name）" else name
-                if (replies.all { reply -> if (step.privateChat)
+                if (replies.all { reply -> if (transcript == null)
                     chat.messages.any { it.role == "assistant" && it.content == reply }
-                    else containsGroupLine(label, reply) }) add(candidate(number, if (origin.peer) "B" else "A"))
+                    else transcript.containsGroupLine(label, reply) }) add(candidate(number, if (origin.peer) "B" else "A"))
             }
             for (number in visibleQuestions) {
                 val question = stage.steps[number - 1].question
