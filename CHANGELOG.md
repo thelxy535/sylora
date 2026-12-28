@@ -1,5 +1,12 @@
 # 版本更新日志
 
+## 0.0.98-beta.1（versionCode: 98）
+- 换用新的自适应启动图标 `ic_launcher_sylora_new`（含圆形变体），移除旧的 blue 图标资源。
+- 启动动画接入 `Theme.CC.Launch` 与 `SplashMotionPolicy`，按系统动画开关与省电设置决定时长；删除 `values-night`、`values-v31` 的 theme 覆盖，避免夜间与 Android 12+ 表现不一致。
+- 记忆首页空态收敛，`MemoryHubViewModel.state` 改为 `stateIn(WhileSubscribed(5s))`，新增 `HomeHero` 与渲染回归测试。
+- 补齐 release 混淆规则：`hiltViewModel()`、Hilt 生成的 `_HiltModules`/`_HiltComponents`、WorkManager 反射实例化、`ViewModelProvider.Factory`。0.0.97 是首个经过 R8 的正式包，缺少这些规则会让内联调用 `hiltViewModel()` 的页面在 release 下崩溃。
+- 0.0.97 的正式包不含上述图标与动画（相关改动此前未提交），请以本版为准。
+
 ## 0.0.97-beta.1（versionCode: 97）— 首个可覆盖升级的签名版
 
 - 改用固定签名身份发布 `com.companion.cc` 正式包。包名与签名此后不再变化，后续版本可通过系统安装器直接覆盖升级，不必卸载，也不再清空聊天与记忆。

@@ -13,6 +13,29 @@
 -keep class dagger.hilt.** { *; }
 -keep class javax.inject.** { *; }
 
+# hiltViewModel() resolves the ViewModel factory reflectively, and Hilt generates
+# per-App classes (_HiltModules/_HiltComponents) that R8 would otherwise rename or
+# strip. Missing these makes any screen that calls hiltViewModel() inline crash with
+# InstantiationException/RuntimeException in release builds only.
+-keep class androidx.lifecycle.ViewModel { <init>(); }
+-keepclassmembers class * extends androidx.lifecycle.ViewModel {
+    <init>(...);
+}
+-keep class * extends androidx.lifecycle.ViewModelProvider$Factory { *; }
+-keep @dagger.hilt.android.AndroidEntryPoint class * { *; }
+-keep @dagger.hilt.android.lifecycle.HiltViewModel class * { <init>(...); }
+-keepclassmembers class **_HiltModules* { *; }
+-keepclassmembers class **_HiltComponents* { *; }
+-keep class dagger.hilt.internal.** { *; }
+
+# WorkManager instantiates workers by class name.
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(...);
+}
+-keep class * extends androidx.work.CoroutineWorker {
+    public <init>(...);
+}
+
 # Keep Room
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class *
