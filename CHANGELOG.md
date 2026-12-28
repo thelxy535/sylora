@@ -1,6 +1,20 @@
 # 版本更新日志
 
-## 当前开发预览：0.0.96-beta.1（versionCode: 30）
+## 0.0.97-beta.1（versionCode: 97）— 首个可覆盖升级的签名版
+
+- 改用固定签名身份发布 `com.companion.cc` 正式包。包名与签名此后不再变化，后续版本可通过系统安装器直接覆盖升级，不必卸载，也不再清空聊天与记忆。
+- `versionCode` 由 `appVersionName` 推导（0.0.97 → 97），不会再因为手工忘记递增而被系统拒绝覆盖。CI 用 `aapt dump badging` 校验 APK 的版本号与源码一致。
+- 标签改为 `v0.0.97-beta.1` 形式，`preview-*` 标签也纳入构建。此前签名 job 只在 `refs/tags/v*` 下触发，`preview-0.0.95`／`preview-0.0.96` 两次发版根本没有触发 CI，上传的是手工打的 Debug 包。
+- CI 新增 Room 迁移全链校验：13→22 每一级必须同时出现在 `AppDatabaseMigrations.kt` 的 `Migration(v, v+1)` 和 `AppDatabase.kt` 的 `APP_MIGRATION_v_v+1` 注册表里。
+- 修复 `ResolvedCharacterPrompt` 的 `rhythm` 构造器默认值在 Mockito 打桩期间解引用 `config.id`，导致 `CompanionTimelineTest` 抛 `UnfinishedStubbingException`（main 上 835 个测试挂 1 个）；同时修好 `copy(config = …)` 会保留旧角色节奏的问题。
+- 自建视觉服务地址不再硬编码进 APK。此前 `https://154-217-251-47.sslip.io` 把运维 IP 明文分发给每个下载者；现在改为在设置页填写并存入本地，强制 HTTPS 且主机名须含点。
+- Room schema 提交检查改为从 `AppDatabase.APP_DATABASE_VERSION` 推导路径。此前写死 21.json 而数据库已是 22，这项检查恒定通过。
+- 联网的 SyntheticFlow 探针移出默认单测，需加 `-PsyloraLiveProbe` 显式开启，避免普通 `./gradlew test` 触发真实计费请求。
+- 移除无实际作用的 `android.enableJetifier`。
+
+**从 0.0.96-beta.1 等 Debug 预览版迁移：** 预览版包名是 `com.companion.cc.debug`，与本版 `com.companion.cc` 不同，两者可以并排安装。先在旧版「设置 → 数据与备份」导出加密备份，装好本版后导入并核对角色、聊天和记忆，确认无误再卸载旧版。旧版导出的文件可能含 API Key，请勿分享。
+
+## 0.0.96-beta.1（versionCode: 30）
 
 - 沉浸星核随输入、思考、回复、录音和朗读变化。动态背景可以独立关闭，本机推理时暂停背景、降低星核刷新频率。
 - 玻璃、雾面、液态、织物、磨砂可实时预览。支持横屏和大字号；退出精简材质后恢复原选择。
