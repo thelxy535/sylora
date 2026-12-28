@@ -239,8 +239,22 @@ jobs:
           unset KEYSTORE_B64
           "$tools/zipalign" -f 4 "$input" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
-          cert="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')"
-          [[ "${cert,,}" == "${EXPECTED_CERT,,}" ]]
+          # apksigner renamed this label across build-tools releases: older tools print
+          # "Signer #1 certificate SHA-256 digest: …" while build-tools 37 prints
+          # "V3.0 Signer: certificate SHA-256 digest: …". Match the suffix, not the prefix,
+          # and fail loudly instead of letting an empty value fall through a silent [[ ]].
+          verify_out="$("$tools/apksigner" verify --print-certs "$apk" 2>&1)"
+          cert="$(printf '%s\n' "$verify_out" | sed -n 's/.*SHA-256 digest:[[:space:]]*//p' | head -1 | tr -d '[:space:]')"
+          if [ -z "$cert" ]; then
+            echo "::error::Could not read the signer certificate digest from apksigner."
+            printf '%s\n' "$verify_out"
+            exit 1
+          fi
+          if [ "${cert,,}" != "${EXPECTED_CERT,,}" ]; then
+            echo "::error::Signed APK certificate is $cert but SYLORA_CERT_SHA256 is $EXPECTED_CERT"
+            exit 1
+          fi
+          echo "Signer certificate SHA-256 matches the pinned identity: $cert"
           (cd release-assets && sha256sum "${apk##*/}" > "${apk##*/}.sha256")
 
       - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5

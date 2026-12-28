@@ -55,19 +55,19 @@
 
 ## Android 体验版
 
-**[直接下载 0.0.96-beta.1 通用 APK](https://github.com/thelxy535/sylora/releases/download/preview-0.0.96-beta.1/sylora-0.0.96-beta.1-android-debug.apk)** · [版本说明与 SHA-256 校验文件](https://github.com/thelxy535/sylora/releases/tag/preview-0.0.96-beta.1)
+**[直接下载 0.0.97-beta.1 通用 APK](https://github.com/thelxy535/sylora/releases/download/v0.0.97-beta.1/sylora-v0.0.97-beta.1-android-release.apk)** · [版本说明与 SHA-256 校验文件](https://github.com/thelxy535/sylora/releases/tag/v0.0.97-beta.1)
 
 1. 手机用户直接下载并打开上方 `.apk`，无需登录 GitHub 或解压。其他版本见 [Releases](https://github.com/thelxy535/sylora/releases)。
-2. 支持 Android 8.0 及以上版本。首次安装时，系统可能要求允许浏览器或文件管理器安装应用。**升级前请先导出备份。** Debug 包名为 `com.companion.cc.debug`，不同构建的签名可能不同；若必须卸载旧版，卸载会清除本地数据。
+2. 支持 Android 8.0 及以上版本。首次安装时，系统可能要求允许浏览器或文件管理器安装应用。**这个包用固定签名身份发布，此后每一版都能直接覆盖升级，不必卸载。**
 3. 首次使用可下载或导入 GGUF 模型并点选启用，本机文字对话无需 API Key。使用云端时，请自行配置 OpenAI 兼容服务的地址、模型和 API Key。
 
-**从 0.0.95-beta.1 升级：** 两版 Debug 签名不同，不能直接覆盖或并排安装。不要先卸载。先导出加密备份，确认备份在应用目录外且口令可用，另存模型、图片和形象文件。
+**从 0.0.97-beta.1 起：** 包名固定为 `com.companion.cc`，签名密钥固定，`versionCode` 由版本号推导并严格递增。之后的任意新版都可以通过系统安装器直接覆盖，聊天记录、角色设定、记忆和关系状态都会保留。
 
-**本版新增：** 在「设置 → 外观与声音 → 主题与阅读 → 材质与星核」实时预览五种材质。沉浸星核会随输入、思考和回复变化。消息页与聊天菜单可直接打开模型下载面板，记忆候选可逐条确认。
+**本版新增：** 首个可覆盖升级的签名版，取代此前所有 Debug 预览包。CI 新增 Room 迁移全链校验（13→22 每一级都要在两处注册表里出现），`versionCode` 与 `versionName` 由 CI 用 `aapt dump badging` 对齐源码。自建视觉服务地址不再硬编码进 APK。
 
-### 从旧体验版迁移到签名版（开发中）
+### 从旧 Debug 体验版迁移到签名版
 
-上面的 `0.0.96-beta.1` 使用 Debug 签名。正式版 `com.companion.cc` 不能直接覆盖它。**不要先卸载旧版。** 在「设置 → 数据与备份」导出口令加密备份并妥善保存，等正式版发布后并排安装、导入，再核对角色、聊天和记忆。旧版导出的文件可能含 API Key，请勿分享；在新版重新配置密钥和本机模型。
+0.0.96-beta.1 及更早的预览包使用 Debug 签名，包名是 `com.companion.cc.debug`，与本版 `com.companion.cc` 不同，因此两者可以并排安装。**不要先卸载旧版。** 在旧版「设置 → 数据与备份」导出口令加密备份并另存到应用目录之外，确认口令可用；装好本版后导入，核对角色、聊天和记忆都还在，再卸载旧版。旧版导出的文件可能含 API Key，请勿分享；在新版重新配置密钥和本机模型。
 
 开发版可从「设置 → 关于软件」重新进入引导，或检查稳定版、测试版。自动检查默认关闭；开启后每 24 小时最多在消息页查询一次 GitHub，本机对话模式下暂停自动检查，不自动下载安装。签名版会核对文件大小、SHA-256、包名、签名及版本，安装前先备份，最终由 Android 提示确认。
 
