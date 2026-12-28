@@ -86,6 +86,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Initialization refused. Stop here.' }
 
 **单阶段执行。** 由操作方安全注入进程变量 `SYLORA_V3_API_KEY`，勿写入命令、Gradle 属性、源码、日志或聊天。收到首发核验后，在独立进程显式设 `SYLORA_V3_LIVE=1` 和价格复核门 `SYLORA_V3_REVIEWED=CNY3-V3-2-8`；`SYLORA_V3_STAGE` 每次只取一个值：依次 `CONNECT`（2 次私/群中文 SSE）、`LUNCH`（7 个受控时点，不是真实等待）、`MIDNIGHT`（6 次跨午夜双角色短样本）。不支持 `ALL`，不要用循环连跑。逐阶段运行以下单项，再核对 JUnit XML 和账本；**缺专用密钥或开关时 JUnit 跳过，不是连通成功**。
 
+**仅限单独获批的午夜续授权。** 默认仍为累计 3 元。仅当原账本前九步全部结清、午夜尚未开始，并已复核当前价格及既有回执，才可在该次 `MIDNIGHT` 子进程另设 `SYLORA_V3_EXTENSION=MIDNIGHT-CNY5-TOTAL`：累计上限改为 **5 元**，不是再加 5 元。文件、历史、每次预留和全程最多 15 次不变。进入午夜后不得重启续跑；失败不重试、不重置账本。
+
 ```powershell
 .\gradlew.bat --offline --no-build-cache :app:cleanTestDebugUnitTest :app:testDebugUnitTest --tests "com.companion.cc.ui.group.SiliconFlowV3ProbeTest.liveSyntheticRoundTrip"
 ```

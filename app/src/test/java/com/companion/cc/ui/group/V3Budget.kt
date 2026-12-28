@@ -12,11 +12,13 @@ import java.nio.file.StandardOpenOption.WRITE
  * One supervisor-provisioned file for all three invocations, outside build/checkout directories.
  * Never create, truncate, repair or reset it here. An orphaned reservation stops the campaign.
  */
-internal class V3Budget private constructor(private val channel: FileChannel) : Closeable {
+internal class V3Budget private constructor(private val channel: FileChannel, private val midnightExtension: Boolean) : Closeable {
     private var next = 0
     private var pending = false
     var committed = 0
         private set
+
+    private val limitForNext: Int get() = if (midnightExtension && schedule.getOrNull(next)?.first == ProbeStage.MIDNIGHT) 5_000_000 else LIMIT
 
     private fun restore() {
         checkNotNull(channel.tryLock()) { "V3 budget busy" }
@@ -28,7 +30,7 @@ internal class V3Budget private constructor(private val channel: FileChannel) : 
         for (entry in journal.removePrefix(HEADER).dropLast(1).split('\n')) {
             if (entry.isEmpty() && journal == HEADER) break
             if (!pending) {
-                check(entry == "R $next" && next < schedule.size && committed + RESERVE <= LIMIT)
+                check(entry == "R $next" && next < schedule.size && committed + RESERVE <= limitForNext)
                 committed += RESERVE
                 pending = true
             } else {
@@ -40,6 +42,9 @@ internal class V3Budget private constructor(private val channel: FileChannel) : 
             }
         }
         check(!pending) { "V3 reservation unresolved" }
+        if (midnightExtension) check(schedule.getOrNull(next) == (ProbeStage.MIDNIGHT to 0)) {
+            "V3 extension requires a settled campaign immediately before MIDNIGHT"
+        }
     }
 
     private fun append(entry: String) {
@@ -50,7 +55,7 @@ internal class V3Budget private constructor(private val channel: FileChannel) : 
 
     @Synchronized fun reserve(stage: ProbeStage, index: Int) {
         check(!pending && schedule.getOrNull(next) == (stage to index)) { "V3 stage out of order or already spent" }
-        check(committed + RESERVE <= LIMIT) { "V3 shared CNY budget exhausted" }
+        check(committed + RESERVE <= limitForNext) { "V3 shared CNY budget exhausted" }
         pending = true
         committed += RESERVE
         append("R $next")
@@ -85,8 +90,8 @@ internal class V3Budget private constructor(private val channel: FileChannel) : 
             }
         }
 
-        fun open(file: File): V3Budget {
-            val budget = V3Budget(FileChannel.open(file.toPath(), READ, WRITE))
+        fun open(file: File, midnightExtension: Boolean = false): V3Budget {
+            val budget = V3Budget(FileChannel.open(file.toPath(), READ, WRITE), midnightExtension)
             try {
                 budget.restore()
                 return budget

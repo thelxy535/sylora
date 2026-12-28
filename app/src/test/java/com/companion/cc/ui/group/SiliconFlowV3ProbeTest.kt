@@ -33,7 +33,7 @@ class SiliconFlowV3ProbeTest {
 
     @Test fun liveSyntheticRoundTrip() {
         val probe = V3Probe.authorized(System.getenv("SYLORA_V3_LIVE"), System.getenv("SYLORA_V3_STAGE"),
-            System.getenv("SYLORA_V3_REVIEWED")) { System.getenv("SYLORA_V3_API_KEY") }
+            System.getenv("SYLORA_V3_REVIEWED"), System.getenv("SYLORA_V3_EXTENSION")) { System.getenv("SYLORA_V3_API_KEY") }
         assumeTrue("live V3 stage, review or dedicated credential absent", probe != null)
         probe!!.use {
             GroupPrivateRoundTripTest().syntheticProviderRoundTrip(it)
@@ -186,6 +186,42 @@ class SiliconFlowV3ProbeTest {
             assertThrows(IllegalStateException::class.java) { ledger.reserve(ProbeStage.MIDNIGHT, 0) }
             assertThrows(IllegalStateException::class.java) { ledger.reserve(ProbeStage.CONNECT, 0) }
         }
+    }
+
+    @Test fun extendedMidnightOnlyStartsAtNineAndCannotRestartOrSpendSixteen() {
+        for ((stage, option) in listOf("CONNECT" to "MIDNIGHT-CNY5-TOTAL", "LUNCH" to "MIDNIGHT-CNY5-TOTAL", "MIDNIGHT" to "CNY5"))
+            assertNull(V3Probe.authorized("1", stage, "CNY3-V3-2-8", option) { error("unexpected credential lookup") })
+        val file = journal()
+        fun reject(f: File) = assertThrows(IllegalStateException::class.java) { V3Budget.open(f, midnightExtension = true).close() }
+        reject(file)
+        for (stage in listOf(ProbeStage.CONNECT, ProbeStage.LUNCH)) V3Budget.open(file).use { ledger ->
+            stage.steps.forEachIndexed { i, step -> ledger.reserve(stage, i); ledger.settle(completed(step, null)) }
+        }
+        val original = file.readText()
+        V3Budget.open(file).use { ledger -> assertThrows(IllegalStateException::class.java) { ledger.reserve(ProbeStage.MIDNIGHT, 0) } }
+        assertEquals(original, file.readText())
+        val malformed = File(temp.root, "malformed").apply { writeText(original.replace("R 8\n", "R 7\n")) }
+        reject(malformed)
+        val stage = ProbeStage.MIDNIGHT
+        for (settled in listOf(false, true)) {
+            val interrupted = File(temp.root, "restart-$settled").apply { writeText(original) }
+            V3Budget.open(interrupted, midnightExtension = true).use { ledger ->
+                ledger.reserve(stage, 0)
+                if (settled) ledger.settle(completed(stage.steps.first(), null))
+            }
+            reject(interrupted)
+        }
+        V3Budget.open(file, midnightExtension = true).use { ledger ->
+            for ((i, step) in stage.steps.withIndex()) {
+                ledger.reserve(stage, i)
+                ledger.settle(completed(step, null))
+            }
+            assertEquals(4_975_200, ledger.committed)
+            assertThrows(IllegalStateException::class.java) { ledger.reserve(stage, 6) }
+        }
+        reject(file)
+        assertThrows(IllegalStateException::class.java) { V3Budget.open(file).close() }
+        assertTrue(file.readText().startsWith(original))
     }
 
     @Test fun validProviderUsageAllowsFifteenButNotSixteenOrConcurrentSpend() {

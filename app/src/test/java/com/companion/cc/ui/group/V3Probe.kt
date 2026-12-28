@@ -353,14 +353,15 @@ internal class V3Probe private constructor(
 
         private fun beforeSunset() = LocalDate.now(ZoneId.of("Asia/Shanghai")) < LocalDate.of(2027, 1, 8)
 
-        fun authorized(enabled: String?, selection: String?, confirmed: String?, key: () -> String?): V3Probe? {
+        fun authorized(enabled: String?, selection: String?, confirmed: String?, extension: String? = null, key: () -> String?): V3Probe? {
             if (enabled != "1" || confirmed != "CNY3-V3-2-8") return null
             val stage = ProbeStage.entries.singleOrNull { it.name == selection } ?: return null
+            if (extension != null && (extension != "MIDNIGHT-CNY5-TOTAL" || stage != ProbeStage.MIDNIGHT)) return null
             val value = key()?.takeIf { it.isNotBlank() && it.all { c -> c.code in 33..126 } } ?: return null
             check(beforeSunset()) { "V3 service window ended" }
             val journal = File(System.getProperty("user.home"), ".sylora-v3-cny3.journal")
             val review = V3Review(journal.toPath().resolveSibling(".sylora-v3-review"), value, live = true)
-            return V3Probe(stage, value, null, V3Budget.open(journal), review = review)
+            return V3Probe(stage, value, null, V3Budget.open(journal, midnightExtension = extension != null), review = review)
         }
     }
 }
