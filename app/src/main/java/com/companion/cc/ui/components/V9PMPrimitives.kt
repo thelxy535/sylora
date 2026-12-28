@@ -1,6 +1,7 @@
 package com.companion.cc.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -44,6 +45,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -67,12 +73,13 @@ fun V9PMIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     selected: Boolean = false,
-    size: Dp = 48.dp,
-    iconSize: Dp = 20.dp,
+    size: Dp = 40.dp,
+    iconSize: Dp = 22.dp,
     shape: Shape = CircleShape,
     tint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val colors = MaterialTheme.colorScheme
+    val glass = LocalVisualTheme.current.tokens.glass
     val fill = when {
         selected -> colors.primaryContainer
         enabled -> materialFill()
@@ -92,9 +99,52 @@ fun V9PMIconButton(
         contentAlignment = Alignment.Center
     ) {
         val ink = if (selected || tint == colors.primary) colors.onPrimaryContainer else tint
-        Box(Modifier.size(size).background(fill, shape).border(.5.dp, LocalVisualTheme.current.tokens.glass.border, shape),
+        Box(Modifier.size(size).background(fill, shape).border(.5.dp, glass.border, shape),
             contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = ink.copy(alpha = if (enabled) 1f else .42f), modifier = Modifier.size(iconSize))
+            SyloraSymbol(icon, contentDescription, Modifier.size(iconSize).clearAndSetSemantics { },
+                ink.copy(alpha = if (enabled) 1f else .42f))
+        }
+    }
+}
+
+/** Shared SYLORA line grammar: rounded 1.7dp strokes, orbit cuts, and one optical star node. */
+@Composable
+fun SyloraSymbol(icon: ImageVector, description: String, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurface) {
+    // Accessibility labels can contain character names. Only the actual vector identifies the action.
+    val glyph = icon.name.substringAfterLast('.')
+    when (glyph) {
+        "Search", "Groups", "Group", "Add", "Send", "ArrowUpward", "ArrowBack", "ChevronLeft",
+        "Close", "BubbleChart", "Tune", "ChatBubbleOutline", "AccountCircle" -> Unit
+        else -> {
+            Icon(icon, description, modifier, tint)
+            return
+        }
+    }
+    Canvas(modifier.semantics { contentDescription = description }) {
+        val unit = size.minDimension
+        val s = unit / 24f
+        val stroke = Stroke(width = 1.7f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun line(points: List<Pair<Float, Float>>) {
+            val p = Path().apply { moveTo(points.first().first*s, points.first().second*s); points.drop(1).forEach { lineTo(it.first*s,it.second*s) } }
+            drawPath(p, tint, style = stroke)
+        }
+        fun circle(x: Float, y: Float, r: Float, width: Float = 1.7f) = drawCircle(tint, r*s, androidx.compose.ui.geometry.Offset(x*s,y*s), style = Stroke(width*s))
+        fun star(x: Float, y: Float, r: Float) {
+            drawLine(tint, androidx.compose.ui.geometry.Offset((x-r)*s,y*s), androidx.compose.ui.geometry.Offset((x+r)*s,y*s), 1.7f*s, StrokeCap.Round)
+            drawLine(tint, androidx.compose.ui.geometry.Offset(x*s,(y-r)*s), androidx.compose.ui.geometry.Offset(x*s,(y+r)*s), 1.7f*s, StrokeCap.Round)
+            drawCircle(tint, 1.25f*s, androidx.compose.ui.geometry.Offset(x*s,y*s))
+        }
+        when (glyph) {
+            "Search" -> { circle(10.5f,10.5f,6.3f); line(listOf(15f to 15f,21f to 21f)); star(10f,10f,2f) }
+            "Groups", "Group" -> { circle(9f,8f,3f); circle(17f,9f,2.5f); line(listOf(3f to 19f,3.5f to 16f,6f to 14f,12f to 14f,15f to 17f,15f to 20f)); line(listOf(15f to 15f,19f to 15f,21f to 17f,21f to 20f)); star(9f,8f,1f) }
+            "Add" -> { line(listOf(12f to 4f,12f to 20f)); line(listOf(4f to 12f,20f to 12f)); star(19f,5f,2f) }
+            "Send", "ArrowUpward" -> { line(listOf(4f to 12f,20f to 4f,16f to 20f,11f to 14f,4f to 12f)); line(listOf(11f to 14f,20f to 4f)) }
+            "ArrowBack", "ChevronLeft" -> line(listOf(14f to 5f,7f to 12f,14f to 19f))
+            "Close" -> { line(listOf(6f to 6f,18f to 18f)); line(listOf(18f to 6f,6f to 18f)) }
+            "BubbleChart" -> { circle(12f,12f,8f); circle(12f,12f,4f); star(12f,12f,1.5f); drawCircle(tint,1.4f*s,androidx.compose.ui.geometry.Offset(19f*s,6f*s)) }
+            "Tune" -> { circle(12f,12f,3f); line(listOf(12f to 2.5f,12f to 5f)); line(listOf(12f to 19f,12f to 21.5f)); line(listOf(2.5f to 12f,5f to 12f)); line(listOf(19f to 12f,21.5f to 12f)); line(listOf(5.3f to 5.3f,7.1f to 7.1f)); line(listOf(16.9f to 16.9f,18.7f to 18.7f)); line(listOf(18.7f to 5.3f,16.9f to 7.1f)); line(listOf(7.1f to 16.9f,5.3f to 18.7f)) }
+            "ChatBubbleOutline" -> { circle(11f,11f,7f); line(listOf(6f to 17f,5f to 21f,10f to 18f)); star(11f,11f,2f) }
+            "AccountCircle" -> { circle(12f,8f,3.5f); val p=Path().apply { moveTo(4f*s,21f*s); cubicTo(4f*s,16f*s,20f*s,16f*s,20f*s,21f*s) }; drawPath(p,tint,style=stroke); star(17.5f,6f,1.4f) }
         }
     }
 }
@@ -247,7 +297,7 @@ fun V9PMTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (onNavigateBack != null) {
-                V9PMIconButton(Icons.Default.ArrowBack, navigationContentDescription, onNavigateBack, size = 48.dp, tint = colors.onSurface)
+                V9PMIconButton(Icons.Default.ArrowBack, navigationContentDescription, onNavigateBack, tint = colors.onSurface)
             } else {
                 Spacer(Modifier.size(48.dp))
             }
@@ -263,7 +313,6 @@ fun V9PMTopBar(
                     contentDescription = action.contentDescription,
                     onClick = action.onClick,
                     enabled = action.enabled,
-                    size = 48.dp,
                     tint = colors.onSurface
                 )
             }

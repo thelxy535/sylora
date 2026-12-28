@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -36,6 +38,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.companion.cc.R
 import com.companion.cc.domain.inference.localInferenceWorkload
+import com.companion.cc.ui.designsystem.selectionMotion
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -49,6 +52,7 @@ internal class FluxScene {
     var coreNanos by mutableLongStateOf(0L)
     var elapsedNanos by mutableLongStateOf(0L)
     var offset by mutableStateOf(Offset.Zero)
+    var velocity = Offset.Zero
     var target = Offset.Zero
 }
 
@@ -104,10 +108,15 @@ internal fun RunFluxClock(scene: FluxScene, animate: Boolean) {
                     val elapsed = (now - last).coerceIn(0L, 120_000_000L)
                     if (cores) scene.coreNanos += elapsed
                     if (animate && !busy) {
+                        val dt = elapsed * 1e-9f
+                        // One shared critically damped response; release returns to center without a snap.
                         val delta = scene.target - scene.offset
-                        if (delta != Offset.Zero) {
-                            scene.offset = if (delta.getDistanceSquared() < 1e-7f) scene.target
-                                else scene.offset + delta * (elapsed * 3e-9f)
+                        val acceleration = delta * 34f - scene.velocity * 11f
+                        scene.velocity += acceleration * dt
+                        scene.offset += scene.velocity * dt
+                        if (delta.getDistanceSquared() < 1e-5f && scene.velocity.getDistanceSquared() < 1e-5f) {
+                            scene.offset = scene.target
+                            scene.velocity = Offset.Zero
                         }
                         scene.elapsedNanos += elapsed
                     }
@@ -139,26 +148,28 @@ private object FieldScale : ContentScale {
 }
 
 @Composable
-internal fun FluxField(scene: FluxScene, backdrop: BackdropSpec, route: VisualRoute, animate: Boolean) {
+internal fun FluxField(scene: FluxScene, backdrop: BackdropSpec, route: VisualRoute, animate: Boolean, mainTab: Boolean) {
     val immersive = route == VisualRoute.CHAT && scene.immersiveLayers > 0
     val artwork = fluxArtwork(LocalVisualCustomization.current.fluxTheme, backdrop.isDark, immersive)
     val anchor = if (immersive) .35f else .28f
     val overscan = 1.018f
     val intensity = when {
         immersive -> 1f
-        route == VisualRoute.HOME -> .93f
+        // Keep the same sky under all four tabs, including launch → home. Custom images are resolved separately.
+        mainTab || route == VisualRoute.HOME -> if (backdrop.isDark) .54f else .46f
         route == VisualRoute.CHAT -> if (backdrop.isDark) .22f else .32f
         else -> if (backdrop.isDark) .16f else .22f
     }
-    // Compounding full-strength highlights on quiet pages washes out secondary text.
-    val strength = if (immersive || route == VisualRoute.HOME) intensity else intensity * intensity
-    val motionStrength = strength * backdrop.motionScale
+    // Only interpolate the same artwork. Changing theme or entering orbit swaps the plate and ink together.
+    val exposure = if (animate) key(artwork) { selectionMotion(intensity) } else null
     Box(Modifier.fillMaxSize().background(backdrop.baseStart)) {
         AsyncImage(
-            model = artwork, contentDescription = null, alpha = intensity, contentScale = FieldScale,
+            model = artwork, contentDescription = null, alpha = if (animate) 1f else intensity, contentScale = FieldScale,
             alignment = BiasAlignment(0f, 2f * anchor - 1f),
             modifier = Modifier.fillMaxSize().then(if (animate) Modifier.graphicsLayer {
                 // Keep the plate stationary between gestures. Only the optics tick.
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+                alpha = exposure?.value ?: intensity
                 scaleX = overscan
                 scaleY = scaleX
                 translationX = size.width * .012f * scene.offset.x
@@ -181,7 +192,11 @@ internal fun FluxField(scene: FluxScene, backdrop: BackdropSpec, route: VisualRo
                     val save = canvas.save()
                     canvas.translate(left + w * .012f * shift.x, top + h * .009f * shift.y)
                     canvas.scale(width / 1000f, height / 2000f)
-                    motion.draw(canvas, scene.elapsedNanos, motionStrength, shift)
+                    // Read the clock here, not in composition: ticking should only redraw the optics.
+                    val elapsed = scene.elapsedNanos
+                    val breathing = .955f + .045f * kotlin.math.sin(elapsed * 4.3e-10f + .4f)
+                    val light = exposure?.value ?: intensity
+                    motion.draw(canvas, elapsed, light * light * backdrop.motionScale * breathing, shift)
                     canvas.restoreToCount(save)
                 }
             })

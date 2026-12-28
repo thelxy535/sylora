@@ -7,12 +7,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.model.Message
@@ -93,5 +97,56 @@ class ConversationMenuTest {
         compose.runOnIdle { assertEquals(0, opened) }
         compose.onNodeWithText("缪斯").performClick()
         compose.runOnIdle { assertEquals(1, opened) }
+    }
+
+    @Test fun latestConversationLivesInHeroAndKeepsItsOwnMenu() {
+        val muse = ChatCharacter.BuiltIn("muse", "缪斯", null, "")
+        val other = ChatCharacter.BuiltIn("xiaocan", "小璨", null, "")
+        val message = Message("id", "u", "muse", MessageRole.USER, "今晚去看星吗", 10L)
+        val recent = HomeCharacterItem(muse, message, true)
+        val rows = listOf(recent, HomeCharacterItem(other, null, false))
+        var pinned = false
+        var muted = false
+        var opened = 0
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.width(320.dp)) {
+                    HomeConversations(rows, emptyMap(), true, null, {}, recent, null, null, false,
+                        { _, _ -> }, { pinned = true }, { muted = true }, {}, { opened++ })
+                }
+            }
+        }
+        // The hero owns the latest character; the recent list only carries the other conversation.
+        compose.onAllNodesWithText("缪斯").assertCountEquals(1)
+        compose.onNodeWithText("小璨").assertIsDisplayed()
+        compose.onNodeWithText("今晚去看星吗", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("缪斯的会话选项").performClick()
+        compose.onNodeWithText("置顶会话").performClick()
+        compose.runOnIdle { assertEquals(true, pinned); assertEquals(0, opened) }
+        compose.onNodeWithText("缪斯").performTouchInput { longClick() }
+        compose.onNodeWithText("开启免打扰").performClick()
+        compose.runOnIdle { assertEquals(true, muted); assertEquals(0, opened) }
+    }
+
+    @Test fun longPressOnRowOpensConversationMenuWithoutOpeningChat() {
+        val character = ChatCharacter.BuiltIn("muse", "缪斯", null, "")
+        val message = Message("id", "u", "muse", MessageRole.ASSISTANT, "还没有打开的内容", 1L)
+        var row by mutableStateOf(HomeCharacterItem(character, message, true, pinned = true))
+        var opened = 0
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.width(320.dp)) {
+                    ChatListItem(row, { opened++ }, null,
+                        onPin = { row = row.copy(pinned = !row.pinned) },
+                        onMute = { row = row.copy(muted = !row.muted) })
+                }
+            }
+        }
+        compose.onNodeWithText("缪斯").performTouchInput { longClick() }
+        compose.onNodeWithText("开启免打扰").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(0, opened); assertEquals(true, row.muted) }
+        compose.onNodeWithContentDescription("缪斯的会话选项").performClick()
+        compose.onNodeWithText("取消置顶").performClick()
+        compose.runOnIdle { assertEquals(0, opened); assertEquals(false, row.pinned) }
     }
 }

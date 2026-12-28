@@ -109,18 +109,19 @@ fun MemoryHubScreen(
     onOpenMessage: (ChatCharacter, String) -> Unit,
     viewModel: MemoryHubViewModel = hiltViewModel()
 ) {
-    val hub by viewModel.state.collectAsStateWithLifecycle(initialValue = null)
+    val hub by viewModel.state.collectAsStateWithLifecycle()
     val overrides by viewModel.avatarOverrides.collectAsStateWithLifecycle(initialValue = emptyMap())
     val state = hub
     val character = state?.selected
     val tokens = LocalVisualTheme.current.tokens
-    Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 12.dp), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().padding(top = 48.dp), contentAlignment = Alignment.TopCenter) {
         if (state == null || character == null) {
-            Text(if (state == null) "正在读取角色…" else "还没有可查看的角色",
-                Modifier.padding(24.dp), color = tokens.contentSecondary, style = MaterialTheme.typography.bodyMedium)
-            return@Box
-        }
-        key(state.userId, character.id) {
+            Column(Modifier.widthIn(max = 600.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+                MemoryHeader { }
+                if (state == null) MemoryStoryCards(null, null)
+                else Text("还没有可查看的角色", color = tokens.contentSecondary, style = MaterialTheme.typography.bodyMedium)
+            }
+        } else key(state.userId, character.id) {
             var page by rememberSaveable { mutableStateOf<StorySection?>(null) }
             val scroll = rememberScrollState()
             val openLibrary = { onOpenMemory(character.id) }
@@ -145,14 +146,9 @@ fun MemoryHubScreen(
                 }
             } else Column(Modifier.widthIn(max = 600.dp).fillMaxSize().verticalScroll(scroll).padding(bottom = 24.dp)) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text("记忆", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
-                            color = tokens.contentPrimary, fontWeight = FontWeight.Normal)
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                            CharacterPicker(state.characters, character, overrides) {
-                                viewModel.selectCharacter(state.userId, it)
-                            }
+                    MemoryHeader {
+                        CharacterPicker(state.characters, character, overrides) {
+                            viewModel.selectCharacter(state.userId, it)
                         }
                     }
                     if (state.failed) StoryFailure(viewModel::retry)
@@ -161,18 +157,29 @@ fun MemoryHubScreen(
                         .collectAsStateWithLifecycle(initialValue = 0)
                     MemoryStoryMenu(state.story, pending, openReview, openFavorites) { page = it }
                 }
-                if (state.failed || state.stars.isEmpty()) return@Column
-                var focusedId by remember { mutableStateOf<String?>(null) }
-                val focused = state.stars.firstOrNull { it.id == focusedId } ?: state.stars.first()
-                val openSummary = { onOpenDetail(character.id, focused.id) }
-                MemoryOrbit(state.stars, focused, state.count, openSummary, openLibrary, openReview, openFavorites) {
-                    focusedId = it
-                }
-                Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                    MemorySummary(focused, openSummary)
+                if (!state.failed && state.stars.isNotEmpty()) {
+                    var focusedId by remember { mutableStateOf<String?>(null) }
+                    val focused = state.stars.firstOrNull { it.id == focusedId } ?: state.stars.first()
+                    val openSummary = { onOpenDetail(character.id, focused.id) }
+                    MemoryOrbit(state.stars, focused, state.count, openSummary, openLibrary, openReview, openFavorites) {
+                        focusedId = it
+                    }
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                        MemorySummary(focused, openSummary)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MemoryHeader(picker: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("记忆", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge,
+            color = LocalVisualTheme.current.tokens.contentPrimary, fontWeight = FontWeight.Normal)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { picker() }
     }
 }
 

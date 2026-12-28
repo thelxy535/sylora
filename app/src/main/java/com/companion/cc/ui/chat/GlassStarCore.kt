@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -51,6 +52,8 @@ private class Pulse {
     var focus = 0f
     var voice = 0f
     var listen = 0f
+    var settle = 0f
+    private var lastState: OrbState? = null
     private var last = -1L
 
     fun advance(nanos: Long, state: OrbState, energy: Float, enhanced: Boolean) {
@@ -66,18 +69,74 @@ private class Pulse {
         val dt = if (last < 0L) 0f else (nanos - last).coerceIn(0, 120_000_000) * 1e-9f
         val ease = if (last < 0L) 1f else (dt * 5.5f).coerceAtMost(1f)
         last = nanos
-        phase = (phase + dt * 6283.1853f / breath.cycleMs * (.84f + .3f * energy)) % 12.566371f
+        val stateTempo = when (state) {
+            OrbState.Listening -> 1.08f
+            OrbState.Thinking -> .72f
+            OrbState.Speaking -> 1.24f
+            OrbState.Predictive -> .88f
+            OrbState.Dormant -> .48f
+            else -> 1f
+        }
+        phase = (phase + dt * 6283.1853f / breath.cycleMs * stateTempo * (.84f + .3f * energy)) % 12.566371f
         offset += (target - offset) * (dt * 8f).coerceAtMost(1f)
         focus += ((if (state == OrbState.Thinking) 1f else 0f) - focus) * ease
         voice += ((if (state == OrbState.Speaking) 1f else 0f) - voice) * ease
         listen += ((if (state == OrbState.Listening) 1f else 0f) - listen) * ease
+        // A reply that leaves an active state releases one soft ring, driven only by the shared Flux tick.
+        val active = state == OrbState.Listening || state == OrbState.Thinking || state == OrbState.Speaking
+        val wasActive = lastState == OrbState.Listening || lastState == OrbState.Thinking || lastState == OrbState.Speaking
+        if (lastState != null && lastState != state && wasActive && !active) settle = 1f
+        lastState = state
+        if (settle > 0f) settle = (settle - dt * 1.8f).coerceAtLeast(0f)
         val wave = .5f - .5f * cos(phase + voice * .28f * sin(phase * 3f))
         val depth = if (enhanced) 1.28f else .88f
         val range = breath.scaleRange
         scale += (range.start + (range.endInclusive - range.start) * wave * depth - scale) * ease
         val halo = breath.haloAlpha
-        glow += (halo.start + (halo.endInclusive - halo.start) * wave * depth - glow) * ease
+        val stateHalo = when (state) {
+            OrbState.Listening -> 1.12f
+            OrbState.Thinking -> .78f
+            OrbState.Speaking -> 1.2f
+            OrbState.Predictive -> .9f
+            OrbState.Dormant -> .62f
+            else -> 1f
+        }
+        glow += ((halo.start + (halo.endInclusive - halo.start) * wave * depth) * stateHalo - glow) * ease
     }
+}
+
+private fun orbStateLabel(state: OrbState) = when (state) {
+    OrbState.Thinking -> "正在等待回复"
+    OrbState.Listening -> "正在听"
+    OrbState.Speaking -> "回复中"
+    OrbState.Predictive -> "等待发送"
+    OrbState.Dormant -> "正在休息"
+    OrbState.Empathize -> "安静陪伴"
+    OrbState.Celebrate -> "完成了"
+    OrbState.Idle -> "静候"
+}
+
+/** Motion-free equivalents keep state legible when the Flux clock is paused. */
+private fun stillScale(state: OrbState) = when (state) {
+    OrbState.Listening -> 1.02f
+    OrbState.Speaking -> 1.035f
+    OrbState.Thinking -> 1.005f
+    OrbState.Predictive -> 1.02f
+    OrbState.Dormant -> 0.965f
+    OrbState.Empathize -> 1.015f
+    OrbState.Celebrate -> 1.05f
+    OrbState.Idle -> 1f
+}
+
+private fun stillGlow(state: OrbState) = when (state) {
+    OrbState.Listening -> 0.50f
+    OrbState.Speaking -> 0.56f
+    OrbState.Thinking -> 0.40f
+    OrbState.Predictive -> 0.46f
+    OrbState.Dormant -> 0.22f
+    OrbState.Empathize -> 0.44f
+    OrbState.Celebrate -> 0.58f
+    OrbState.Idle -> 0.36f
 }
 
 @Composable
@@ -104,6 +163,15 @@ internal fun GlassStarCore(name: String, onOpen: (() -> Unit)?, modifier: Modifi
     val pool = lerp(tokens.accent, tint, .72f)
     val shade = tokens.backdrop.baseEnd
     val highlight = if (night) light else tokens.accent
+    val still = scene == null
+    val restScale = stillScale(state)
+    val restGlow = stillGlow(state)
+    val restFocus = if (state == OrbState.Thinking) 1f else 0f
+    val restListen = if (state == OrbState.Listening) 1f else 0f
+    val restVoice = if (state == OrbState.Speaking) 1f else 0f
+    val starInk = (if (night) Color.White else tokens.contentPrimary).let {
+        if (state == OrbState.Dormant) it.copy(alpha = 0.68f) else it
+    }
     val action = if (onOpen == null) Modifier else Modifier.semantics { role = Role.Button }
         .pressableV5(onOpen, isNight = night, outlineShape = CircleShape, onClickLabel = "角色形象")
     val touch = if (scene == null) Modifier else Modifier.pointerInput(pulse) {
@@ -124,13 +192,7 @@ internal fun GlassStarCore(name: String, onOpen: (() -> Unit)?, modifier: Modifi
     val mist = material == MaterialStyle.SANDBLASTED
     Box(modifier.semantics {
         contentDescription = "$name 的星核"
-        stateDescription = when (state) {
-            OrbState.Thinking -> "思考中"
-            OrbState.Listening -> "正在听"
-            OrbState.Speaking -> "回复中"
-            OrbState.Predictive -> "等待发送"
-            else -> "静候"
-        }
+        stateDescription = orbStateLabel(state)
     }.then(touch).drawWithCache {
         val r = (size.minDimension * .43f).coerceAtLeast(1f)
         val c = size.center
@@ -156,19 +218,36 @@ internal fun GlassStarCore(name: String, onOpen: (() -> Unit)?, modifier: Modifi
         val texture = materialTexture(material, onCore = true)
         onDrawBehind {
             if (scene != null) pulse.advance(scene.coreNanos, state, energy, enhanced)
-            val a = pulse.phase
-            val drift = (if (enhanced) .32f else .21f) * (if (liquid) 1.35f else 1f)
-            val x = drift * sin(a * .5f) + pulse.offset.x
-            val y = drift * cos(a) + pulse.offset.y
-            val angle = 28f * sin(a * .5f) + pulse.focus * 180f * sin(a)
+            val a = if (still) 0f else pulse.phase
+            val drift = if (still) 0f else (if (enhanced) .32f else .21f) * (if (liquid) 1.35f else 1f)
+            val x = drift * sin(a * .5f) + (if (still) 0f else pulse.offset.x)
+            val y = drift * cos(a) + (if (still) 0f else pulse.offset.y)
+            val scaleNow = if (still) restScale else pulse.scale
+            val glowNow = if (still) restGlow else pulse.glow
+            val focusNow = if (still) restFocus else pulse.focus
+            val voiceNow = if (still) restVoice else pulse.voice
+            val listenNow = if (still) restListen else pulse.listen
+            val settleNow = if (still) 0f else pulse.settle
+            val angle = if (still) 0f else 28f * sin(a * .5f) + focusNow * 180f * sin(a)
             val echo = .5f - .5f * cos(a * 2f)
             if (!simple) {
-                drawCircle(halo, r * 1.48f, alpha = pulse.glow)
-                val signal = pulse.listen + pulse.voice
-                if (signal > .01f) drawCircle(highlight, r * (1.02f + .13f * echo),
-                    alpha = signal * (.45f - .32f * echo), style = fine)
+                drawCircle(halo, r * 1.48f, alpha = glowNow)
+                val signal = listenNow + voiceNow
+                if (signal > .01f) {
+                    // Listening draws inward; speaking expands outward. Both follow real state only.
+                    val ring = if (voiceNow > listenNow) 1.03f + .14f * echo else 1.17f - .14f * echo
+                    drawCircle(highlight, r * ring, alpha = signal.coerceAtMost(1f) * (.18f + .28f * (1f - echo)),
+                        style = fine)
+                }
+                if (settleNow > .01f) drawCircle(highlight, r * (1.06f + .18f * (1f - settleNow)),
+                    alpha = settleNow * .38f, style = fine)
+            } else {
+                val cue = (listenNow + voiceNow + focusNow).coerceIn(0f, 1f)
+                if (cue > .01f) drawCircle(highlight, r * 1.045f, alpha = cue * .34f, style = fine)
+                if (settleNow > .01f) drawCircle(highlight, r * (1.06f + .18f * (1f - settleNow)),
+                    alpha = settleNow * .30f, style = fine)
             }
-            scale(pulse.scale) {
+            scale(scaleNow) {
                 drawCircle(lens, r)
                 if (!simple) clipPath(mask) {
                     translate(r * (.19f + x), r * (.38f + y)) {
@@ -195,18 +274,30 @@ internal fun GlassStarCore(name: String, onOpen: (() -> Unit)?, modifier: Modifi
                     if (!glossy) drawCircle(softEdge, r * .995f, style = fine)
                     drawCircle(rim, r * .986f, alpha = if (glossy) 1f else .46f, style = edge)
                     if (glossy) drawCircle(rim, r * .915f, alpha = .48f, style = fine)
-                    if (pulse.focus > .01f) drawCircle(rim, r * (.62f + .15f * sin(a)), alpha = pulse.focus, style = fine)
+                }
+                if (!simple && focusNow > .01f) {
+                    // Two orbiting arcs read as thinking without inventing a percentage or a second clock.
+                    val arc = Stroke(r * .04f)
+                    val focusBox = Offset(c.x - r * .72f, c.y - r * .72f)
+                    val focusSize = Size(r * 1.44f, r * 1.44f)
+                    drawArc(rim, -90f + angle * 1.6f, 78f, false, focusBox, focusSize, style = arc,
+                        alpha = focusNow * .92f)
+                    drawArc(rim, 90f + angle * 1.6f, 78f, false, focusBox, focusSize, style = arc,
+                        alpha = focusNow * .55f)
                 }
             }
         }
     }.then(action), contentAlignment = Alignment.Center) {
-        ChatStar(Modifier.fillMaxSize(.23f).then(if (scene == null) Modifier else Modifier.graphicsLayer {
+        ChatStar(Modifier.fillMaxSize(.23f).then(if (scene == null) Modifier.graphicsLayer {
+            scaleX = restScale
+            scaleY = restScale
+        } else Modifier.graphicsLayer {
             val tick = scene.coreNanos
             val wave = sin((tick % 800_000_000L) / 800_000_000f * 6.2831853f)
-            scaleX = pulse.scale - pulse.focus * .16f + pulse.voice * wave * .12f
+            scaleX = pulse.scale - pulse.focus * .16f + pulse.voice * wave * .12f + pulse.settle * .05f
             scaleY = scaleX + pulse.listen * wave * .12f
             translationX = size.width * pulse.offset.x * .28f
             translationY = size.height * pulse.offset.y * .28f
-        }), if (night) Color.White else tokens.contentPrimary)
+        }), starInk)
     }
 }

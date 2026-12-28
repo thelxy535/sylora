@@ -5,6 +5,8 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import com.companion.cc.ui.designsystem.AuroraDuration
@@ -25,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.dp
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.ui.chat.NaturalChatScreen
@@ -59,6 +62,22 @@ private fun NavHostController.openMessage(character: ChatCharacter, messageId: S
     currentBackStackEntry?.savedStateHandle?.set("initialMessageId", messageId)
 }
 
+// Keep the conversation title and the home hero in the same upper focal area.
+private val conversationPivot = TransformOrigin(.5f, .28f)
+private const val HomeDepth = 1.035f
+private const val ChatDepth = .97f
+
+// Use the same crossfade when restoring a tab or popping back to Home.
+private val tabEnter = fadeIn(tween(AuroraDuration.Select, easing = AuroraCurves.M3Emphasized))
+private val tabExit = fadeOut(tween(AuroraDuration.Select, easing = AuroraCurves.M3Emphasized))
+
+private fun conversationEnter(from: Float, duration: Int) =
+    fadeIn(tween(AuroraDuration.Select, delayMillis = AuroraDuration.Press / 2)) +
+        scaleIn(tween(duration, easing = AuroraCurves.M3Emphasized), from, conversationPivot)
+
+private fun conversationExit(to: Float) = fadeOut(tween(AuroraDuration.Fade)) +
+    scaleOut(tween(AuroraDuration.Select), to, conversationPivot)
+
 @Composable
 fun NavGraph(
     navController: NavHostController,
@@ -66,35 +85,51 @@ fun NavGraph(
     openMemoryInboxCompanionId: String? = null,
     openCompanionId: String? = null
 ) {
-    // 页面级唯一转场参数：内容只做一次轻量 m-rise，背景和 Root Chrome 保持稳定
     val riseOffsetPx = with(androidx.compose.ui.platform.LocalDensity.current) { 10.dp.roundToPx() }
     val motion = com.companion.cc.ui.designsystem.auroraMotionEnabled()
+    // Inset only tab content: the outgoing launch mark stays at the window center as the bar enters.
+    val tabModifier = Modifier.padding(contentPadding)
     NavHost(
         navController = navController,
-        modifier = Modifier
-            .fillMaxSize()
-            // V9PM 修复：去掉此处不透明底色——根容器极光需要透出，否则切换时露出纯色底（黑闪）
-            .padding(bottom = contentPadding.calculateBottomPadding()),
+        modifier = Modifier.fillMaxSize(),
         startDestination = Screen.Splash.route,
         enterTransition = {
             when {
                 !motion -> EnterTransition.None
-                targetState.destination.route in mainBottomBarRoutes -> fadeIn(tween(AuroraDuration.Select))
-                else -> fadeIn(tween(AuroraDuration.Select)) + slideInVertically(
+                initialState.destination.route == Screen.Splash.route -> fadeIn(tween(AuroraDuration.Rise))
+                initialState.destination.route == Screen.Home.route && targetState.destination.route in chatRoutes ->
+                    conversationEnter(ChatDepth, AuroraDuration.Rise)
+                initialState.destination.route in mainBottomBarRoutes && targetState.destination.route in mainBottomBarRoutes -> tabEnter
+                targetState.destination.route in mainBottomBarRoutes -> fadeIn(tween(AuroraDuration.Select, delayMillis = AuroraDuration.Fade / 2))
+                else -> fadeIn(tween(AuroraDuration.Select, delayMillis = AuroraDuration.Fade / 2)) + slideInVertically(
                     tween(AuroraDuration.Rise, easing = AuroraCurves.M3Emphasized)
                 ) { riseOffsetPx }
             }
         },
         exitTransition = {
-            if (!motion || initialState.destination.route == Screen.Splash.route) ExitTransition.None
-            else fadeOut(tween(AuroraDuration.Fade))
+            when {
+                !motion -> ExitTransition.None
+                initialState.destination.route == Screen.Home.route && targetState.destination.route in chatRoutes ->
+                    conversationExit(HomeDepth)
+                initialState.destination.route in mainBottomBarRoutes && targetState.destination.route in mainBottomBarRoutes -> tabExit
+                else -> fadeOut(tween(AuroraDuration.Fade))
+            }
         },
         popEnterTransition = {
-            if (!motion) EnterTransition.None else fadeIn(tween(AuroraDuration.Select))
+            when {
+                !motion -> EnterTransition.None
+                initialState.destination.route in chatRoutes && targetState.destination.route == Screen.Home.route ->
+                    conversationEnter(HomeDepth, AuroraDuration.Select)
+                initialState.destination.route in mainBottomBarRoutes && targetState.destination.route in mainBottomBarRoutes -> tabEnter
+                else -> fadeIn(tween(AuroraDuration.Select, delayMillis = AuroraDuration.Fade / 2))
+            }
         },
         popExitTransition = {
             when {
                 !motion -> ExitTransition.None
+                initialState.destination.route in chatRoutes && targetState.destination.route == Screen.Home.route ->
+                    conversationExit(ChatDepth)
+                initialState.destination.route in mainBottomBarRoutes && targetState.destination.route in mainBottomBarRoutes -> tabExit
                 initialState.destination.route in mainBottomBarRoutes -> fadeOut(tween(AuroraDuration.Fade))
                 else -> fadeOut(tween(AuroraDuration.Fade)) + slideOutVertically(
                     tween(AuroraDuration.Select, easing = AuroraCurves.M3Emphasized)
@@ -118,7 +153,7 @@ fun NavGraph(
         }
 
         composable(Screen.Home.route) {
-            VisualScene(route = VisualRoute.HOME) {
+            VisualScene(route = VisualRoute.HOME, modifier = tabModifier) {
                 ImmersiveHomeScreen(
                     onGroups = { navController.navigateSafely(Screen.Groups.route) },
                     onOpenModels = { navController.openSetup(SetupAction.DOWNLOAD) },
@@ -177,7 +212,7 @@ fun NavGraph(
         }
 
         composable(Screen.Settings.route) { entry ->
-            VisualScene(route = VisualRoute.UTILITY) {
+            VisualScene(route = VisualRoute.UTILITY, modifier = tabModifier) {
                 val setup = androidx.compose.runtime.remember(entry) {
                     entry.savedStateHandle.remove<SetupAction>("setupAction")
                 }
@@ -186,7 +221,7 @@ fun NavGraph(
         }
 
         composable(Screen.MemoryHub.route) {
-            VisualScene(route = VisualRoute.UTILITY) {
+            VisualScene(route = VisualRoute.UTILITY, modifier = tabModifier) {
                 MemoryHubScreen(
                     onOpenMessage = navController::openMessage,
                     onOpenMemory = { id -> navController.navigate(Screen.MemoryLibrary.createRoute(id)) },
@@ -374,7 +409,7 @@ fun NavGraph(
         }
 
         composable(Screen.CharacterList.route) {
-            VisualScene(route = VisualRoute.UTILITY) {
+            VisualScene(route = VisualRoute.UTILITY, modifier = tabModifier) {
                 com.companion.cc.ui.character.CharacterListScreen(
                     onNavigateBack = { navController.navigateUp() },
                     onCreateCharacter = { navController.navigate(Screen.CharacterCreate.route) },

@@ -6,13 +6,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.ImageSearch
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Explore
@@ -96,7 +98,7 @@ internal fun SettingsScreen(
     val userId by portraits.userId.collectAsStateWithLifecycle()
     val characters by catalog.characters.collectAsStateWithLifecycle()
     val available = remember(userId, characters) {
-        characters.filter { it !is ChatCharacter.Custom || it.userId == userId }
+        characters.orEmpty().filter { it !is ChatCharacter.Custom || it.userId == userId }
     }
     val selection = key(userId) { rememberSaveable { mutableStateOf<String?>(null) } }
     val character = available.firstOrNull { it.id == selection.value } ?: available.firstOrNull()
@@ -321,7 +323,7 @@ internal fun SettingsScreen(
                         )
                         if (expandedSection == "vision") {
                             if (character != null) {
-                                AppearanceLink(Icons.Outlined.Group, "图片理解角色", character.name) { choosingCharacter = true }
+                                AppearanceLink(Icons.Outlined.ImageSearch, "图片理解角色", character.name) { choosingCharacter = true }
                             }
                             VisionApiConfigSection(
                                 characterId = character?.id,
@@ -435,7 +437,7 @@ internal fun SettingsScreen(
             item(key = "privacy") {
                 SettingsHeading("记忆与隐私")
                 if (character != null && userId != null) {
-                    AppearanceLink(Icons.Outlined.Group, "当前角色", character.name) { choosingCharacter = true }
+                    AppearanceLink(Icons.Outlined.PersonOutline, "当前角色", character.name) { choosingCharacter = true }
                     key(userId, character.id) { MemoryCaptureControl(character.id) }
                 }
                 Text("在「记忆」中按角色查看、确认或删除记忆。使用云端对话时，相关记忆可能随上下文发送。",
@@ -546,10 +548,12 @@ private fun V7SGroupCard(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     val shape = MaterialTheme.shapes.large
+    val tokens = LocalVisualTheme.current.tokens
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .materialSurface(style, night, shape)
+            .border(.5.dp, tokens.glass.border, shape)
             .padding(vertical = 6.dp, horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp),
         content = content

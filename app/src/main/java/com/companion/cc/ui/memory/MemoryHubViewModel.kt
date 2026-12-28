@@ -1,6 +1,7 @@
 package com.companion.cc.ui.memory
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.entity.MemoryNodeEntity
 import com.companion.cc.data.local.entity.MemoryReviewEntity
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 
 internal data class MemoryHubState(
     val userId: String,
@@ -61,7 +64,7 @@ class MemoryHubViewModel @Inject constructor(
     }
 
     // Never combine a new account with a cached roster, count or preview from the previous one.
-    internal val state: Flow<MemoryHubState?> = currentUserProvider.userId.flatMapLatest { userId ->
+    internal val state = currentUserProvider.userId.flatMapLatest { userId ->
         val roster = characterCatalog.observeCharacters().map { characters ->
             characters.filter { it.id.isNotBlank() && (it !is ChatCharacter.Custom || it.userId == userId) }
         }
@@ -70,7 +73,7 @@ class MemoryHubViewModel @Inject constructor(
             val selected = characters.firstOrNull { it.id == id } ?: characters.firstOrNull()
             MemoryHubState(userId, characters, selected)
         }.flatMapLatest(::observeMemories).buffer(0).onStart<MemoryHubState?> { emit(null) }
-    }.buffer(0)
+    }.buffer(0).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), null)
 
     private fun observeMemories(hub: MemoryHubState): Flow<MemoryHubState> {
         val character = hub.selected ?: return flowOf(hub)

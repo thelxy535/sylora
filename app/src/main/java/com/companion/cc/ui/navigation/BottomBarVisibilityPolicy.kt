@@ -7,7 +7,7 @@ internal val mainBottomBarRoutes = setOf(
     Screen.Settings.route
 )
 
-private val chatRoutes = setOf(
+internal val chatRoutes = setOf(
     Screen.Chat.route,
     Screen.CustomCharacterChat.route
 )

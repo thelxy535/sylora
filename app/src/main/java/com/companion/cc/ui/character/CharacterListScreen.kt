@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import com.companion.cc.ui.components.V9PMIconButton
@@ -117,10 +118,11 @@ fun CharacterListScreen(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 24.dp, end = 16.dp, bottom = 16.dp)
         ) {
-            if (characters.isEmpty()) {
+            val rows = characters ?: return@LazyColumn
+            if (rows.isEmpty()) {
                 item { EmptyState(Modifier.fillMaxWidth(), onCreateCharacter = createCharacter) }
             } else {
-                items(characters, key = { it.id }) { character ->
+                items(rows, key = { it.id }) { character ->
                     CharacterRow(
                         character = character,
                         avatarOverride = avatarOverrides[character.id],
@@ -181,7 +183,9 @@ fun CharacterRow(
         Modifier.tactileClickable(role = Role.Button, onClick = onStartChat)
     }
     Row(
-        Modifier.fillMaxWidth().then(rowInteraction).padding(vertical = 16.dp),
+        Modifier.fillMaxWidth().then(rowInteraction)
+            .border(.5.dp, auraColorFor(character.name).copy(alpha = .24f), MaterialTheme.shapes.medium)
+            .padding(vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val avatar = CharacterAvatarResolver.resolve(character, overrideAvatar = avatarOverride)

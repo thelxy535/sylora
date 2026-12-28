@@ -1,7 +1,11 @@
 package com.companion.cc.ui.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,15 +19,6 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import com.companion.cc.domain.character.CompanionLifeSummary
-import java.time.LocalDateTime
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
-import androidx.compose.material.icons.outlined.NorthEast
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -32,11 +27,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalConfiguration
-import com.companion.cc.ui.components.V9PMIconButton
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -49,21 +46,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.companion.cc.domain.character.CompanionLifeSummary
 import com.companion.cc.domain.model.CharacterAvatarResolver
 import com.companion.cc.domain.model.ChatCharacter
-import com.companion.cc.domain.model.MessageRole
-import com.companion.cc.domain.model.Mood
-import com.companion.cc.ui.chat.components.label
 import com.companion.cc.ui.components.Avatar
-import com.companion.cc.ui.onboarding.LocalModelShortcut
+import com.companion.cc.ui.components.V9PMIconButton
 import com.companion.cc.ui.components.auraColorFor
-import com.companion.cc.ui.designsystem.pressableV5
-import com.companion.cc.ui.theme.GlassSurface
+import com.companion.cc.ui.designsystem.pressResponse
 import com.companion.cc.ui.theme.LocalFontScale
 import com.companion.cc.ui.theme.LocalVisualTheme
+import com.companion.cc.ui.theme.TactileGesture
+import com.companion.cc.ui.theme.rememberTactileAction
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -189,7 +188,7 @@ private fun HomeHeader(query: String?, onQuery: (String?) -> Unit, onNewChat: ()
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
             )
-            V9PMIconButton(Icons.Outlined.Close, "关闭搜索", { onQuery(null) }, size = 48.dp)
+            V9PMIconButton(Icons.Outlined.Close, "关闭搜索", { onQuery(null) })
             LaunchedEffect(focus) { focus.requestFocus() }
         }
     }
@@ -214,83 +213,134 @@ internal fun HomeConversations(
 ) {
     val tokens = LocalVisualTheme.current.tokens
     var onlyUnread by remember { mutableStateOf(false) }
-    val results = remember(conversations, query, onlyUnread) {
-        if (onlyUnread && query == null) conversations.filter { it.hasUnreadMessage }
-        else conversations.homeSearchResults(query)
-    }
     val configuration = LocalConfiguration.current
     val large = LocalDensity.current.fontScale * LocalFontScale.current > 1.3f
     val compact = configuration.screenWidthDp < 360 || large
-    val space = (configuration.screenHeightDp.dp * (if (compact) .04f else .08f)).coerceIn(16.dp, 64.dp)
     val gutter = if (compact) 16.dp else 24.dp
-    // A filter change starts a new list, without cached read rows or the old scroll anchor.
-    key(query != null, onlyUnread) {
+    val searching = query != null
+    val unreadCount = conversations.count { it.hasUnreadMessage }
+    // The latest conversation lives in the hero. Keep it out of the recent list so the same
+    // name, snippet and timestamp are not repeated; onlyUnread and search still show every hit.
+    val results = remember(conversations, query, onlyUnread, latest) {
+        when {
+            query != null -> conversations.homeSearchResults(query)
+            onlyUnread -> conversations.filter { it.hasUnreadMessage }
+            else -> conversations.filterNot { it.character.id == latest?.character?.id }
+        }
+    }
+    // A filter or search change starts a new list, without cached read rows or the old scroll anchor.
+    key(searching, onlyUnread) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().imePadding(),
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp)
         ) {
-            if (query == null && !onlyUnread) item(key = "localModels") {
-                LocalModelShortcut(onOpenModels)
-            }
-            if (latest == null) {
-                item {
-                    Spacer(Modifier.height(space))
-                    Text("和 TA 开始对话吧", style = MaterialTheme.typography.headlineMedium, color = tokens.contentPrimary)
-                    Spacer(Modifier.height(16.dp))
-                    Button(onClick = onNewChat, modifier = Modifier.heightIn(min = 48.dp)) { Text("开始聊天") }
-                }
-            } else {
-                if (query == null) {
-                    if (!onlyUnread) item(key = "continue") {
-                        ContinueChat(latest, localModel, compact, space, summary) { onOpen(latest.character) }
+            if (!searching) {
+                if (onlyUnread) {
+                    item(key = "unreadToggle") {
+                        TextButton(onClick = { onlyUnread = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("查看全部会话")
+                        }
                     }
-                    item {
-                        TextButton(onClick = { onlyUnread = !onlyUnread }) {
-                            Text(if (onlyUnread) "查看全部会话" else "只看未读 · ${conversations.count { it.hasUnreadMessage }}")
+                } else {
+                    if (latest == null) {
+                        item(key = "empty", contentType = "empty") {
+                            HomeEmptyState(onNewChat = onNewChat)
+                        }
+                    } else {
+                        item(key = "hero", contentType = "hero") {
+                            HomeHero(
+                                item = latest,
+                                localModel = localModel,
+                                summary = summary,
+                                compact = compact,
+                                onClick = { onOpen(latest.character) },
+                                onPin = { onPin(latest) },
+                                onMute = { onMute(latest) }
+                            )
+                        }
+                    }
+                    // Demoted local model entry: a quiet pill under the hero/empty state.
+                    item(key = "localModels", contentType = "utility") {
+                        Box(Modifier.fillMaxWidth().padding(top = 10.dp, start = 2.dp)) {
+                            HomeModelEntry(onOpen = onOpenModels)
+                        }
+                    }
+                    if (unreadCount > 0) {
+                        item(key = "unreadToggle") {
+                            TextButton(onClick = { onlyUnread = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("只看未读 · $unreadCount")
+                            }
                         }
                     }
                 }
-                item {
+            }
+            val showConversationSection = searching || onlyUnread || results.isNotEmpty()
+            if (showConversationSection) {
+                item(key = "sectionHeader") {
+                    val title = when {
+                        searching -> "搜索结果"
+                        onlyUnread -> "未读消息"
+                        else -> "最近对话"
+                    }
                     Row(
-                        Modifier.padding(top = 24.dp, bottom = 10.dp).semantics(mergeDescendants = true) { heading() },
+                        Modifier.padding(
+                            top = if (searching) 4.dp else if (onlyUnread) 6.dp else 12.dp,
+                            bottom = 8.dp
+                        ).semantics(mergeDescendants = true) { heading() },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val title = when {
-                            query != null -> "搜索结果"
-                            onlyUnread -> "未读消息"
-                            else -> "最近消息"
-                        }
                         Text(title, style = MaterialTheme.typography.labelLarge, color = tokens.contentPrimary)
-                        Text(results.size.toString().padStart(2, '0'), Modifier.background(MaterialTheme.colorScheme.primaryContainer,
-                            CircleShape).padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text(
+                            results.size.toString().padStart(2, '0'),
+                            Modifier.background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
                     }
                 }
                 if (results.isEmpty() && query == null) {
-                    item { Text("没有未读消息", Modifier.padding(vertical = 20.dp), color = tokens.contentSecondary) }
+                    item(key = "emptyUnread") {
+                        Text("没有未读消息", Modifier.padding(vertical = 20.dp), color = tokens.contentSecondary)
+                    }
                 }
                 items(results, key = { "row:${it.character.id}" }, contentType = { "conversation" }) { entry ->
-                    ChatListItem(entry, onClick = { onOpen(entry.character) }, avatarOverride = avatarOverrides[entry.character.id],
-                        onPin = { onPin(entry) }, onMute = { onMute(entry) })
+                    ChatListItem(
+                        entry,
+                        onClick = { onOpen(entry.character) },
+                        avatarOverride = avatarOverrides[entry.character.id],
+                        onPin = { onPin(entry) },
+                        onMute = { onMute(entry) }
+                    )
                 }
-                if (!query.isNullOrBlank()) {
-                    item {
-                        Text(when {
+            }
+            if (query != null && query.isNotBlank()) {
+                item(key = "matchHeader") {
+                    Text(
+                        when {
                             searchFailed -> "记录搜索失败，请重新搜索"
                             matches == null -> "正在搜索聊天记录…"
                             matches.isEmpty() -> "没有匹配的已读记录"
                             else -> "聊天记录 · 最近 ${matches.size} 条"
-                        }, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge, color = tokens.contentSecondary)
-                    }
-                    items(matches.orEmpty(), key = { "message:${it.message.id}" }, contentType = { "hit" }) { match ->
-                        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
-                            onMessageSelected(match.character, match.message.id)
-                        }.padding(vertical = 12.dp)) {
-                            Text("${match.character.name} · ${formatTimestamp(match.message.timestamp)}", color = tokens.contentSecondary,
-                                style = MaterialTheme.typography.labelMedium)
-                            Text(match.message.content, maxLines = 2, overflow = TextOverflow.Ellipsis, color = tokens.contentPrimary)
-                        }
+                        },
+                        Modifier.padding(top = 14.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.contentSecondary
+                    )
+                }
+                items(matches.orEmpty(), key = { "message:${it.message.id}" }, contentType = { "hit" }) { match ->
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { onMessageSelected(match.character, match.message.id) }
+                            .padding(vertical = 12.dp)
+                    ) {
+                        Text(
+                            "${match.character.name} · ${formatTimestamp(match.message.timestamp)}",
+                            color = tokens.contentSecondary,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Text(match.message.content, maxLines = 2, overflow = TextOverflow.Ellipsis, color = tokens.contentPrimary)
                     }
                 }
             }
@@ -298,66 +348,7 @@ internal fun HomeConversations(
     }
 }
 
-@Composable
-private fun ContinueChat(item: HomeCharacterItem, localModel: Boolean?, compact: Boolean,
-    space: androidx.compose.ui.unit.Dp, summary: CompanionLifeSummary?, onClick: () -> Unit) {
-    val tokens = LocalVisualTheme.current.tokens
-    val heroStyle = if (compact) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge
-    val message = item.lastMessage
-    val action = if (message == null) "开始对话" else "继续对话"
-    val mood = message?.takeIf { it.role == MessageRole.ASSISTANT && !item.hasUnreadMessage }?.emotion
-        ?.let { name -> Mood.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }?.label() }
-    val status = if (summary?.resting == true) "休息中" else mood ?: summary?.mood ?: if (item.isOnline) "在线" else "离线"
-    Text(
-        "01   /   $action", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelSmall,
-        letterSpacing = 1.2.sp, color = tokens.contentPrimary
-    )
-    // The root backdrop owns the light ribbon. Keep this part of the scrollable hero clear.
-    Spacer(Modifier.height(space))
-    Row(
-        Modifier.fillMaxWidth().semantics { role = Role.Button; contentDescription = "$action，${item.character.name}" }
-            .pressableV5(onClick, isNight = tokens.backdrop.isDark),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                item.character.name, color = tokens.contentPrimary, style = heroStyle,
-                fontWeight = FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Spacer(Modifier.size(6.dp).background(if (item.isOnline) tokens.status.info else tokens.contentMuted, CircleShape))
-                Text(
-                    when (localModel) {
-                        true -> "$status   ·   本机对话"
-                        false -> "$status   ·   API 对话"
-                        null -> status
-                    },
-                    style = MaterialTheme.typography.bodySmall, color = tokens.contentPrimary
-                )
-            }
-        }
-        GlassSurface(Modifier.size(52.dp), shape = CircleShape, fillOverride = MaterialTheme.colorScheme.primaryContainer,
-            enableBackdropBlur = false) {
-            Icon(Icons.Outlined.NorthEast, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.fillMaxSize().padding(15.dp))
-        }
-    }
-    if (summary != null) {
-        var expanded by remember(item.character.id) { mutableStateOf(false) }
-        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = "今日动态") {
-            expanded = !expanded
-        }.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("今日动态 · ${summary.activity}", style = MaterialTheme.typography.bodyMedium, color = tokens.contentPrimary)
-            if (expanded) {
-                Text("${summary.event}\n接下来想${summary.shortPlan}", style = MaterialTheme.typography.bodySmall, color = tokens.contentSecondary)
-            }
-        }
-    }
-    Spacer(Modifier.height(if (compact) 20.dp else 32.dp))
-    Divider(color = tokens.contentPrimary.copy(alpha = .12f), thickness = .5.dp)
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatListItem(
     item: HomeCharacterItem,
@@ -368,11 +359,23 @@ internal fun ChatListItem(
 ) {
     val tokens = LocalVisualTheme.current.tokens
     val avatar = CharacterAvatarResolver.resolve(item.character, avatarOverride)
+    var menu by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val click = rememberTactileAction(action = onClick)
+    val longPress = rememberTactileAction(gesture = TactileGesture.LONG_PRESS) { menu = true }
     Row(
         Modifier.fillMaxWidth().semantics {
             role = Role.Button
-            stateDescription = if (item.isOnline) "在线" else "离线"
-        }.pressableV5(onClick, isNight = tokens.backdrop.isDark).padding(vertical = 16.dp),
+            if (item.hasUnreadMessage) stateDescription = "未读"
+        }.combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            role = Role.Button,
+            onClick = click,
+            onLongClickLabel = "会话操作",
+            onLongClick = longPress
+        ).pressResponse(interaction, tokens.backdrop.isDark, MaterialTheme.shapes.medium)
+            .padding(vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -407,8 +410,7 @@ internal fun ChatListItem(
             }
         }
         Box {
-            var menu by remember { mutableStateOf(false) }
-            V9PMIconButton(Icons.Outlined.MoreVert, "${item.character.name}的会话选项", { menu = true }, size = 48.dp)
+            V9PMIconButton(Icons.Outlined.MoreVert, "${item.character.name}的会话选项", { menu = true })
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(if (item.pinned) "取消置顶" else "置顶会话") }, onClick = { menu = false; onPin() })
                 DropdownMenuItem(text = { Text(if (item.muted) "关闭免打扰" else "开启免打扰") }, onClick = { menu = false; onMute() })
