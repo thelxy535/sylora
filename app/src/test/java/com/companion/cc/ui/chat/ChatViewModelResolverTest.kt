@@ -114,6 +114,7 @@ class ChatViewModelResolverTest {
             messageRepository = messageRepository,
             history = history,
             groups = groups,
+            physiology = mock { onBlocking { privateCue(any(), any(), any(), any(), any(), anyOrNull(), any()) } doReturn "" },
             memoryManagementUseCase = mock(),
             memoryRepository = mock(),
             captureSettings = mock(),

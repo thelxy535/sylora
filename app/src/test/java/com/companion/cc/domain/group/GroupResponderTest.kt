@@ -84,7 +84,7 @@ class GroupResponderTest {
             override fun observeCharacters(): Flow<List<ChatCharacter>> = flowOf(catalogEntries.values.toList())
             override suspend fun getCharacter(characterId: String): ChatCharacter? = catalogEntries[characterId]
         },
-        router = router
+        router = router, physiology = mock { onBlocking { groupCue(any(), any(), any(), any(), any(), any()) } doReturn "" }
     )
 
     init {

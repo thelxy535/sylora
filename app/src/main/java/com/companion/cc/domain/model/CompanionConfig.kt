@@ -12,7 +12,14 @@ data class PersonalityConfig(
     val interests: List<String>,                // 兴趣爱好
     val values: List<String>,                   // 价值观
     val relationship: Relationship,             // 关系定位
-    val behaviorPatterns: List<String>          // 行为模式
+    val behaviorPatterns: List<String>,         // 行为模式
+    val bodyNeeds: List<String>? = null,
+    val lifeDetails: LifeDetails? = null
+)
+
+data class LifeDetails(
+    val dailyRoutine: String?, val favoriteFood: String?, val dislikeFood: String?,
+    val habits: List<String>?, val secrets: List<String>?, val pastExperience: List<String>?
 )
 
 /**

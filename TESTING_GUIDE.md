@@ -27,6 +27,14 @@ Debug APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。安装前确�
 - 在横屏与大字号下将液态浓度调到 88%，确认能滚动、应用并再次打开。换成不透明材质不应清空浓度。
 - 关闭动态背景，确认沉浸星核仍会响应输入和回复。减弱动态或系统停用动画后，星核应保持静止，草稿和角色入口仍可用。
 
+### 日常体感（离线）
+
+```powershell
+.\gradlew.bat --offline :app:testDebugUnitTest --tests "*.BodyProfileTest" --tests "*.PhysiologyHistoryTest" --tests "*.GroupPrivateRoundTripTest.physiologyInOutgoingPromptsIsSpeakerAndChannelScoped"
+```
+
+使用角色资源、合成同名角色、固定时钟和一次性 Room 文件。最后一项通过进程内拦截器查看发出的群私聊上下文，地址为 `fixture.invalid`，不经过模型服务，不使用密钥或真实记录。
+
 ### 多人对话
 
 群→私→群的离线回归（在项目根目录执行；需已缓存 Gradle 依赖和 Robolectric API 28 运行包，无需模拟器或 API 密钥）：

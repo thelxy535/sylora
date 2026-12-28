@@ -1,5 +1,6 @@
 package com.companion.cc.domain.group
 
+import com.companion.cc.data.character.PhysiologyHistory
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.RecentActivity
@@ -32,6 +33,7 @@ class GroupResponder @Inject constructor(
     private val characterPromptResolver: CharacterPromptResolver,
     private val characterCatalog: CharacterCatalog,
     private val router: TextGenerationRouter,
+    private val physiology: PhysiologyHistory,
     private val clock: java.time.Clock = java.time.Clock.systemDefaultZone()
 ) {
 
@@ -171,6 +173,8 @@ class GroupResponder @Inject constructor(
                 val lastSpokeAt = context.lastSpokeAt ?: entries.asSequence().map { context.lines[it.index] }
                     .filter { it.senderId == speakerId && it.createdAt in 1..now }.maxOfOrNull { it.createdAt }
                 appendLine(TimeAwarenessBuilder.build(now, lastSpokeAt, null, null))
+                val topic = context.lines.lastOrNull { it.senderId == null }?.text.orEmpty()
+                appendLine(physiology.groupCue(userId, speakerId, room.id, resolved.bodyProfile(topic), now, clock.zone))
                 appendLine("以每条记录的实际间隔为准，不按对话轮数推进时间。区别计划、途中、正在做和已完成；不能把刚说要做的事当成已经结束。")
                 activity?.let { appendLine(it.guidance(now)) }
             }

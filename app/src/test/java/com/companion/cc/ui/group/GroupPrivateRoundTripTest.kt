@@ -84,7 +84,7 @@ class GroupPrivateRoundTripTest {
         replies: List<List<String>>, databaseName: String? = null, existingRoom: String? = null,
         clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
         probe: V3Probe? = null, interrupted: Set<Int> = emptySet(),
-        pause: SsePause? = null, play: suspend Scene.() -> T
+        pause: SsePause? = null, base: String = BASE, model: String = MODEL, play: suspend Scene.() -> T
     ): T = runBlocking {
         // The ViewModels and the test share one serial main loop. Room and the SSE reader keep
         // their production dispatchers; wait on observable state, not scheduler or thread sleeps.
@@ -102,8 +102,8 @@ class GroupPrivateRoundTripTest {
         }
         val settings = mock<SettingsManager> {
             on { localModelIdFlow } doReturn MutableStateFlow<String?>(null)
-            on { cloudConfigFlow } doReturn flowOf(CloudConfig("synthetic-offline", BASE, MODEL))
-            on { baseUrlFlow } doReturn flowOf(BASE)
+            on { cloudConfigFlow } doReturn flowOf(CloudConfig("synthetic-offline", base, model))
+            on { baseUrlFlow } doReturn flowOf(base)
             on { userAvatarFlow } doReturn flowOf(null)
             onBlocking { isConversationMuted(any(), any()) } doReturn true
         }
@@ -116,7 +116,8 @@ class GroupPrivateRoundTripTest {
         val engine = mock<LocalInferenceEngine>()
         val api = mock<SiliconFlowApi>()
         val router = TextGenerationRouter(settings, models, engine, StreamChatService(probe?.client ?: wire.client, gson), api)
-        val group = GroupViewModel(users, stores, catalog, GroupResponder(resolver, catalog, router, clock), settings)
+        val physiology = com.companion.cc.data.character.PhysiologyHistory(db)
+        val group = GroupViewModel(users, stores, catalog, GroupResponder(resolver, catalog, router, physiology, clock), settings)
         val events = EventTracker(db.userEventDao(), gson)
         val personalities = PersonalityManager(loader, events)
         val emotion = EmotionalEngine()
@@ -126,7 +127,7 @@ class GroupPrivateRoundTripTest {
         val chat = ChatViewModel(
             getMessagesUseCase = GetMessagesUseCase(messages), streamSendMessageUseCase = StreamSendMessageUseCase(router),
             detectEmotionUseCase = mock(), messageRepository = messages, history = ChatHistoryRepository(db.messageDao()),
-            groups = stores, memoryManagementUseCase = mock(), memoryRepository = memory, captureSettings = mock(),
+            groups = stores, physiology = physiology, memoryManagementUseCase = mock(), memoryRepository = memory, captureSettings = mock(),
             memorySourceWriter = MemorySourceWriter(db.memorySourceDao()), reflectionJobScheduler = mock(),
             memoryLayerManager = MemoryLayerManager(messages, MidTermMemoryManager(messages), personalities),
             emotionalEngine = emotion, personalityManager = personalities, contextManager = ContextManager(),
@@ -163,8 +164,8 @@ class GroupPrivateRoundTripTest {
                     }
                 } }
                 Scene(db, stores, messages, id, group, chat, wire, groupVisible, privateVisible, settings).play().also {
-                    assertTrue(wire.calls.all { it.url == "${BASE}chat/completions" && it.method == "POST" &&
-                        it.body.model == MODEL && it.body.stream })
+                    assertTrue(wire.calls.all { it.url == "${base}chat/completions" && it.method == "POST" &&
+                        it.body.model == model && it.body.stream })
                     verifyNoInteractions(models, engine, api)
                 }
             }
@@ -371,6 +372,29 @@ class GroupPrivateRoundTripTest {
             record()
             observations
         }
+    }
+
+    @Test fun physiologyInOutgoingPromptsIsSpeakerAndChannelScoped() = withScene(
+        listOf(listOf("你好。"), listOf("听着呢。"), listOf("嗯。")),
+        clock = java.time.Clock.fixed(java.time.Instant.parse("2026-11-05T12:00:00Z"), java.time.ZoneOffset.UTC),
+        base = "https://fixture.invalid/v1/", model = "offline-fixture"
+    ) {
+        stores.append(OWNER, id, sunny.id, sunny.name, "我吃饱了。")
+        db.messageDao().insertMessage(com.companion.cc.data.local.entity.MessageEntity(
+            "synthetic-drink", OWNER, sunny.id, "assistant", "我喝了水。密语是玻璃桨。", rows().last().createdAt - 1000))
+        openPrivate()
+        assertTrue(chat.sendMessage(sunny.id, "现在感觉如何？"))
+        chat.isLoading.first { !it }
+        assertEquals(ChatSendState.Idle, chat.sendState.value)
+        assertTrue("饥饱：还有饱意" in wire.calls.single().system && "口渴：不太渴" in wire.calls.single().system)
+        reopenGroup()
+        groupSend("@青柚 还好吗？")
+        assertGroupSuccess()
+        assertTrue("饥饱：还有饱意" in wire.calls.last().system && "口渴：不太渴" !in wire.calls.last().system)
+        groupSend("@瓷墨 你呢？")
+        assertGroupSuccess()
+        assertFalse("饥饱：还有饱意" in wire.calls.last().system)
+        assertTrue(wire.calls.drop(1).none { "玻璃桨" in it.text })
     }
 
     @Test fun diskReopenAcrossMidnightPreservesPublicOutingAndPrivateBoundary() {

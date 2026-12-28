@@ -4,8 +4,19 @@ import androidx.room.*
 import com.companion.cc.data.local.entity.MessageEntity
 import kotlinx.coroutines.flow.Flow
 
+data class BodyReplyRow(val id: String, val timestamp: Long, val content: String, val action: String?)
+
 @Dao
 interface MessageDao {
+    @Query("""
+        SELECT id, timestamp, content, action FROM messages
+        WHERE user_id = :owner AND companion_id = :character AND origin = 'chat' AND role = 'assistant'
+          AND timestamp <= :now AND (timestamp > :after OR (timestamp = :after AND id > :afterId))
+          AND (:anchorTime IS NULL OR timestamp < :anchorTime OR (timestamp = :anchorTime AND id < :anchorId))
+        ORDER BY timestamp, id LIMIT :limit
+    """)
+    suspend fun bodyReplies(owner: String, character: String, now: Long, after: Long, afterId: String,
+        anchorTime: Long?, anchorId: String?, limit: Int): List<BodyReplyRow>
     @Query("""
         SELECT * FROM messages
         WHERE user_id = :userId AND companion_id = :companionId AND origin NOT GLOB 'branch:*'

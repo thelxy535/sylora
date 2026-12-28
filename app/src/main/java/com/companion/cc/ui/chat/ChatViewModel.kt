@@ -122,6 +122,7 @@ class ChatViewModel @Inject constructor(
     private val messageRepository: MessageRepository,
     private val history: ChatHistoryRepository,
     private val groups: com.companion.cc.data.group.GroupStore,
+    private val physiology: com.companion.cc.data.character.PhysiologyHistory,
     private val memoryManagementUseCase: MemoryManagementUseCase,
     private val memoryRepository: MemoryRepository,
     private val captureSettings: MemoryCaptureSettings,
@@ -954,6 +955,7 @@ class ChatViewModel @Inject constructor(
                     "Memory retrieval unavailable: ${cause.message}", "长期记忆暂不可用，本次回复未使用长期记忆", false)
             }
         )
+        val bodyCue = physiology.privateCue(user, character, resolved.bodyProfile(query), now, clock.zone, request.anchor, isolated)
         val relevant = if (revision || query.isBlank()) emptyList() else messageRepository.searchMessagesOnce(user, character, query)
         val recent = if (revision) prior else privateHistory +
             messageRepository.getProactiveMessagesOnce(user, character) + relevant
@@ -982,7 +984,7 @@ class ChatViewModel @Inject constructor(
         upsertMessageInState(Message(id, user, character, MessageRole.ASSISTANT, "", clock.millis()))
         val response = StringBuilder()
         val source = streamSendMessageUseCase(
-            prompt + "\n需要分段时按自然语意换行，不要编号或重复称呼。", context, params, user, character
+            "$prompt\n$bodyCue\n需要分段时按自然语意换行，不要编号或重复称呼。", context, params, user, character
         )
         RecentActivity.checkedReply(groupActivity, clock.millis(), source).collect { chunk ->
             currentCoroutineContext().ensureActive()
