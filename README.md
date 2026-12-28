@@ -172,7 +172,7 @@ macOS / Linux：
 sh ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-GitHub Actions 在推送到 `main`、提交 PR 或手动运行时执行单元测试、Lint 和 Debug 构建；手动运行还会检查模拟器。`v*` 标签构建通用 Release APK。发布前须在 GitHub Actions Secrets 安全配置 `SYLORA_KEYSTORE_BASE64`、`SYLORA_STORE_PASSWORD`、`SYLORA_KEY_ALIAS`、`SYLORA_KEY_PASSWORD`，在变量 `SYLORA_CERT_SHA256` 配置签名证书 SHA-256（64 位十六进制，不带冒号）。长期保存同一签名密钥的离线备份。缺少配置或签名不匹配会阻止发布，不回退到 Debug。签名校验通过后才会将 APK 和校验文件发布到 GitHub Releases 和 GitHub Packages。
+GitHub Actions 在推送到 `main`、提交 PR 或手动运行时执行单元测试、Lint 和 Debug 构建；手动运行还会检查模拟器。`v*` 或 `preview-*` 标签构建通用 Release APK 并签名发布，标签名必须与 `app/build.gradle.kts` 里的 `appVersionName` 一致（写成 `v0.0.97-beta.1`；应用内更新只识别这个拼写）。发布前须在 GitHub Actions Secrets 安全配置 `SYLORA_KEYSTORE_BASE64`、`SYLORA_STORE_PASSWORD`、`SYLORA_KEY_ALIAS`、`SYLORA_KEY_PASSWORD`，在变量 `SYLORA_CERT_SHA256` 配置签名证书 SHA-256（64 位十六进制，不带冒号）。长期保存同一签名密钥的离线备份。缺少配置或签名不匹配会阻止发布，不回退到 Debug。签名校验通过后才会将 APK 和校验文件发布到 GitHub Releases 和 GitHub Packages。
 
 ### 文档
 
