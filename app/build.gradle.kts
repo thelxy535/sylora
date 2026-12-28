@@ -10,6 +10,11 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// Single source of truth. The release workflow asserts that the pushed tag matches this name,
+// and versionCode is derived from it so an in-place upgrade can never be rejected because a
+// hand-written counter was forgotten.
+val appVersionName = "0.0.97-beta.1"
+
 android {
     namespace = "com.companion.cc"
     compileSdk = 34
@@ -19,14 +24,18 @@ android {
         applicationId = "com.companion.cc"
         minSdk = 26
         targetSdk = 34
-        versionCode = 30
-        versionName = "0.0.96-beta.1"
+        versionName = appVersionName
+        versionCode = appVersionName.substringBefore('-').split('.').let { (major, minor, patch) ->
+            major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt()
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Empty by default: a release must not ship a server address, and an sslip.io hostname
+        // publishes the operator's IP to every download. Self-built APKs may override it locally.
         buildConfigField(
             "String",
             "SELF_HOSTED_VISION_BASE_URL",
-            "\"https://154-217-251-47.sslip.io\""
+            "\"\""
         )
 
         vectorDrawables {
@@ -172,4 +181,17 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// The live V3 probe is the only unit test that spends money and reaches the real network. Every
+// other class under src/test is offline, so only this one is gated behind a build property:
+//   ./gradlew :app:testDebugUnitTest -PsyloraLiveProbe \
+//     --tests 'com.companion.cc.ui.group.SiliconFlowV3LiveProbeTest'
+// Without the property it never runs, so an exported SYLORA_V3_* environment cannot charge anyone
+// who simply runs `./gradlew test`.
+val runLiveV3Probe = providers.gradleProperty("syloraLiveProbe").isPresent
+tasks.withType<Test>().configureEach {
+    if (!runLiveV3Probe) {
+        filter { excludeTestsMatching("com.companion.cc.ui.group.SiliconFlowV3LiveProbeTest") }
+    }
 }

@@ -72,6 +72,7 @@ class SettingsManager @Inject constructor(
         val VISION_API_KEY = stringPreferencesKey("vision_api_key")  // 视觉模型专用 API Key
         val VISION_SERVICE_MODE = stringPreferencesKey("vision_service_mode")
         val SELF_HOSTED_DEVICE_TOKEN = stringPreferencesKey("self_hosted_device_token")
+        val SELF_HOSTED_BASE_URL = stringPreferencesKey("self_hosted_base_url")
         val INSTALLATION_ID = stringPreferencesKey("installation_id")
         val THEME_MODE = stringPreferencesKey("theme_mode")  // dark, light, glacier, dawn, system
         val SIMPLE_MATERIAL = booleanPreferencesKey("simple_material")
@@ -199,6 +200,11 @@ class SettingsManager @Inject constructor(
             ?.removePrefix(ENCRYPTED_VALUE_PREFIX)
             ?.let(encryptionHelper::decrypt)
     }
+
+    /** The gateway address the user typed. No release build ships a server address any more. */
+    val selfHostedBaseUrlFlow: Flow<String?> = context.dataStore.data
+        .map { preferences -> preferences[Keys.SELF_HOSTED_BASE_URL]?.takeIf { it.isNotBlank() } }
+        .distinctUntilChanged()
 
     /**
      * 在同一次 DataStore 事务内创建或读取安装标识，避免并发首次配对时拿到不同 ID。
@@ -378,6 +384,14 @@ class SettingsManager @Inject constructor(
     suspend fun clearSelfHostedDeviceToken() {
         context.dataStore.edit { preferences ->
             preferences.remove(Keys.SELF_HOSTED_DEVICE_TOKEN)
+        }
+    }
+
+    /** Stores the already-normalized, already-validated gateway address. */
+    suspend fun saveSelfHostedBaseUrl(baseUrl: String) {
+        require(baseUrl.isNotBlank()) { "视觉服务器地址不能为空" }
+        context.dataStore.edit { preferences ->
+            preferences[Keys.SELF_HOSTED_BASE_URL] = baseUrl
         }
     }
 

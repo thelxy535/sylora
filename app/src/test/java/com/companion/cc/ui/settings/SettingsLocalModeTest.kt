@@ -79,6 +79,7 @@ class SettingsLocalModeTest {
         whenever(settings.visionApiKeyFlow).thenReturn(visionKey)
         whenever(settings.visionServiceModeFlow).thenReturn(emptyFlow())
         whenever(settings.selfHostedDeviceTokenFlow).thenReturn(emptyFlow())
+        whenever(settings.selfHostedBaseUrlFlow).thenReturn(emptyFlow())
         val visuals = mock<VisualCustomizationManager>()
         whenever(visuals.customizationFlow).thenReturn(emptyFlow())
         val models = mock<LocalModelRepository>()

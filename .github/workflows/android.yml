@@ -3,7 +3,9 @@ name: Android
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    # preview-* is accepted because that is the prefix the maintainer actually pushes; when it was
+    # missing, those tags never triggered CI and the debug APK was uploaded by hand instead.
+    tags: ['v*', 'preview-*']
   pull_request:
   workflow_dispatch:
 
@@ -45,7 +47,7 @@ jobs:
 
       - name: Assemble and inspect universal APK
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             ./gradlew :app:assembleRelease --stacktrace
             apk=app/build/outputs/apk/release/app-release-unsigned.apk
           else
@@ -64,6 +66,20 @@ jobs:
           grep -Fx 'assets/licenses/Mochi2D-Native.txt' "$RUNNER_TEMP/apk-files"
           if grep -Ei '\.(gguf|moc3|model3\.json)$' "$RUNNER_TEMP/apk-files"; then exit 1; fi
           sha256sum "$apk"
+          # An install only upgrades in place when versionCode strictly increases. Keep it derived
+          # from appVersionName in build.gradle.kts and prove the two never drift apart.
+          published="$(sed -n 's/^val appVersionName = "\(.*\)"$/\1/p' app/build.gradle.kts)"
+          test -n "$published" || { echo "::error::Could not read appVersionName from app/build.gradle.kts."; exit 1; }
+          IFS='.' read -r major minor patch <<< "${published%%-*}"
+          expected_code=$(( 10#$major * 10000 + 10#$minor * 100 + 10#$patch ))
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          dump="$tools/aapt"
+          [ -x "$dump" ] || dump="$tools/aapt2"
+          badging="$("$dump" dump badging "$apk" | sed -n '1p')"
+          case "$badging" in
+            *"versionCode='$expected_code'"*"versionName='$published'"*) echo "$badging" ;;
+            *) echo "::error::APK version does not match appVersionName=$published (expected versionCode $expected_code): $badging"; exit 1 ;;
+          esac
 
       - name: Upload test and lint reports
         if: always()
@@ -88,10 +104,44 @@ jobs:
       - name: Check Room schema is committed
         if: always()
         run: |
-          schema="app/schemas/com.companion.cc.data.local.database.AppDatabase/21.json"
-          if [ -f "$schema" ] && ! git ls-files --error-unmatch "$schema" >/dev/null 2>&1; then
-            echo "::warning::Room generated $schema but it is not committed. Download the room-schemas artifact and commit it."
+          # Derive the version from the database itself: a hardcoded number silently stops
+          # checking anything once APP_DATABASE_VERSION moves past it.
+          version="$(sed -n 's/^const val APP_DATABASE_VERSION = \([0-9][0-9]*\)$/\1/p' \
+            app/src/main/java/com/companion/cc/data/local/database/AppDatabase.kt)"
+          test -n "$version" || { echo "::error::Could not read APP_DATABASE_VERSION."; exit 1; }
+          dir="app/schemas/com.companion.cc.data.local.database.AppDatabase"
+          schema="$dir/$version.json"
+          echo "Checking schema version $version at $schema"
+          if [ ! -f "$schema" ]; then
+            echo "::error::Room schema $schema was not generated. Run the unit tests and commit it."
+            exit 1
           fi
+          if ! git ls-files --error-unmatch "$schema" >/dev/null 2>&1; then
+            echo "::error::Room generated $schema but it is not committed. Download the room-schemas artifact and commit it."
+            exit 1
+          fi
+          # A bump without a registered migration only fails when a real user upgrades, so walk the
+          # whole exported chain here instead of trusting the newest file.
+          migrations=app/src/main/java/com/companion/cc/data/local/database/AppDatabaseMigrations.kt
+          wiring=app/src/main/java/com/companion/cc/data/local/database/AppDatabase.kt
+          first="$(ls "$dir" | sed -n 's/^\([0-9][0-9]*\)\.json$/\1/p' | sort -n | head -1)"
+          test -n "$first" || { echo "::error::No exported Room schema under $dir."; exit 1; }
+          for ((v = first; v <= version; v++)); do
+            if [ ! -f "$dir/$v.json" ]; then
+              echo "::error::Room schema $dir/$v.json is missing between $first and $version."
+              exit 1
+            fi
+            git ls-files --error-unmatch "$dir/$v.json" >/dev/null 2>&1 || {
+              echo "::error::Room schema $dir/$v.json is not committed."; exit 1; }
+          done
+          for ((v = first; v < version; v++)); do
+            next=$((v + 1))
+            grep -q "Migration($v, $next)" "$migrations" || {
+              echo "::error::No migration from version $v to $next in $migrations."; exit 1; }
+            grep -q "APP_MIGRATION_${v}_${next}" "$wiring" || {
+              echo "::error::APP_MIGRATION_${v}_${next} exists but is not registered in $wiring."; exit 1; }
+          done
+          echo "Migrations $first->$version are all present and registered."
 
       - name: Upload generated Room schemas
         if: always()
@@ -138,7 +188,7 @@ jobs:
           if-no-files-found: warn
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -165,13 +215,24 @@ jobs:
           : "${KEYSTORE_B64:?Missing release keystore}" "${STORE_PASSWORD:?Missing store password}"
           : "${KEY_ALIAS:?Missing signing alias}" "${KEY_PASSWORD:?Missing key password}"
           [[ "$EXPECTED_CERT" =~ ^[[:xdigit:]]{64}$ ]]
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          [[ "$GITHUB_REF_NAME" =~ ^(preview-)?v?[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          version="${GITHUB_REF_NAME#preview-}"
+          version="${version#v}"
+          echo "SYLORA_VERSION=$version" >> "$GITHUB_ENV"
+          # AppRelease.compatibleUpdate only accepts tag == "v${versionName}", so any other spelling
+          # publishes a build the in-app updater will ignore. Warn instead of blocking: older
+          # preview-0.0.x tags were pushed that way already.
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::warning::Tag $GITHUB_REF_NAME is not v$version; the in-app updater only recognises v$version."
+          fi
           tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          dump="$tools/aapt"
+          [ -x "$dump" ] || dump="$tools/aapt2"
           input=unsigned/app-release-unsigned.apk
-          info="$("$tools/aapt" dump badging "$input" | sed -n '1p')"
-          [[ "$info" == "package: name='com.companion.cc' "* && "$info" == *"versionName='${GITHUB_REF_NAME#v}'"* ]]
+          info="$("$dump" dump badging "$input" | sed -n '1p')"
+          [[ "$info" == "package: name='com.companion.cc' "* && "$info" == *"versionName='$version'"* ]]
           mkdir release-assets
-          apk="release-assets/sylora-${GITHUB_REF_NAME}-android-release.apk"
+          apk="release-assets/sylora-v$version-android-release.apk"
           store="$(mktemp "$RUNNER_TEMP/sylora.XXXXXXXX")"
           trap 'rm -f "$store"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$store"
@@ -209,7 +270,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          apk="sylora-${GITHUB_REF_NAME}-android-release.apk"
+          apk="sylora-v${SYLORA_VERSION}-android-release.apk"
           sha256sum -c "$apk.sha256"
           printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           oras push "ghcr.io/${GITHUB_REPOSITORY,,}-android:${GITHUB_REF_NAME}" \

@@ -18,7 +18,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.companion.cc.BuildConfig
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -38,6 +37,8 @@ internal fun VisionApiConfigSection(
     viewModel: SettingsViewModel,
     mode: VisionServiceMode,
     isSelfHostedPaired: Boolean,
+    selfHostedBaseUrl: String,
+    onSelfHostedBaseUrlChange: (String) -> Unit,
     pairingCode: String,
     onPairingCodeChange: (String) -> Unit,
     isPairing: Boolean,
@@ -84,7 +85,8 @@ internal fun VisionApiConfigSection(
         UtilityDivider()
         SettingsSelectionRow(
             title = "我的视觉服务器",
-            description = BuildConfig.SELF_HOSTED_VISION_BASE_URL + if (isSelfHostedPaired) " · 已配对" else " · 需要一次性配对码",
+            description = selfHostedBaseUrl.ifBlank { "尚未填写地址" } +
+                if (isSelfHostedPaired) " · 已配对" else " · 需要一次性配对码",
             selected = mode == VisionServiceMode.SELF_HOSTED,
             onClick = { onModeChange(VisionServiceMode.SELF_HOSTED) }
         )
@@ -101,6 +103,8 @@ internal fun VisionApiConfigSection(
             LaunchedEffect(isSelfHostedPaired) { if (isSelfHostedPaired) onPairingCodeChange("") }
             SelfHostedPairing(
                 paired = isSelfHostedPaired,
+                baseUrl = selfHostedBaseUrl,
+                onBaseUrlChange = onSelfHostedBaseUrlChange,
                 pairingCode = pairingCode,
                 onPairingCodeChange = onPairingCodeChange,
                 isPairing = isPairing,
@@ -166,6 +170,8 @@ private fun GeminiCredentials(
 @Composable
 private fun SelfHostedPairing(
     paired: Boolean,
+    baseUrl: String,
+    onBaseUrlChange: (String) -> Unit,
     pairingCode: String,
     onPairingCodeChange: (String) -> Unit,
     isPairing: Boolean,
@@ -190,6 +196,16 @@ private fun SelfHostedPairing(
         )
     } else {
         V9PMTextField(
+            value = baseUrl,
+            onValueChange = onBaseUrlChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = "服务器地址",
+            placeholder = "https://vision.example.com",
+            enabled = !isPairing,
+            leadingIcon = Icons.Default.Link
+        )
+        Spacer(Modifier.height(12.dp))
+        V9PMTextField(
             value = pairingCode,
             onValueChange = onPairingCodeChange,
             modifier = Modifier.fillMaxWidth(),
@@ -205,7 +221,7 @@ private fun SelfHostedPairing(
             onClick = onPair,
             modifier = Modifier.fillMaxWidth(),
             icon = if (isPairing) null else Icons.Default.Link,
-            enabled = pairingCode.isNotBlank() && !isPairing
+            enabled = pairingCode.isNotBlank() && baseUrl.isNotBlank() && !isPairing
         )
     }
 }

@@ -138,6 +138,10 @@ internal fun SettingsScreen(
     var baseUrlInput by remember { mutableStateOf(baseUrl) }
     var visionApiKeyInput by remember { mutableStateOf("") }
     var selfHostedPairingCode by remember { mutableStateOf("") }
+    var selfHostedBaseUrl by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        if (selfHostedBaseUrl.isBlank()) selfHostedBaseUrl = viewModel.currentSelfHostedBaseUrl()
+    }
     var showImages by rememberSaveable { mutableStateOf(false) }
     var choosingCharacter by rememberSaveable { mutableStateOf(false) }
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
@@ -326,12 +330,14 @@ internal fun SettingsScreen(
                                 viewModel = viewModel,
                                 mode = visionServiceMode,
                                 isSelfHostedPaired = isSelfHostedVisionPaired,
+                                selfHostedBaseUrl = selfHostedBaseUrl,
+                                onSelfHostedBaseUrlChange = { selfHostedBaseUrl = it },
                                 pairingCode = selfHostedPairingCode,
                                 onPairingCodeChange = { selfHostedPairingCode = it },
                                 isPairing = isPairingSelfHostedVision,
                                 message = selfHostedVisionMessage,
                                 onModeChange = viewModel::selectVisionService,
-                                onPair = { viewModel.pairSelfHostedVision(selfHostedPairingCode) },
+                                onPair = { viewModel.pairSelfHostedVision(selfHostedPairingCode, selfHostedBaseUrl) },
                                 onUnpair = viewModel::unpairSelfHostedVision,
                                 visionApiKey = visionApiKeyInput,
                                 onVisionApiKeyChange = { visionApiKeyInput = it },

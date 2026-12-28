@@ -11,10 +11,23 @@ sealed interface CharacterPromptSource {
 data class ResolvedCharacterPrompt(
     val config: CompanionConfig,
     val source: CharacterPromptSource = CharacterPromptSource.Custom,
-    val rhythm: CompanionRhythm = if (source == CharacterPromptSource.BuiltIn) CompanionRhythmDefaults.forCharacter(config.id) else CompanionRhythm(),
     val cardFacts: List<String> = emptyList(),
-    val book: List<CharacterBookEntry> = emptyList()
+    val book: List<CharacterBookEntry> = emptyList(),
+    private val explicitRhythm: CompanionRhythm? = null
 ) {
+    /**
+     * Derived, never a primary-constructor default. A default that dereferences [config] makes
+     * every `ResolvedCharacterPrompt(config, ...)` written inside a Mockito `thenReturn(...)`
+     * argument a nested mock call, which throws UnfinishedStubbingException. Deriving it here also
+     * keeps `copy()` honest when [config] is replaced.
+     */
+    val rhythm: CompanionRhythm
+        get() = explicitRhythm ?: if (source == CharacterPromptSource.BuiltIn) {
+            CompanionRhythmDefaults.forCharacter(config.id)
+        } else {
+            CompanionRhythm()
+        }
+
     internal fun bodyProfile(query: String): BodyProfile {
         val personality = config.personality
         val entries = book.filter { it.enabled && (it.constant || it.keys.any { key -> key.isNotBlank() && query.contains(key, true) }) }

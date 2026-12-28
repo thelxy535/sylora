@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.repository.ModelDownloads
 import com.companion.cc.data.remote.vision.SelfHostedVisionProvider
+import com.companion.cc.data.remote.vision.normalizeGatewayBaseUrl
 import com.companion.cc.data.theme.VisualCustomizationManager
 import com.companion.cc.domain.manager.AIProviderManager
 import com.companion.cc.domain.manager.ApiParameters
@@ -402,10 +403,17 @@ class SettingsViewModel @Inject constructor(
         settingsManager.saveVisionServiceMode(mode.name)
     }
 
-    fun pairSelfHostedVision(pairingCode: String) {
+    /** The gateway address is user data now, so pairing takes it and stores it only once valid. */
+    fun pairSelfHostedVision(pairingCode: String, gatewayBaseUrl: String) {
         if (_isPairingSelfHostedVision.value) return
         updateVision {
             if (settingsManager.localModelIdFlow.first() != null) return@updateVision
+            val baseUrl = normalizeGatewayBaseUrl(gatewayBaseUrl)
+            if (baseUrl == null) {
+                _selfHostedVisionMessage.value = "请填写我的视觉服务器地址，例如 https://vision.example.com"
+                return@updateVision
+            }
+            settingsManager.saveSelfHostedBaseUrl(baseUrl)
             _isPairingSelfHostedVision.value = true
             try {
                 selfHostedVisionProvider.pair(pairingCode).onFailure { error ->
@@ -416,6 +424,9 @@ class SettingsViewModel @Inject constructor(
             }
         }
     }
+
+    /** Prefills the settings field with the address already in use, if any. */
+    suspend fun currentSelfHostedBaseUrl(): String = settingsManager.selfHostedBaseUrlFlow.first().orEmpty()
 
     fun unpairSelfHostedVision() = updateVision {
         selfHostedVisionProvider.clearPairing()

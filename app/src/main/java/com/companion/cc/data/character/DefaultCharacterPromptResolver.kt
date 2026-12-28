@@ -27,7 +27,7 @@ class DefaultCharacterPromptResolver @Inject constructor(
         val userId = currentUserProvider.requireUserId()
         val character = customCharacterRepository.getCharacterByIdForUser(characterId, userId)
             ?: throw UnknownCharacterException(characterId)
-        return ResolvedCharacterPrompt(CustomCharacterPromptMapper.toCompanionConfig(character), rhythm = character.rhythm,
+        return ResolvedCharacterPrompt(CustomCharacterPromptMapper.toCompanionConfig(character), explicitRhythm = character.rhythm,
             cardFacts = buildList {
                 add(character.description); add(character.scenario); add(character.creatorNotes)
                 add(character.systemPromptOverride); add(character.postHistoryInstructions)

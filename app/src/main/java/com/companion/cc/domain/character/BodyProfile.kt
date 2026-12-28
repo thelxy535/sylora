@@ -20,7 +20,12 @@ internal class BodyProfile(
         val charge = BodyNeed("储能", 12.0)
         val standard = listOf(food, water, rest, charge)
         private val periodic = Regex("^(?:我)?(?:需要)?每(?:隔)?([0-9]+(?:\\.[0-9]+)?)小时(?:需要|必须)?([^，。；！？|｜]{2,24})[。]?$")
-        private val humanSpecies = Regex("(?m)^(?:(?:物种|种族)[：:]\\s*|(?:我|角色|你)是(?:一个)?|身为)?(?:普通)?人类$")
+        // A card may state the species as a label ("物种：人类") or inside a sentence
+        // ("设定为普通人类"). Requiring the whole line to be exactly "人类" silently dropped every
+        // other phrasing, and the character then never became hungry.
+        private val humanSpecies = Regex(
+            "(?m)^(?:.{0,12}[：:])?\\s*(?:.{0,10}?(?:是|为|身为))?\\s*(?:一个|一名|一位)?\\s*(?:普通|寻常|正常)?人类\\s*[。.!！]?$"
+        )
         private val otherOrHypothetical = Regex("他人|他是|她是|朋友|室友|同伴|我的家人|不是普通人类|非人类|并非人类|如果|假如|举例|示例|[？?]")
         private val energyAction = Regex("(?:吸收|汲取|补充)(?:月光|阳光|星光|能量|魔力)|充电|充能")
         private val medical = Regex("药|病|诊|疗|针|注射|经期|月经|排卵|血糖|激素|胰岛素|剂量")
@@ -70,6 +75,9 @@ internal class BodyProfile(
 /** Only event timestamps leave the reader. Replaying the same persisted row is idempotent. */
 internal class BodyEvidence(private val profile: BodyProfile) {
     private val last = mutableMapOf<String, Long>()
+    // Excluded needs can never produce evidence, so a card that says "无需进食" stays hungry-free
+    // even when the reply narrates eating. Undeclared-but-allowed needs may still appear once the
+    // character actually completes the action — that is evidence, not inference.
     private val candidates = (profile.needs + BodyProfile.standard).distinctBy { it.label }.filterNot { it.label in profile.excluded }
     val windowMs = (maxOf(24.0, candidates.maxOfOrNull { it.hours } ?: 0.0) * HOUR).toLong()
     private var exertionAt: Long? = null
@@ -115,6 +123,7 @@ internal class BodyEvidence(private val profile: BodyProfile) {
         val current = candidates.mapNotNull { need ->
             val duration = if (need == BodyProfile.rest) need.hours * (0.75 + 0.5 * profile.rhythm.recoverySpeed.coerceIn(0f, 1f)) else need.hours
             val elapsed = last[need.label]?.let { (now - it) / HOUR.toDouble() }?.takeIf { it >= 0 && it < duration }
+            // An undeclared need without evidence would be an invention, so it stays silent.
             if (elapsed == null && need !in profile.needs) return@mapNotNull null
             val cue = when {
                 exertionAt?.let { now - it in 0 until HOUR && it > (last[need.label] ?: Long.MIN_VALUE) } == true && need == BodyProfile.rest -> "活动过后想歇一歇"

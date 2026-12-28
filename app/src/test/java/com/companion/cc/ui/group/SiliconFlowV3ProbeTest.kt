@@ -9,7 +9,6 @@ import okhttp3.ResponseBody
 import com.companion.cc.data.remote.api.StreamSseParser
 import com.google.gson.Gson
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -18,28 +17,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Offline by default. After supervisor verification only: provision ~/.sylora-v3-cny3.journal ONCE
- * with CREATE_NEW, ASCII V3Budget.HEADER (LF, no BOM); never replace or reset a spent/lost journal.
- * Provision private directory ~/.sylora-v3-review for exclusive, local-only synthetic reply files.
- * Same machine, account and ledger for the campaign. Recheck standard V3 prices and sunset before
- * each stage. Set SYLORA_V3_LIVE=1, SYLORA_V3_STAGE=CONNECT|LUNCH|MIDNIGHT (one per run),
- * SYLORA_V3_REVIEWED=CNY3-V3-2-8, inject SYLORA_V3_API_KEY through the process environment.
- * Select only liveSyntheticRoundTrip. --offline controls Gradle dependencies, not OkHttp.
+ * Offline only: every test here runs against synthetic SSE fixtures. The one live, billable test
+ * lives in SiliconFlowV3LiveProbeTest and is excluded from default unit-test tasks.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class SiliconFlowV3ProbeTest {
     @get:Rule val temp = TemporaryFolder()
-
-    @Test fun liveSyntheticRoundTrip() {
-        val probe = V3Probe.authorized(System.getenv("SYLORA_V3_LIVE"), System.getenv("SYLORA_V3_STAGE"),
-            System.getenv("SYLORA_V3_REVIEWED"), System.getenv("SYLORA_V3_EXTENSION")) { System.getenv("SYLORA_V3_API_KEY") }
-        assumeTrue("live V3 stage, review or dedicated credential absent", probe != null)
-        probe!!.use {
-            GroupPrivateRoundTripTest().syntheticProviderRoundTrip(it)
-            assertTrue("stage incomplete", it.samples.size == it.stage.limit && it.samples.all { s -> s.valid && (s.saved || s.blocked) })
-        }
-    }
 
     private val usage = "{\"prompt_tokens\":110,\"completion_tokens\":10,\"total_tokens\":120}"
     private fun event(text: String) = "data: {\"choices\":[{\"delta\":{\"content\":${Gson().toJson(text)}}}]}\n\n"

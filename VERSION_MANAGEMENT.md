@@ -2,19 +2,27 @@
 
 ## 当前版本
 
-- `versionCode`: 30
-- `versionName`: `0.0.96-beta.1`（Debug 预览，不是正式版）
+- `versionName`: `0.0.97-beta.1`（`app/build.gradle.kts` 里的 `appVersionName`，唯一来源）
+- `versionCode`: 由 `versionName` 推导，`0.0.97` → `97`（`major*10000 + minor*100 + patch`）
 - application id：`com.companion.cc`
 - Debug application id：`com.companion.cc.debug`
 
 ## 版本规则
 
-`versionCode` 每次可安装构建递增；`versionName` 使用 `X.Y.Z`，开发验证版本可追加 `-vN` 或 `-beta.N`。
+`versionName` 使用 `X.Y.Z`，开发验证版本可追加 `-vN` 或 `-beta.N`。不要再手写 `versionCode`：
+它从 `versionName` 推导，这样覆盖安装不会因为忘记加一而被系统拒绝。CI 会用 `aapt` 断言 APK 里的
+`versionCode`/`versionName` 与 `appVersionName` 一致，两者不会漂移。
 
 - Major：架构或产品方向变化
 - Minor：新增完整功能
 - Patch：兼容性、稳定性或错误修复
 - 后缀：尚未作为正式版本发布的开发构建
+
+## 标签规则
+
+应用内更新（`AppRelease.compatibleUpdate`）只认 `tag == "v${versionName}"` 且 `!debuggable` 的
+Release。所以要发一个能被旧版自动识别、能原地覆盖升级的包，标签必须正好是 `v0.0.97-beta.1`。
+`preview-*` 标签现在仍会触发 CI，但它只产出 workflow artifact，不会被应用内更新识别。
 
 ## 发布前检查
 

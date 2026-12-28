@@ -25,6 +25,25 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
+private const val MAX_BASE_URL_LENGTH = 200
+
+/**
+ * Normalizes a user-entered gateway address. Returns null when the input cannot be a gateway:
+ * the service is HTTPS-only, and a bare host without a dot ("https://localhost") is rejected so a
+ * pasted value can never silently point at the device itself.
+ */
+internal fun normalizeGatewayBaseUrl(raw: String?): String? {
+    val trimmed = raw?.trim()?.trimEnd('/') ?: return null
+    if (trimmed.isEmpty() || trimmed.length > MAX_BASE_URL_LENGTH) return null
+    if (trimmed.any { it.isWhitespace() }) return null
+    if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+    val normalized = "https://" + trimmed.substring("https://".length)
+    val authority = normalized.removePrefix("https://").substringBefore('/')
+    val host = authority.substringBefore(':')
+    if (host.isBlank() || '.' !in host) return null
+    return normalized
+}
+
 /**
  * 自建 Qwen2.5-VL 视觉服务 Provider。
  *
@@ -39,12 +58,20 @@ class SelfHostedVisionProvider @Inject constructor(
     override val providerName: String = "我的视觉服务器（Qwen2.5-VL 3B）"
     override val maxImageSize: Long = 4 * 1024 * 1024
 
-    private val gatewayBaseUrl = BuildConfig.SELF_HOSTED_VISION_BASE_URL
-        .trim()
-        .trimEnd('/')
-        .also { baseUrl ->
-            require(baseUrl.startsWith("https://")) { "自建视觉服务必须使用 HTTPS" }
+    /**
+     * Resolved per request, never at construction: the address is user data, so a missing value must
+     * surface as a readable pairing error instead of an injection-time crash.
+     */
+    private suspend fun gatewayBaseUrl(): String {
+        val stored = settingsManager.selfHostedBaseUrlFlow.first()
+        normalizeGatewayBaseUrl(stored)?.let { return it }
+        if (stored != null) {
+            throw VisionError.ApiError("我的视觉服务器地址无效，请填写以 https:// 开头的完整地址。")
         }
+        // A build-time address is only a fallback for a self-built APK; releases ship an empty value.
+        return normalizeGatewayBaseUrl(BuildConfig.SELF_HOSTED_VISION_BASE_URL)
+            ?: throw VisionError.ApiError("请先在设置里填写我的视觉服务器地址。")
+    }
 
     private val httpClient = OkHttpClient.Builder()
         .followRedirects(false)
@@ -62,6 +89,7 @@ class SelfHostedVisionProvider @Inject constructor(
         if (code.isBlank()) return@withContext Result.failure(IllegalArgumentException("配对码不能为空"))
 
         try {
+            val baseUrl = gatewayBaseUrl()
             val requestBody = gson.toJson(
                 PairRequest(
                     pairingCode = code,
@@ -70,7 +98,7 @@ class SelfHostedVisionProvider @Inject constructor(
             ).toRequestBody(JSON_MEDIA_TYPE)
 
             val request = Request.Builder()
-                .url("$gatewayBaseUrl/v1/pair")
+                .url("$baseUrl/v1/pair")
                 .header("Content-Type", "application/json")
                 .post(requestBody)
                 .build()
@@ -118,6 +146,7 @@ class SelfHostedVisionProvider @Inject constructor(
         val token = settingsManager.selfHostedDeviceTokenFlow.first()
             ?: throw VisionError.ApiError("请先在设置中配对我的视觉服务器")
         if (token.isBlank()) throw VisionError.ApiError("请先在设置中配对我的视觉服务器")
+        val baseUrl = gatewayBaseUrl()
 
         val imageBytes = readImageBytes(imageUri)
         val mimeType = detectMimeType(imageBytes)
@@ -133,7 +162,7 @@ class SelfHostedVisionProvider @Inject constructor(
 
         try {
             val request = Request.Builder()
-                .url("$gatewayBaseUrl/v1/vision/analyze")
+                .url("$baseUrl/v1/vision/analyze")
                 .header("Authorization", "Bearer $token")
                 .header("Content-Type", "application/json")
                 .post(requestBody)
