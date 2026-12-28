@@ -9,6 +9,9 @@ import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.SpeechMannerGuidance
 import com.companion.cc.domain.character.UnknownCharacterException
 import com.companion.cc.domain.character.localBase
+import com.companion.cc.domain.character.publicLife
+import com.companion.cc.domain.character.publicRoutine
+import com.companion.cc.domain.character.LifeArchive
 import com.companion.cc.domain.inference.InferenceMessage
 import com.companion.cc.domain.inference.TextGenerationRouter
 import com.companion.cc.domain.manager.ApiParameters
@@ -34,7 +37,8 @@ class GroupResponder @Inject constructor(
     private val characterCatalog: CharacterCatalog,
     private val router: TextGenerationRouter,
     private val physiology: PhysiologyHistory,
-    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone()
+    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
+    private val archive: LifeArchive? = null
 ) {
 
     /**
@@ -129,25 +133,10 @@ class GroupResponder @Inject constructor(
         val roster = eligible.take(16).joinToString("、") { candidate ->
             memberLabel(candidate.id) + if (candidate.id == speakerId) "（你）" else ""
         }
-        val entries = visibleTranscript(room, speakerId, memberLabel(speakerId), context.lines, displayNames)
-        val selected = selectTranscript(entries)
         val now = clock.millis()
-        val transcript = if (selected.isEmpty()) {
-            "（暂无群聊记录）"
-        } else {
-            selected.joinToString("\n") { entry ->
-                val at = context.lines[entry.index].createdAt
-                val age = if (room.mode != GroupMode.CHAT || at !in 1..now) "" else {
-                    val elapsed = now - at
-                    when {
-                        elapsed < 60_000 -> "[${elapsed / 1000} 秒前] "
-                        elapsed < RecentActivity.WINDOW_MS -> "[${TimeAwarenessBuilder.humanizeGap(elapsed)}前] "
-                        else -> "[${TimeAwarenessBuilder.humanizeGap(elapsed)}前，仅历史发言] "
-                    }
-                }
-                "$age${entry.label}：${entry.text}"
-            }
-        }
+        val entries = visibleTranscript(room, speakerId, memberLabel(speakerId), context.lines, displayNames, context.recalledIds, now)
+        val selected = selectTranscript(entries)
+        val transcript = selected.joinToString("\n") { it.rendered }.ifEmpty { "（暂无群聊记录）" }
 
         // A co-speaker or a new user message must not reset this character's clock.
         val activity = context.activity.takeIf { room.mode == GroupMode.CHAT }
@@ -165,18 +154,45 @@ class GroupResponder @Inject constructor(
             appendLine("【群聊身份】")
             appendLine("- 你正在群聊「$roomName」中，以「$speakerName」的身份发言。")
             if (roster.isNotBlank()) appendLine("- 群成员：$roster。")
-            appendLine("- 只依据下面提供给你的群聊记录说话；这里没有你的私聊历史、私密状态或个人记忆。不要声称记得群外内容，也不要编造。")
+            appendLine("- 群里的共同经历只依据你能看到的群聊记录；这里没有你的私聊历史、私密状态或个人记忆。不要编造群外对话，也不要以为大家都知道你的事。")
+            appendLine("【共同经历与连续性】")
+            appendLine("- 标为「共同记忆/约定」的记录是群成员明确保留的长期锚点；优先遵守其中的事实、约定、人物关系和已建立设定，除非后续记录明确更正或推翻。")
+            if (selected.any { it.recalled }) {
+                appendLine("- 「相关旧话」只是当时那个人说过的话，不是现状或共同约定。以之后的更正为准；相关才自然接上，不报日期、不背聊天记录。")
+            }
+            appendLine("- 其他记录按时间顺序理解。区分提议/计划、正在发生、已完成、取消和不确定；只有后续记录明确确认时，计划才算完成。")
+            appendLine("- 不要把不同日期的发言压成同一时刻，也不要因隔了很久而假设活动仍在继续；信息不足就自然承认不确定，不补造共同经历。")
+            if (room.mode != GroupMode.CHAT) {
+                appendLine("- 方括号中的时间是消息真实发送时间，只用于判断记录先后与现实间隔；它不是故事或扮演场景里的时间。场景时间只按记录中明确建立的内容延续。")
+            }
             appendLine()
             appendLine(modeGuidance(room.mode, speakerName))
             if (room.mode == GroupMode.CHAT) {
+                val peers = context.peerTies.filterKeys { it != speakerId && it in displayNames }
+                if (peers.isNotEmpty()) {
+                    appendLine("【你和群友的相处】只影响语气，不是亲密程度或群外关系，不必逐一点名。")
+                    peers.forEach { (id, tie) -> appendLine("- ${memberLabel(id)}：${tie.cue}。") }
+                }
                 appendLine("【真实时间】")
                 val lastSpokeAt = context.lastSpokeAt ?: entries.asSequence().map { context.lines[it.index] }
                     .filter { it.senderId == speakerId && it.createdAt in 1..now }.maxOfOrNull { it.createdAt }
-                appendLine(TimeAwarenessBuilder.build(now, lastSpokeAt, null, null))
+                appendLine(TimeAwarenessBuilder.build(now, lastSpokeAt, null, null, clock.zone))
                 val topic = context.lines.lastOrNull { it.senderId == null }?.text.orEmpty()
                 appendLine(physiology.groupCue(userId, speakerId, room.id, resolved.bodyProfile(topic), now, clock.zone))
                 appendLine("以每条记录的实际间隔为准，不按对话轮数推进时间。区别计划、途中、正在做和已完成；不能把刚说要做的事当成已经结束。")
-                activity?.let { appendLine(it.guidance(now)) }
+                if (activity != null) {
+                    appendLine(activity.guidance(now))
+                } else {
+                    val continuing = lastSpokeAt != null && now - lastSpokeAt in 0 until RecentActivity.WINDOW_MS
+                    val localTime = java.time.Instant.ofEpochMilli(now).atZone(clock.zone).toLocalDateTime()
+                    val summary = archive?.summary(userId, speakerId, resolved.publicRoutine(), localTime,
+                        query = context.lines.lastOrNull()?.text.orEmpty()) ?: resolved.publicLife(localTime)
+                    appendLine(summary.guidance(continuing))
+                }
+                if (context.spontaneous) {
+                    appendLine("【自主交流】此时没有用户催你发言。只在自己确实想分享一点新进展、或有话想接某位群友时发一句短消息。可以不同意，可以继续忙，不追问用户去了哪。")
+                    appendLine("尊重对方和自己的距离，不重复旧话，不虚构离线对话。没什么想说就只输出 [SILENT]。")
+                }
             }
             appendLine()
             appendLine("【群聊边界】")
@@ -187,7 +203,7 @@ class GroupResponder @Inject constructor(
         }.trim()
 
         val tail = when (room.mode) {
-            GroupMode.CHAT -> "只输出你要发到群里的消息正文，不要加「$speakerName：」之类的名字前缀。"
+            GroupMode.CHAT -> if (context.spontaneous) "只输出一句正文或 [SILENT]。" else "只输出你要发到群里的消息正文，不要加「$speakerName：」之类的名字前缀。"
             GroupMode.STORY -> "只输出故事或续讲正文，不要加「$speakerName：」之类的名字前缀。"
             GroupMode.ROLEPLAY -> "只输出「$speakerName」的对白与动作（动作按格式单独成行），不要加名字前缀。"
         }
@@ -420,18 +436,32 @@ class GroupResponder @Inject constructor(
 
     private data class TranscriptEntry(
         val index: Int,
-        val label: String,
-        val text: String,
+        val rendered: String,
         val isUser: Boolean,
-        val remembered: Boolean
+        val remembered: Boolean,
+        val recalled: Boolean
     )
+
+    private fun timestamp(at: Long, now: Long): String {
+        if (at !in 1..now) return "[时间未知]"
+        val local = java.time.Instant.ofEpochMilli(at).atZone(clock.zone)
+        val elapsed = now - at
+        val relative = when {
+            elapsed < 60_000 -> "${elapsed / 1000} 秒前"
+            elapsed < RecentActivity.WINDOW_MS -> "${TimeAwarenessBuilder.humanizeGap(elapsed)}前"
+            else -> "${TimeAwarenessBuilder.humanizeGap(elapsed)}前，仅历史发言"
+        }
+        return "[${local.format(MESSAGE_TIME)}，$relative]"
+    }
 
     private fun visibleTranscript(
         room: GroupRoom,
         speakerId: String,
         speakerLabel: String,
         context: List<GroupLine>,
-        displayNames: Map<String, String>
+        displayNames: Map<String, String>,
+        recalledIds: Set<String>,
+        now: Long
     ): List<TranscriptEntry> {
         val roomMemberIds = room.memberIds.asSequence()
             .map { it.trim() }
@@ -456,7 +486,14 @@ class GroupResponder @Inject constructor(
                     displayNames[sender]
                         ?: "${sanitizeInline(line.senderName, 24).ifBlank { "成员" }}#${shortId(sender)}"
                 }
-                add(TranscriptEntry(index, label, text, sender == null, line.remembered))
+                val recalled = !line.remembered && line.id in recalledIds
+                val continuity = when {
+                    line.remembered -> "[共同记忆/约定] "
+                    recalled -> "[相关旧话] "
+                    else -> ""
+                }
+                val rendered = "${timestamp(line.createdAt, now)} $continuity$label：$text"
+                add(TranscriptEntry(index, rendered, sender == null, line.remembered, recalled))
             }
         }
     }
@@ -467,16 +504,17 @@ class GroupResponder @Inject constructor(
         var characters = 0
         fun add(entry: TranscriptEntry) {
             if (entry.index in chosen || chosen.size >= MAX_CONTEXT_LINES) return
-            val cost = entry.label.length + entry.text.length + 3
-            if (chosen.isNotEmpty() && characters + cost > MAX_TRANSCRIPT_CHARS) return
+            val cost = entry.rendered.length + if (chosen.isEmpty()) 0 else 1
+            if (characters + cost > MAX_TRANSCRIPT_CHARS) return
             chosen[entry.index] = entry
             characters += cost
         }
-        // Reserve the newest line (often the reply that just finished in this round) and the
-        // latest user turns before remembered history can consume the line/character budget.
+        // Reserve the newest line and recent user turns, then durable shared anchors, before
+        // filling remaining room with the ordinary recent transcript.
         entries.lastOrNull()?.let { add(it) }
-        entries.filter { it.isUser }.takeLast(RESERVED_USER_TURNS).asReversed().forEach { add(it) }
+        entries.filter { it.isUser && !it.recalled }.takeLast(RESERVED_USER_TURNS).asReversed().forEach { add(it) }
         entries.filter { it.remembered }.asReversed().forEach { add(it) }
+        entries.filter { it.recalled }.asReversed().forEach { add(it) }
         entries.asReversed().forEach { add(it) }
         return chosen.values.sortedBy { it.index }
     }
@@ -608,6 +646,7 @@ class GroupResponder @Inject constructor(
         const val RESERVED_USER_TURNS = 2
         const val TRANSCRIPT_OPEN = "<group_transcript>"
         const val TRANSCRIPT_CLOSE = "</group_transcript>"
+        val MESSAGE_TIME = java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
 
         val HAN_RUN = Regex("[\\u4e00-\\u9fff]{2,}")
         val ASCII_WORD = Regex("[a-z][a-z0-9]{2,}")

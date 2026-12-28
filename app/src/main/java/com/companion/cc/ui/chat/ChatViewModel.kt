@@ -25,6 +25,9 @@ import com.companion.cc.domain.character.CharacterSessionCaches
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.UnknownCharacterException
 import com.companion.cc.domain.character.CompanionLife
+import com.companion.cc.domain.character.EndocrineMode
+import com.companion.cc.domain.character.PrivateEndocrine
+import com.companion.cc.ui.chat.components.EndocrinePanelState
 import com.companion.cc.domain.character.localBase
 import com.companion.cc.domain.character.CompanionMindEngine
 import com.companion.cc.domain.character.CompanionRhythmDefaults
@@ -371,6 +374,53 @@ class ChatViewModel @Inject constructor(
 
     // 当前伴侣头像（动态根据 companionId 获取）
     private val _currentCompanionId = MutableStateFlow<String?>(null)
+
+    private fun bodyMinuteTicks() = flow { emit(Unit); while (true) { delay(60_000); emit(Unit) } }
+
+    private fun panelMatches(user: String, id: String): Boolean {
+        val card = _currentCharacter.value ?: return false
+        return user.isNotBlank() && user == userIdFlow.value && _currentCompanionId.value == id &&
+            card.id == id && (card !is ChatCharacter.Custom || card.userId == user)
+    }
+
+    // Kept separate from BodySnapshot: these opt-in values must not enter model prompts,
+    // proactive messaging, group decisions, or character exports.
+    internal fun observeEndocrinePanel(user: String, id: String): Flow<EndocrinePanelState> = flow {
+        val off = EndocrinePanelState(EndocrineMode.OFF, emptyList())
+        if (!panelMatches(user, id)) { emit(off); return@flow }
+        val rhythm = characterPromptResolver.resolve(id).rhythm
+        emitAll(combine(settingsManager.privatePanelPrefs(user, id), bodyMinuteTicks()) { setting, _ ->
+            if (setting == null || !panelMatches(user, id)) off else {
+                val now = clock.instant().atZone(clock.zone)
+                val base = PrivateEndocrine.metrics(setting.mode, setting.anchor, now, rhythm)
+                val recovery = if (base.isEmpty()) null else PrivateEndocrine.recoveryMetric(setting.recordedAt, now.toInstant().toEpochMilli())
+                EndocrinePanelState(setting.mode, base + listOfNotNull(recovery), hasRecoveryRecord = setting.recordedAt != null)
+            }
+        })
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    internal suspend fun selectEndocrineMode(user: String, id: String, mode: EndocrineMode): Boolean =
+        panelMatches(user, id) && settingsManager.setPrivateEndocrine(user, id, mode, java.time.LocalDate.now(clock).toEpochDay())
+
+    internal suspend fun setRecoveryRecord(user: String, id: String, record: Boolean): Boolean =
+        panelMatches(user, id) && settingsManager.setRecoveryAt(user, id, if (record) clock.millis() else null)
+
+    /** Cold: only observe Room and advance the simulation clock while the panel is visible. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeBodySnapshot(): Flow<com.companion.cc.domain.character.BodySnapshot?> =
+        combine(userIdFlow, _currentCompanionId) { user, character -> user to character }
+            .flatMapLatest { (user, character) ->
+                if (user.isBlank() || character == null) flowOf(null) else {
+                    combine(bodyMinuteTicks(), physiology.changes()) { _, _ -> Unit }.mapLatest {
+                        try {
+                            val profile = characterPromptResolver.resolve(character).bodyProfile("")
+                            physiology.privateSnapshot(user, character, profile, clock.millis(), clock.zone)
+                                .takeIf { userIdFlow.value == user && _currentCompanionId.value == character }
+                        } catch (_: UnknownCharacterException) { null }
+                          catch (_: android.database.sqlite.SQLiteException) { null }
+                    }.onStart { emit(null) }
+                }
+            }.buffer(0).distinctUntilChanged().flowOn(Dispatchers.IO)
     @OptIn(ExperimentalCoroutinesApi::class)
     val companionAvatar: StateFlow<String?> = _currentCompanionId.flatMapLatest { companionId ->
         if (companionId != null) {
@@ -1406,17 +1456,19 @@ class ChatViewModel @Inject constructor(
                 cleanAssistant.contains("正在") || cleanAssistant.contains("还没") -> cleanAssistant.take(100)
                 else -> previous.lifeThread
             }
-            val now = LocalDateTime.now(clock.withZone(java.time.ZoneId.systemDefault()))
+            val nowMs = clock.millis()
+            val now = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(nowMs), clock.zone)
             val character = customCharacterRepository.getCharacterByIdForUser(companionId, userId)
             val rhythm = character?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId)
             val emotion = emotionalEngine.getEmotionalState(userId, companionId)
-            val elapsed = if (previous.lastInteractionAt > 0L) clock.millis() - previous.lastInteractionAt else 0L
+            val elapsed = if (previous.lastInteractionAt > 0L) nowMs - previous.lastInteractionAt else 0L
             val advanced = CompanionMindEngine.advance(previous, emotion, rhythm, now.hour + now.minute / 60.0, elapsed)
             val transitioned = InnerStateTransition.afterInteraction(
                 previous = advanced.state.copy(caringAbout = caringAbout, unfinishedThought = unfinished, lifeThread = lifeThread),
                 temperament = emotionalEngine.temperamentFor(companionId),
                 emotionalState = emotion,
-                userMessage = cleanUser
+                userMessage = cleanUser,
+                now = nowMs
             )
             innerStateRepository.save(
                 userId,
@@ -1425,7 +1477,7 @@ class ChatViewModel @Inject constructor(
                     transitioned,
                     cleanAssistant,
                     action,
-                    clock.millis(),
+                    nowMs,
                     declaredScene
                 )
             )

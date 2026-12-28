@@ -9,13 +9,13 @@
 ![license](https://img.shields.io/badge/license-All%20rights%20reserved-lightgrey)
 
 <p align="center">
-  <a href="https://github.com/thelxy535/sylora/releases/download/v0.0.98-beta.1/sylora-v0.0.98-beta.1-android-release.apk">
-    <img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%200.0.98--beta.1-APK-2ea44f?style=for-the-badge&logo=android&logoColor=white" alt="下载 0.0.98-beta.1 APK">
+  <a href="https://github.com/thelxy535/sylora/releases/download/v0.1.0-beta.1/sylora-v0.1.0-beta.1-android-release.apk">
+    <img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%200.1.0--beta.1-APK-2ea44f?style=for-the-badge&logo=android&logoColor=white" alt="下载 0.1.0-beta.1 APK">
   </a>
 </p>
 
 <p align="center">
-  <sub><a href="https://github.com/thelxy535/sylora/releases/tag/v0.0.98-beta.1">版本说明</a> ·
+  <sub><a href="https://github.com/thelxy535/sylora/releases/tag/v0.1.0-beta.1">版本说明</a> ·
   <a href="https://github.com/thelxy535/sylora/releases">全部版本</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
   <a href="TESTING_GUIDE.md">测试指南</a></sub>
@@ -89,11 +89,11 @@
 
 ## 下载与安装
 
-**[直接下载 0.0.98-beta.1 通用 APK](https://github.com/thelxy535/sylora/releases/download/v0.0.98-beta.1/sylora-v0.0.98-beta.1-android-release.apk)** · [版本说明与 SHA-256 校验文件](https://github.com/thelxy535/sylora/releases/tag/v0.0.98-beta.1) · 其他版本见 [Releases](https://github.com/thelxy535/sylora/releases)
+**[直接下载 0.1.0-beta.1 通用 APK](https://github.com/thelxy535/sylora/releases/download/v0.1.0-beta.1/sylora-v0.1.0-beta.1-android-release.apk)** · [版本说明与 SHA-256 校验文件](https://github.com/thelxy535/sylora/releases/tag/v0.1.0-beta.1) · 其他版本见 [Releases](https://github.com/thelxy535/sylora/releases)
 
 | | |
 | --- | --- |
-| 版本 | `0.0.98-beta.1`（`versionCode` 98） |
+| 版本 | `0.1.0-beta.1`（`versionCode` 100） |
 | 包名 | `com.companion.cc` |
 | 系统 | Android 8.0 及以上 |
 | 架构 | arm64-v8a、armeabi-v7a、x86_64、x86 |
@@ -104,7 +104,7 @@
 2. 首次使用可下载或导入 GGUF 模型并点选启用，本机文字对话无需 API Key。使用云端时，请自行配置 OpenAI 兼容服务的地址、模型和 API Key。
 3. 从 0.0.97-beta.1 起，包名与签名密钥固定，`versionCode` 由版本号推导并严格递增。**此后的任意新版都能通过系统安装器直接覆盖，聊天记录、角色设定、记忆和关系状态都会保留，不必卸载。**
 
-**本版新增（0.0.98）：** 换用新的自适应启动图标 `ic_launcher_sylora_new`（含圆形变体）；开机动画接入 `Theme.CC.Launch` 与 `SplashMotionPolicy`，跟系统动画开关与省电设置走；记忆首页空态收敛，`MemoryHubViewModel` 改为 `stateIn(WhileSubscribed(5s))`；补齐 release 混淆规则（`hiltViewModel()`、Hilt 生成的 `_HiltModules`/`_HiltComponents`、WorkManager 反射实例化、`ViewModelProvider.Factory`）。
+**本版新增（0.1.0）：** 隔天再聊，角色能接着自己的日程和兴趣说下去。在日常群里，成员只参考自己入群后见过的互动；想让角色偶尔互相接话，可以在「编辑群聊」里为这个群单独开启自主交流，默认关闭。
 
 ### 从旧 Debug 体验版迁移
 
@@ -238,7 +238,7 @@ sh ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
 ### 发布流程
 
-GitHub Actions 在推送到 `main`、提交 PR 或手动运行时执行单元测试、Lint 和 Debug 构建；手动运行还会检查模拟器。`v*` 或 `preview-*` 标签构建通用 Release APK 并签名发布，**标签名必须与 `app/build.gradle.kts` 里的 `appVersionName` 一致**（写成 `v0.0.98-beta.1`；应用内更新只识别这个拼写）。
+GitHub Actions 在推送到 `main`、提交 PR 或手动运行时执行单元测试、Lint 和 Debug 构建；手动运行还会检查模拟器。`v*` 或 `preview-*` 标签构建通用 Release APK 并签名发布，**标签名必须与 `app/build.gradle.kts` 里的 `appVersionName` 一致**（写成 `v0.1.0-beta.1`；应用内更新只识别这个拼写）。
 
 发布前须在 GitHub Actions Secrets 安全配置 `SYLORA_KEYSTORE_BASE64`、`SYLORA_STORE_PASSWORD`、`SYLORA_KEY_ALIAS`、`SYLORA_KEY_PASSWORD`，在变量 `SYLORA_CERT_SHA256` 配置签名证书 SHA-256（64 位十六进制，不带冒号）。长期保存同一签名密钥的离线备份。缺少配置或签名不匹配会阻止发布，不回退到 Debug。签名校验通过后才会将 APK 和校验文件发布到 GitHub Releases 和 GitHub Packages。
 

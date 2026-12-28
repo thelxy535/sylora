@@ -22,8 +22,10 @@ class GroupViewModelTest {
     private val backend = MutableStateFlow<String?>("local")
     private val log = MutableStateFlow<List<GroupLine>>(emptyList())
     private val room = GroupRoom("r", "夜谈", listOf("a", "b"), GroupMode.CHAT, 0L)
+    private val rooms = MutableStateFlow(listOf(room))
     private val members = room.memberIds.map { ChatCharacter.BuiltIn(it, it.uppercase(), null, "") }
     private val responder = mock<GroupResponder>()
+    private lateinit var store: GroupStore
     private lateinit var vm: GroupViewModel
 
     @Before fun setup() {
@@ -32,10 +34,10 @@ class GroupViewModelTest {
             on { userId } doReturn owner
             onBlocking { requireUserId() } doAnswer { owner.value }
         }
-        val store = mock<GroupStore> {
-            on { rooms("one") } doReturn flowOf(listOf(room))
+        store = mock<GroupStore> {
+            on { rooms("one") } doReturn this@GroupViewModelTest.rooms
             on { rooms("two") } doReturn flowOf(emptyList())
-            on { lines(eq("one"), eq("r"), any()) } doReturn log
+            on { lines(eq("one"), any(), any()) } doReturn log
             onBlocking { append(eq("one"), eq("r"), anyOrNull(), any(), any()) } doAnswer {
                 val row = GroupLine(log.value.size.toString(), it.getArgument(2), it.getArgument(3), it.getArgument(4), 0L)
                 log.value += row
@@ -44,7 +46,9 @@ class GroupViewModelTest {
             onBlocking { appendReply(eq("one"), eq("r"), any(), any(), any(), any()) } doAnswer {
                 log.value += GroupLine(log.value.size.toString(), it.getArgument(2), it.getArgument(3), it.getArgument(4), 0L)
             }
-            onBlocking { context(eq("one"), eq("r"), any()) } doAnswer { GroupTurnContext(log.value) }
+            onBlocking { context(eq("one"), eq("r"), any(), eq(members.associate { it.id to it.name })) } doAnswer {
+                GroupTurnContext(log.value)
+            }
         }
         val catalog = mock<CharacterCatalog> { on { observeCharacters() } doReturn flowOf(members) }
         val settings = mock<SettingsManager> { on { localModelIdFlow } doReturn backend }
@@ -59,6 +63,79 @@ class GroupViewModelTest {
     @After fun close() {
         vm.stop()
         Dispatchers.resetMain()
+    }
+
+    @Test fun `autonomy is scoped to the edited room and follows stored changes, not taps`() = runTest(dispatcher) {
+        rooms.value = listOf(room, room.copy(id = "other"))
+        runCurrent()
+        vm.edit(true)
+        assertFalse(vm.ui.value.room!!.autonomous)
+        vm.setAutonomous("one", "r", true)
+        vm.setAutonomous("one", "r", true)
+        assertTrue(vm.ui.value.saving)
+        runCurrent()
+        verify(store).setAutonomous("one", "r", true)
+        assertFalse(vm.ui.value.room!!.autonomous)
+        rooms.value = rooms.value.map { it.copy(autonomous = it.id == "r") }
+        runCurrent()
+        assertTrue(vm.ui.value.room!!.autonomous)
+        assertTrue(vm.ui.value.editing)
+        assertEquals("去露营吗", vm.ui.value.draft)
+        vm.setAutonomous("one", "r", true) // Already enabled.
+        vm.setAutonomous("one", "r", false)
+        runCurrent()
+        verify(store).setAutonomous("one", "r", false)
+        verify(store, times(2)).setAutonomous(any(), any(), any())
+    }
+
+    @Test fun `a stale confirmation cannot follow an editor, account or room switch`() = runTest(dispatcher) {
+        rooms.value = listOf(room, room.copy(id = "other"), room.copy(id = "story", mode = GroupMode.STORY),
+            room.copy(id = "play", mode = GroupMode.ROLEPLAY))
+        runCurrent()
+        vm.edit(true)
+        vm.edit(false)
+        vm.setAutonomous("one", "r", true)
+        runCurrent()
+        vm.select("other")
+        vm.edit(true)
+        vm.setAutonomous("one", "r", true)
+        runCurrent()
+        for (id in listOf("story", "play")) {
+            vm.select(id)
+            vm.edit(true)
+            vm.setAutonomous("one", id, true)
+            runCurrent()
+        }
+        vm.select("r")
+        vm.edit(true)
+        vm.setAutonomous("two", "r", true)
+        runCurrent()
+        vm.setAutonomous("one", "r", true)
+        owner.value = "two"
+        advanceUntilIdle()
+        verify(store, never()).setAutonomous(any(), any(), any())
+        assertEquals("two", vm.ui.value.owner)
+        assertFalse(vm.ui.value.saving || vm.ui.value.editing)
+        assertNull(vm.ui.value.room)
+    }
+
+    @Test fun `failed disable keeps the switch on and allows another try`() = runTest(dispatcher) {
+        rooms.value = listOf(room.copy(autonomous = true))
+        runCurrent()
+        whenever(store.setAutonomous("one", "r", false)).thenThrow(IllegalStateException()).thenReturn(Unit)
+        vm.edit(true)
+        vm.setAutonomous("one", "r", false)
+        runCurrent()
+        assertTrue(vm.ui.value.room!!.autonomous)
+        assertFalse(vm.ui.value.saving)
+        assertNotNull(vm.ui.value.error)
+        vm.setAutonomous("one", "r", false)
+        runCurrent()
+        rooms.value = listOf(room)
+        runCurrent()
+        assertFalse(vm.ui.value.room!!.autonomous)
+        assertNull(vm.ui.value.error)
+        verify(store, times(2)).setAutonomous("one", "r", false)
     }
 
     @Test fun `second speaker sees the committed first reply and duplicate taps are ignored`() = runTest(dispatcher) {

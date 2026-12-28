@@ -619,6 +619,23 @@ val APP_MIGRATION_21_22 = object : Migration(21, 22) {
     }
 }
 
+val APP_MIGRATION_22_23 = object : Migration(22, 23) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("ALTER TABLE group_rooms ADD COLUMN autonomous INTEGER NOT NULL DEFAULT 0")
+        database.execSQL("ALTER TABLE group_rooms ADD COLUMN autoDay INTEGER NOT NULL DEFAULT -1")
+        database.execSQL("ALTER TABLE group_rooms ADD COLUMN autoAttempts INTEGER NOT NULL DEFAULT 0")
+        database.execSQL("ALTER TABLE group_rooms ADD COLUMN autoAttemptAt INTEGER NOT NULL DEFAULT 0")
+        database.execSQL("ALTER TABLE group_rooms ADD COLUMN autoToken TEXT NOT NULL DEFAULT ''")
+        database.execSQL("""
+            CREATE TABLE life_entries (
+                userId TEXT NOT NULL, characterId TEXT NOT NULL, wakeDay INTEGER NOT NULL,
+                interest TEXT NOT NULL, event TEXT NOT NULL, nextPlan TEXT NOT NULL, goal TEXT NOT NULL,
+                PRIMARY KEY(userId, characterId, wakeDay)
+            )
+        """.trimIndent())
+    }
+}
+
 val APP_MIGRATION_15_16 = object : Migration(15, 16) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL("""

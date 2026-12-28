@@ -1,4 +1,4 @@
-﻿package com.companion.cc.data.local.database
+package com.companion.cc.data.local.database
 
 import android.content.Context
 import androidx.room.Database
@@ -45,7 +45,7 @@ import com.companion.cc.domain.usecase.MoodStateDao
 import com.companion.cc.domain.usecase.MoodStateEntity
 
 /** Single source of truth for the exported Room schema and migration gates. */
-const val APP_DATABASE_VERSION = 22
+const val APP_DATABASE_VERSION = 23
 
 @Database(
     entities = [
@@ -75,7 +75,8 @@ const val APP_DATABASE_VERSION = 22
         com.companion.cc.data.local.entity.LocalModelEntity::class,
         GroupRoomEntity::class,
         GroupMemberEntity::class,
-        GroupLineEntity::class
+        GroupLineEntity::class,
+        LifeEntry::class
     ],
     version = APP_DATABASE_VERSION,
 )
@@ -106,6 +107,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun reflectionJobDao(): com.companion.cc.data.local.dao.ReflectionJobDao
     abstract fun localModelDao(): com.companion.cc.data.local.dao.LocalModelDao
     abstract fun groupDao(): GroupDao
+    abstract fun lifeDao(): LifeDao
 
     companion object {
         @Volatile
@@ -139,7 +141,8 @@ abstract class AppDatabase : RoomDatabase() {
                         APP_MIGRATION_18_19,
                         APP_MIGRATION_19_20,
                         APP_MIGRATION_20_21,
-                        APP_MIGRATION_21_22
+                        APP_MIGRATION_21_22,
+                        APP_MIGRATION_22_23
                     )
                     .build()
                 INSTANCE = instance

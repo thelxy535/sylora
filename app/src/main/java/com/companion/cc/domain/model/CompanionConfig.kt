@@ -14,7 +14,8 @@ data class PersonalityConfig(
     val relationship: Relationship,             // 关系定位
     val behaviorPatterns: List<String>,         // 行为模式
     val bodyNeeds: List<String>? = null,
-    val lifeDetails: LifeDetails? = null
+    val lifeDetails: LifeDetails? = null,
+    val bodyModel: String? = null
 )
 
 data class LifeDetails(

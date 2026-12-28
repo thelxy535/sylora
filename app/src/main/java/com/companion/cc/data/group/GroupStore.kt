@@ -1,6 +1,7 @@
 package com.companion.cc.data.group
 
 import androidx.room.withTransaction
+import androidx.sqlite.db.SimpleSQLiteQuery
 import com.companion.cc.data.local.database.AppDatabase
 import com.companion.cc.domain.character.RecentActivity
 import com.companion.cc.domain.group.GroupLine
@@ -8,6 +9,7 @@ import com.companion.cc.domain.group.GroupMode
 import com.companion.cc.domain.group.GroupRoom
 import com.companion.cc.domain.group.GroupTurnContext
 import com.companion.cc.domain.group.GroupRules
+import com.companion.cc.domain.memory.RecallTopics
 import com.companion.cc.domain.model.ExportGroup
 import com.companion.cc.domain.model.ExportGroupLine
 import com.companion.cc.domain.model.ExportGroupMember
@@ -51,7 +53,8 @@ class GroupStore @Inject constructor(
                     name = first.name,
                     memberIds = entries.mapNotNull { it.memberId },
                     mode = GroupRules.validMode(first.mode),
-                    updatedAt = first.updatedAt
+                    updatedAt = first.updatedAt,
+                    autonomous = first.autonomous
                 )
             }
         }
@@ -141,6 +144,10 @@ class GroupStore @Inject constructor(
                 }
             )
         }
+    }
+
+    suspend fun setAutonomous(userId: String, roomId: String, enabled: Boolean) {
+        require(dao.setAutonomous(requireOwner(userId), roomId.trim(), enabled) == 1) { "仅日常群可以设置自主交流" }
     }
 
     suspend fun delete(userId: String, roomId: String) {
@@ -266,11 +273,47 @@ class GroupStore @Inject constructor(
         }
     }
 
-    /**
-     * Visible shared memories plus recent lines for one current member, bounded,
-     * de-duplicated and ordered old to new.
-     */
-    suspend fun context(userId: String, roomId: String, characterId: String): GroupTurnContext {
+    /** Resolve follow-ups from recent user turns only. No indexing, copying or re-saving old text. */
+    private suspend fun recallEarlier(
+        owner: String, room: String, afterSeq: Long, recent: List<GroupLineEntity>, now: Long, slots: Int,
+        memberNames: List<String>
+    ): List<GroupLineEntity> {
+        if (slots <= 0 || recent.size < GroupRules.CONTEXT_RECENT_LIMIT) return emptyList()
+        // DAO returns newest first. Never let an old match become the query for the next round.
+        // A leading address isn't the subject. Preserve the stored text and handle “＠青柚后来呢？”
+        // without swallowing the question or guessing where an unknown name ends.
+        val names = memberNames.map { it.trim() }.filter { it.isNotEmpty() }.sortedByDescending { it.length }
+        fun subject(text: String): String {
+            var rest = text.trimStart()
+            while (rest.startsWith('@') || rest.startsWith('＠')) {
+                val name = names.firstOrNull { rest.startsWith(it, 1, ignoreCase = true) } ?: break
+                rest = rest.drop(1 + name.length).trimStart { it.isWhitespace() || it in "，,、：:" }
+            }
+            return rest
+        }
+        val turns = recent.asSequence().filter { it.senderId == null }.take(2).map { subject(it.text) }.toList()
+        val query = turns.firstOrNull() ?: return emptyList()
+        val terms = RecallTopics.terms(RecallTopics.resolve(query, turns.getOrNull(1).orEmpty()))
+        if (terms.isEmpty()) return emptyList()
+        // Only the number of terms changes the SQL. Treat the terms as literals, not LIKE patterns.
+        val score = terms.joinToString(" + ") { "(instr(lower(l.text), ?) > 0)" }
+        val sql = """
+            SELECT l.*, ($score) AS hits FROM group_lines l
+            WHERE l.userId = ? AND l.roomId = ? AND l.seq > ? AND l.seq < ?
+              AND l.createdAt BETWEEN 1 AND ? AND l.remembered = 0
+              AND (l.senderId IS NULL OR EXISTS (SELECT 1 FROM group_members m
+                  WHERE m.userId = l.userId AND m.roomId = l.roomId AND m.characterId = l.senderId))
+              AND hits > 0
+            ORDER BY hits DESC, l.seq DESC LIMIT ?
+        """.trimIndent()
+        return dao.topicMatches(SimpleSQLiteQuery(sql, arrayOf(*terms.toTypedArray(), owner, room,
+            afterSeq, recent.last().seq, now, minOf(slots, GroupRules.CONTEXT_RECALL_LIMIT))))
+    }
+
+    /** Visible shared memories, relevant earlier remarks and recent lines, ordered old to new. */
+    suspend fun context(
+        userId: String, roomId: String, characterId: String, memberNames: Map<String, String> = emptyMap()
+    ): GroupTurnContext {
         val owner = userId.trim()
         val room = roomId.trim()
         val member = characterId.trim()
@@ -284,14 +327,22 @@ class GroupStore @Inject constructor(
             val recent = dao.visibleRecentLines(
                 owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_RECENT_LIMIT
             )
-            val lines = (remembered + recent)
-                .associateBy { it.id }
-                .values
-                .sortedBy { it.seq }
-                .map { it.toDomain() }
-            val progress = if (currentRoom.mode == GroupMode.CHAT.name && lines.isNotEmpty())
-                recentProgress(owner, member, clock.millis(), room) else null
-            GroupTurnContext(lines, progress?.activity, progress?.lastSpokeAt)
+            val base = (remembered + recent).distinctBy { it.id }
+            if (currentRoom.mode != GroupMode.CHAT.name || base.isEmpty()) {
+                return@withTransaction GroupTurnContext(base.sortedBy { it.seq }.map { it.toDomain() })
+            }
+            val now = clock.millis()
+            val progress = recentProgress(owner, member, now, room)
+            // A long absence changes the clock, not the lifetime of an activity.
+            val lastSpokeAt = progress.lastSpokeAt
+                ?: dao.lastVisibleSpeech(owner, room, member, membership.joinedAfterSeq, now)
+            val slots = GroupRules.CONTEXT_RECENT_LIMIT + GroupRules.CONTEXT_REMEMBERED_LIMIT - base.size
+            val recalled = recallEarlier(owner, room, membership.joinedAfterSeq, recent, now, slots, memberNames.values.toList())
+            val lines = (base + recalled).sortedBy { it.seq }.map { it.toDomain() }
+            val ties = if (memberNames.isEmpty()) emptyMap() else GroupPeerHistory.replay(
+                member, memberNames, dao.members(owner, room).associate { it.characterId to it.joinedAfterSeq }, now
+            ) { afterSeq, limit -> dao.peerOpenings(owner, room, afterSeq, now, limit) }
+            GroupTurnContext(lines, progress.activity, lastSpokeAt, recalled.mapTo(mutableSetOf()) { it.id }, ties)
         }
     }
 

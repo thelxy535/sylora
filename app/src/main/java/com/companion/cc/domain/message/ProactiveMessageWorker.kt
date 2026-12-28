@@ -5,13 +5,15 @@ import androidx.hilt.work.HiltWorker
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.companion.cc.data.character.PhysiologyHistory
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.database.AppDatabase
 import com.companion.cc.domain.character.ActionContinuityPolicy
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.CharacterReplyAssembler
 import com.companion.cc.domain.character.CompanionLife
-import com.companion.cc.domain.character.CompanionTimeline
+import com.companion.cc.domain.character.LifeArchive
+import com.companion.cc.domain.group.AutonomousGroupChat
 import com.companion.cc.domain.character.lifeInterests
 import com.companion.cc.domain.character.CompanionMindEngine
 import com.companion.cc.domain.character.CompanionRhythmDefaults
@@ -41,7 +43,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 
-/** Polling projects the character's state in memory only. Foreground chat owns all state transitions. */
+/** Foreground chat owns private emotional transitions. Group polling has its own opt-in and budget. */
 @HiltWorker
 class ProactiveMessageWorker @AssistedInject constructor(
     @Assisted appContext: Context,
@@ -55,9 +57,22 @@ class ProactiveMessageWorker @AssistedInject constructor(
     private val characterRepository: CustomCharacterRepository,
     private val innerStateRepository: InnerStateRepository,
     private val settingsManager: SettingsManager,
+    private val groups: AutonomousGroupChat? = null,
+    private val archive: LifeArchive? = null,
 ) : CoroutineWorker(appContext, workerParams) {
 
-    override suspend fun doWork(): Result = checkForContact { ZonedDateTime.now() }
+    override suspend fun doWork(): Result {
+        val result = checkForContact { ZonedDateTime.now() }
+        try {
+            groups?.poll()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A group model failure must not retry a completed private notification.
+            currentCoroutineContext().ensureActive()
+        }
+        return result
+    }
 
     internal suspend fun checkForContact(clock: () -> ZonedDateTime): Result {
         if (!settingsManager.isNotificationEnabled()) return Result.success()
@@ -121,15 +136,23 @@ class ProactiveMessageWorker @AssistedInject constructor(
         if (!decision.shouldReachOut) return Result.success()
 
         val selection = settingsManager.localModelIdFlow.first()
-        val config = try {
-            characterPromptResolver.resolve(companionId).config
+        val character = try {
+            characterPromptResolver.resolve(companionId)
         } catch (_: UnknownCharacterException) {
             return Result.success()
         }
+        val config = character.config
+        val physiology = PhysiologyHistory(database)
+        val profile = character.bodyProfile("")
+        suspend fun deferInitiative(at: ZonedDateTime) = physiology.privateSnapshot(
+            userId, companionId, profile, at.toInstant().toEpochMilli(), at.zone
+        ).deferInitiative
+        if (activeUser() != userId || deferInitiative(now)) return Result.success()
+
         val period = ProactivePeriod.at(now.hour)
         val used = recentProactive.asReversed().map { it.content }
         val life = CompanionLife(inner.relationshipStage, rhythm, custom?.lifeInterests().orEmpty())
-        val summary = CompanionTimeline.project(companionId, life, now.toLocalDateTime(), projected, elapsed)
+        val summary = (archive ?: LifeArchive(database)).summary(userId, companionId, life, now.toLocalDateTime(), projected, elapsed)
         val cue = ProactiveContentPolicy.continuity(projected, recent)
         val gentle = tone == ProactiveTone.GENTLE || tone == ProactiveTone.BUSY
         val generated = if (occasion == null && !gentle && cue.isNotEmpty() && !lowDisturbance) {
@@ -176,7 +199,10 @@ class ProactiveMessageWorker @AssistedInject constructor(
                 rhythm.isRestingAt(sent.hourOfDay.toFloat()) || ProactiveEngine.isInQuietHours(sent.hourOfDay, start, end)
             ) return@withTransaction null
             if (occasion != null && ConfirmedOccasion.find(database, userId, companionId, sent) != occasion) return@withTransaction null
-            if (activeUser() != userId || settingsManager.isConversationMuted(userId, companionId)) return@withTransaction null
+            // A new group activity can change the private snapshot without changing the chat history.
+            if (deferInitiative(sent) || activeUser() != userId || !settingsManager.isNotificationEnabled() ||
+                settingsManager.isConversationMuted(userId, companionId)
+            ) return@withTransaction null
             currentCoroutineContext().ensureActive()
             val timestamp = sent.toInstant().toEpochMilli()
             val message = Message(

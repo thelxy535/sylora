@@ -16,9 +16,10 @@ object TimeAwarenessBuilder {
         nowMs: Long,
         lastChatAtMs: Long?,
         commitment: String?,
-        commitmentDueAtMs: Long?
+        commitmentDueAtMs: Long?,
+        zone: ZoneId = ZoneId.systemDefault()
     ): String {
-        val now = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
+        val now = Instant.ofEpochMilli(nowMs).atZone(zone)
         val lines = mutableListOf(
             "现在是${now.year}年${now.monthValue}月${now.dayOfMonth}日 ${dayOfWeekCn(now.dayOfWeek)} " +
                 String.format("%02d:%02d:%02d", now.hour, now.minute, now.second)
@@ -39,10 +40,12 @@ object TimeAwarenessBuilder {
             lines.add("距离你上次发言已过 ${humanizeGap(gapMs)}$seconds")
             if (gapMs < RecentActivity.WINDOW_MS) {
                 lines.add("仍是同一段聊天：承接有依据的进度、位置和穿着，不要自行换场。一次动作不代表一直在做，经过时间也不等于已经完成。")
+            } else {
+                lines.add("隔了一段时间：记得谈过的事和未定的约定，但旧动作、地点和穿着只是当时的情况。没听到结果就别假定已经办完，也不必每次都问进展。")
             }
         }
         if (!commitment.isNullOrBlank() && commitmentDueAtMs != null && commitmentDueAtMs > nowMs) {
-            val due = Instant.ofEpochMilli(commitmentDueAtMs).atZone(ZoneId.systemDefault())
+            val due = Instant.ofEpochMilli(commitmentDueAtMs).atZone(zone)
             lines.add("有个未完成的约定：${commitment.trim()}（约定在${due.monthValue}月${due.dayOfMonth}日）")
         }
         return "\n\n## 时间感知\n" + lines.joinToString("\n") { "- $it" }

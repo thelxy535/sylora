@@ -120,7 +120,10 @@ internal class GroupViewModel @Inject constructor(
     fun target(id: String?) { state.update { it.copy(target = id) } }
     fun clearError() { state.update { it.copy(error = null) } }
 
-    private fun change(action: suspend (String) -> Unit) {
+    private fun change(
+        failure: String = "未能保存，请检查角色是否仍可用后重试",
+        action: suspend (String) -> Unit
+    ) {
         val entry = state.value
         if (!entry.ready || entry.saving || entry.generating) return
         state.update { it.copy(saving = true, error = null) }
@@ -131,7 +134,9 @@ internal class GroupViewModel @Inject constructor(
                 throw e
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
-                state.update { it.copy(error = "未能保存，请检查角色是否仍可用后重试") }
+                state.update {
+                    if (it.owner == entry.owner && it.selected == entry.selected) it.copy(error = failure) else it
+                }
             } finally {
                 if (state.value.owner == entry.owner) state.update { it.copy(saving = false) }
             }
@@ -155,6 +160,20 @@ internal class GroupViewModel @Inject constructor(
     fun delete() = change { owner ->
         store.delete(owner, requireNotNull(state.value.selected))
         select(null)
+    }
+
+    fun setAutonomous(expectedOwner: String, roomId: String, enabled: Boolean) {
+        val entry = state.value
+        val room = entry.room ?: return
+        if (!entry.editing || entry.owner != expectedOwner || room.id != roomId ||
+            room.mode != GroupMode.CHAT || room.autonomous == enabled) return
+        change("未能保存本群的自主交流设置，请重试") { owner ->
+            // The account lookup may suspend. Never redirect a confirmation to a different room.
+            val current = state.value
+            if (current.editing && current.owner == owner && current.room?.id == roomId) {
+                store.setAutonomous(owner, roomId, enabled)
+            }
+        }
     }
 
     fun remember(line: GroupLine) = change { owner ->
@@ -207,7 +226,7 @@ internal class GroupViewModel @Inject constructor(
                     checkSession()
                     state.update { it.copy(speaker = person.id, partial = "") }
                     // Query after each commit: the next speaker sees the previous reply, not a stale snapshot.
-                    val context = store.context(entry.owner, room.id, person.id)
+                    val context = store.context(entry.owner, room.id, person.id, members.associate { it.id to it.name })
                     if (context.lines.isEmpty()) {
                         state.update { it.copy(error = "新成员还没看到消息，先发一句话吧") }
                         break

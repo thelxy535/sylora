@@ -99,6 +99,13 @@ class PhysiologyHistoryTest {
                 assertFalse("密语" in public(a.id) || "密语" in personal(a.id))
                 assertTrue("歇过后轻松一些" in public(b.id) && "还有饱意" !in personal(b.id) && "不太渴" !in personal(b.id))
                 val profile = resolver.resolve(a.id).bodyProfile("")
+                val panel = history.privateSnapshot(owner, a.id, profile, after.millis(), after.zone)
+                val group = history.groupSnapshot(owner, a.id, room, profile, after.millis(), after.zone)
+                fun com.companion.cc.domain.character.BodySnapshot.level(label: String) = metrics.single { it.label == label }.level!!
+                assertTrue(panel.level("口渴感") < group.level("口渴感")) // private drink never enters group context
+                assertEquals(panel.level("胰岛素"), group.level("胰岛素")) // witnessed group meal survives reopening
+                assertTrue(panel.decision in personal(a.id) && group.decision in public(a.id))
+                assertFalse(panel.toString().contains("密语"))
                 val otherOwner = history.privateCue("another", a.id, profile, after.millis(), after.zone, null, false)
                 assertTrue("歇过后轻松一些" in otherOwner && "不太渴" !in otherOwner && "还有饱意" !in otherOwner)
                 cards.saveCharacter(a.copy(description = "机器人。无需进食。无需饮水。依靠充能。", backstory = "",

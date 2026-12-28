@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -47,6 +48,18 @@ class TimeAwarenessBuilderTest {
         )
 
         assertTrue(block.contains("仍是同一段聊天"))
+    }
+
+    @Test
+    fun `local calendar and old scene cutoff follow the injected clock`() {
+        val now = Instant.parse("2026-12-24T16:01:00Z").toEpochMilli()
+        fun block(age: Long) = TimeAwarenessBuilder.build(now, now - age, "出门", now + 3600000,
+            ZoneId.of("Asia/Shanghai"))
+        assertTrue("仍是同一段聊天" in block(RecentActivity.WINDOW_MS - 1))
+        val later = block(RecentActivity.WINDOW_MS)
+        assertTrue("旧动作" in later && "仍是同一段聊天" !in later)
+        assertTrue("圣诞节" in later && "00:01:00" in later && "约定在12月25日" in later)
+        assertFalse("圣诞节" in TimeAwarenessBuilder.build(now, null, null, null, ZoneId.of("UTC")))
     }
 
     @Test

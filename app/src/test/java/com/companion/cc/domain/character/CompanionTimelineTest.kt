@@ -17,6 +17,51 @@ class CompanionTimelineTest {
     private val state = InnerState(relationshipStage = "熟悉")
     private val life = CompanionLife("熟悉", CompanionRhythm.nightOwl(), listOf("陶艺", "剪纸"))
 
+    @Test fun `an unfinished idea stays put through waking a break and a restart`() {
+        val music = life.copy(interests = listOf("听歌"))
+        fun at(date: LocalDateTime) = CompanionTimeline.project("dj", music, date, null, Long.MAX_VALUE)
+        val days = (0L..16L).map { at(noon.plusDays(it)) }
+        val index = (1 until days.lastIndex).first { days[it].event.startsWith("今天想空一空") }
+        val before = days[index - 1]
+        val pause = days[index]
+        assertTrue("歌单" in pause.longGoal && before.event in pause.event)
+        assertEquals(before.shortPlan, pause.shortPlan)
+        val next = noon.plusDays(index + 1L)
+        val asleep = at(next.withHour(5))
+        assertTrue(asleep.resting)
+        assertEquals(pause.event, asleep.event)
+        val waking = at(next.withHour(10))
+        assertTrue("还没动手" in waking.event)
+        assertEquals(before.shortPlan, waking.shortPlan)
+        val later = at(next)
+        assertTrue("歇了一天" in later.personalPace && before.shortPlan in later.personalPace)
+        assertNotEquals(before.shortPlan, later.shortPlan)
+        assertEquals(days[index + 1], CompanionTimeline.project("dj", music.copy(), next, state, 0))
+    }
+
+    @Test fun `slower recovery adds rest without skipping any of the seven project steps`() {
+        val plans = listOf("试试拍它的影子", "试试换个角度", "调两版颜色比一比", "把原图和影子那张拼在一起",
+            "给这两张配一句话", "排进街角相册", "挑个新的街角小主角")
+        for ((speed, breaks) in listOf(0.3f to 2, 0.5f to 1)) {
+            val photographer = life.copy(rhythm = life.rhythm.copy(recoverySpeed = speed), interests = listOf("摄影"))
+            val days = (0L..36L).map { CompanionTimeline.project("lens", photographer, noon.plusDays(it), null, Long.MAX_VALUE) }
+            assertTrue(days.all { it.interest == "摄影" && "相册" in it.longGoal })
+            // The first pause moves between projects. An arbitrary nine-day window can straddle two.
+            val starts = days.indices.filter { days[it].event.startsWith("今天想拍的主角是") }
+            assertTrue(starts.size >= 4)
+            for ((start, end) in starts.zipWithNext()) {
+                val cycle = days.subList(start, end)
+                val pauses = cycle.indices.filter { cycle[it].event.startsWith("今天想空一空") }
+                assertEquals(breaks, pauses.size)
+                assertEquals(plans, cycle.filterIndexed { i, _ -> i !in pauses }.map { it.shortPlan })
+                for (i in pauses) {
+                    assertEquals(cycle[i - 1].shortPlan, cycle[i].shortPlan)
+                    assertTrue(cycle[i].shortPlan in cycle[i + 1].personalPace)
+                }
+            }
+        }
+    }
+
     @Test fun `wake date survives midnight and reentry while project steps advance without polling`() {
         fun at(date: LocalDateTime) = CompanionTimeline.project("potter", life, date, state, 0L)
         val before = at(noon)

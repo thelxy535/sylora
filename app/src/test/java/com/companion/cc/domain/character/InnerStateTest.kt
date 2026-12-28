@@ -31,6 +31,26 @@ class InnerStateTest {
         assertEquals(1014L, state.lastInteractionAt)
     }
 
+    @Test fun `a second reply after a break never resurrects the old scene`() {
+        val before = InnerState(relationshipStage = "亲近", scene = "在厨房", currentActivity = "洗杯子",
+            physicalScene = SceneState(room = "厨房", heldItem = "杯子"), recentAction = "挽袖子",
+            lastInteractionAt = 1000L, sceneUpdatedAt = 1000L, caringAbout = "周五的面试")
+        fun reply(state: InnerState, at: Long, text: String) = SceneContinuityPolicy.update(
+            InnerStateTransition.afterInteraction(state, TemperamentProfile(), EmotionalState.default(), "嗨", at),
+            text, null, at
+        )
+        val cutoff = 1000L + RecentActivity.WINDOW_MS
+        assertEquals("杯子", reply(before, cutoff - 1, "嗯。").effectiveSceneState().heldItem)
+        val fresh = reply(before, cutoff, "好呀。")
+        val second = reply(fresh, cutoff + 1000, "听起来不错。")
+        assertTrue(second.effectiveSceneState().isEmpty())
+        assertEquals("", second.recentAction)
+        assertEquals("", second.scene)
+        assertEquals("亲近", second.relationshipStage)
+        assertEquals("周五的面试", second.caringAbout)
+        assertEquals("厨房", reply(before, cutoff, "我刚进了厨房。").effectiveSceneState().room)
+    }
+
     @Test fun `legacy states keep their relationship and physical continuity`() {
         val legacy = Gson().fromJson("""{"relationshipStage":"亲近","scene":"在厨房"}""", InnerState::class.java)
         val after = InnerStateTransition.afterInteraction(legacy, TemperamentProfile(), EmotionalState.default(), "好呀")

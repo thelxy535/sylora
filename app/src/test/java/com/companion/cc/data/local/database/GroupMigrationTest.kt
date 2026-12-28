@@ -16,10 +16,46 @@ import org.robolectric.RuntimeEnvironment
 class GroupMigrationTest {
 
     @Test
-    fun `group chat migration uses version 22`() {
-        assertEquals(22, APP_DATABASE_VERSION)
+    fun `group chat migrations reach the current schema`() {
+        assertEquals(23, APP_DATABASE_VERSION)
+        assertEquals(22, APP_MIGRATION_22_23.startVersion)
+        assertEquals(APP_DATABASE_VERSION, APP_MIGRATION_22_23.endVersion)
         assertEquals(21, APP_MIGRATION_21_22.startVersion)
         assertEquals(22, APP_MIGRATION_21_22.endVersion)
+    }
+
+    @Test
+    fun `upgrade from 22 keeps visible history and never opts existing rooms in`() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val name = "group-v22-${System.nanoTime()}.db"
+        fun builder() = Room.databaseBuilder(context, AppDatabase::class.java, name).allowMainThreadQueries()
+        try {
+            val original = builder().build()
+            try {
+                original.openHelper.writableDatabase.apply {
+                    execSQL("DROP TABLE life_entries")
+                    execSQL("DROP TABLE group_lines")
+                    execSQL("DROP TABLE group_members")
+                    execSQL("DROP TABLE group_rooms")
+                    APP_MIGRATION_21_22.migrate(this)
+                    execSQL("INSERT INTO group_rooms VALUES ('r','u','老朋友','CHAT',1,3)")
+                    execSQL("INSERT INTO group_members VALUES ('r','u','a',0,1,0), ('r','u','b',1,2,1)")
+                    execSQL("INSERT INTO group_lines VALUES ('old',1,'r','u','a','甲','早先的事',1,1)," +
+                        " ('new',2,'r','u','b','乙','一起出发',3,1)")
+                    version = 22
+                }
+            } finally { original.close() }
+            val db = builder().addMigrations(APP_MIGRATION_22_23).build()
+            try {
+                val store = GroupStore(db)
+                assertEquals(false, store.rooms("u").first().single().autonomous)
+                assertEquals(listOf("old", "new"), store.context("u", "r", "a").lines.map { it.id })
+                assertEquals(listOf("new"), store.context("u", "r", "b").lines.filter { it.remembered }.map { it.id })
+                assertEquals(0, db.lifeDao().through("u", "a", Long.MAX_VALUE, 1).size)
+                store.setAutonomous("u", "r", true)
+                assertEquals("r", db.groupDao().autonomousRooms("u").single().id)
+            } finally { db.close() }
+        } finally { context.deleteDatabase(name) }
     }
 
     @Test
@@ -34,6 +70,7 @@ class GroupMigrationTest {
                     MessageEntity("m", "user", "companion", "user", "existing chat", 1L)
                 )
                 original.openHelper.writableDatabase.apply {
+                    execSQL("DROP TABLE life_entries")
                     execSQL("DROP TABLE group_lines")
                     execSQL("DROP TABLE group_members")
                     execSQL("DROP TABLE group_rooms")
@@ -43,7 +80,7 @@ class GroupMigrationTest {
                 original.close()
             }
 
-            val migrated = builder().addMigrations(APP_MIGRATION_21_22).build()
+            val migrated = builder().addMigrations(APP_MIGRATION_21_22, APP_MIGRATION_22_23).build()
             try {
                 assertEquals(
                     "existing chat",

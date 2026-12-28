@@ -1,12 +1,13 @@
 package com.companion.cc.ui.group
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -46,7 +47,7 @@ private val GroupMode.symbol get() = when (this) {
 
 @Composable
 internal fun GroupScreen(onBack: () -> Unit, onPrivate: (ChatCharacter) -> Unit, vm: GroupViewModel = hiltViewModel()) {
-    val state by vm.ui.collectAsStateWithLifecycle()
+    val state = vm.ui.collectAsStateWithLifecycle().value
     val room = state.room
     val back: () -> Unit = {
         when {
@@ -87,7 +88,9 @@ internal fun GroupScreen(onBack: () -> Unit, onPrivate: (ChatCharacter) -> Unit,
             }
             when {
                 !state.ready -> if (state.error == null) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
-                state.editing -> GroupEditor(room, state.characters, state.saving, vm::save, vm::delete)
+                state.editing -> GroupEditor(room, state.characters, state.saving, vm::save, vm::delete) { enabled ->
+                    if (room != null) vm.setAutonomous(state.owner, room.id, enabled)
+                }
                 room == null -> RoomList(state.rooms, state.characters, vm::select) { vm.edit(true) }
                 else -> GroupConversation(state, room, vm) { member -> vm.stop(); onPrivate(member) }
             }
@@ -136,7 +139,7 @@ internal fun MemberAvatar(person: ChatCharacter) {
 
 @Composable
 internal fun GroupEditor(room: GroupRoom?, characters: List<ChatCharacter>, saving: Boolean,
-    save: (String, List<String>, GroupMode) -> Unit, delete: () -> Unit) {
+    save: (String, List<String>, GroupMode) -> Unit, delete: () -> Unit, setAutonomous: ((Boolean) -> Unit)? = null) {
     var title by rememberSaveable { mutableStateOf(room?.name.orEmpty()) }
     var mode by rememberSaveable { mutableStateOf(room?.mode ?: GroupMode.CHAT) }
     var chosen by rememberSaveable { mutableStateOf(room?.memberIds.orEmpty().toList()) }
@@ -162,6 +165,11 @@ internal fun GroupEditor(room: GroupRoom?, characters: List<ChatCharacter>, savi
                 GroupMode.STORY -> "每轮一位角色讲述，可以随时接棒。故事记忆只留在这里。"
                 GroupMode.ROLEPLAY -> "用第一条消息设定场景，角色各自行动。剧情记忆只留在这里。"
             }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (room?.mode == GroupMode.CHAT && setAutonomous != null) item(key = "autonomous") {
+            AutonomousSetting(room.autonomous, saving, setAutonomous)
+        }
+        item {
             Text("群成员  ${selected.size} / 8", Modifier.padding(top = 18.dp), fontWeight = FontWeight.SemiBold)
             Text("至少选择两位。新加入的角色看不到之前的消息。", style = MaterialTheme.typography.bodySmall)
         }
@@ -191,4 +199,33 @@ internal fun GroupEditor(room: GroupRoom?, characters: List<ChatCharacter>, savi
         text = { Text("本群消息与共同记忆将被删除。已有私聊记录不受影响。") },
         confirmButton = { TextButton(onClick = { confirming = false; delete() }) { Text("确认解散") } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } })
+}
+
+@Composable
+private fun AutonomousSetting(enabled: Boolean, saving: Boolean, setAutonomous: (Boolean) -> Unit) {
+    var confirming by remember(enabled) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().toggleable(enabled, enabled = !saving, role = Role.Switch) { requested ->
+        if (requested) confirming = true else setAutonomous(false)
+    }.heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("角色自主交流", style = MaterialTheme.typography.titleMedium)
+            Text(if (enabled) "本群每天最多 2 条。关闭立即生效，不再保存新的自主消息。"
+                else "默认关闭。群里安静时，角色可以在后台偶尔聊几句。",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = enabled, onCheckedChange = null, enabled = !saving)
+    }
+    if (confirming) AlertDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text("开启本群的自主交流？") },
+        text = {
+            Text("群里安静时，角色可以在后台偶尔聊天，本群每天最多 2 条。\n\n" +
+                "角色使用当前模型。使用云端时，相关群消息和角色设定会发送给模型服务商，可能消耗额度。\n\n" +
+                "开启后立即生效，无需另存。随时可以在这里关闭，关闭后不再保存新的自主消息。",
+                Modifier.verticalScroll(rememberScrollState()))
+        },
+        confirmButton = { TextButton(enabled = !saving, onClick = { confirming = false; setAutonomous(true) }) { Text("开启") } },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } }
+    )
 }

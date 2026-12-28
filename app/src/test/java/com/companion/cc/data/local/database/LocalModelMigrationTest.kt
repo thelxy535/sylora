@@ -20,18 +20,22 @@ class LocalModelMigrationTest {
         val name = "local-model-migration.db"
         fun builder() = Room.databaseBuilder(context, AppDatabase::class.java, name).allowMainThreadQueries()
         try {
-            // v21 adds the model catalog and v22 adds group chat tables. Reopen via Room so it validates both migrations.
+            // Recreate the v20 table set before Room validates the complete migration chain.
             val original = builder().build()
             try {
                 original.messageDao().insertMessage(MessageEntity("m", "user", "companion", "user", "hello", 1))
                 original.openHelper.writableDatabase.apply {
                     execSQL("DROP TABLE local_models")
+                    execSQL("DROP TABLE life_entries")
+                    execSQL("DROP TABLE group_lines")
+                    execSQL("DROP TABLE group_members")
+                    execSQL("DROP TABLE group_rooms")
                     version = 20
                 }
             } finally {
                 original.close()
             }
-            val db = builder().addMigrations(APP_MIGRATION_20_21, APP_MIGRATION_21_22).build()
+            val db = builder().addMigrations(APP_MIGRATION_20_21, APP_MIGRATION_21_22, APP_MIGRATION_22_23).build()
             try {
                 assertEquals("hello", db.messageDao().getAllMessagesOnce("user", "companion").single().content)
                 val dao = db.localModelDao()

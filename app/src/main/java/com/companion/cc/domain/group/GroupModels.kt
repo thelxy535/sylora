@@ -5,7 +5,8 @@ data class GroupRoom(
     val name: String,
     val memberIds: List<String>,
     val mode: GroupMode,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val autonomous: Boolean = false
 )
 
 enum class GroupMode { CHAT, STORY, ROLEPLAY }
@@ -23,8 +24,24 @@ data class GroupLine(
 data class GroupTurnContext(
     val lines: List<GroupLine> = emptyList(),
     val activity: com.companion.cc.domain.character.RecentActivity? = null,
-    val lastSpokeAt: Long? = null
+    val lastSpokeAt: Long? = null,
+    /** Ephemeral topic matches in this transcript, never promoted to shared/private memory. */
+    val recalledIds: Set<String> = emptySet(),
+    /** Current room only. No quotes or private state may enter these cues. */
+    val peerTies: Map<String, PeerTie> = emptyMap(),
+    val spontaneous: Boolean = false
 )
+
+enum class PeerTie(val cue: String) {
+    MET("在群里直接聊过，可以自然接话，不装熟"),
+    FAMILIAR("在不同日子有过几次来回，可以少些客套，也保留自己的看法"),
+    RECONNECTING("以前在群里聊过，隔了很久，不假设熟悉对方近况"),
+    GIVE_SPACE("对方明确想留点空间，先别主动追问，不假设已经和好"),
+    KEEP_DISTANCE("你曾明确表示想留点空间，不必为了接话马上恢复亲近"),
+    TRUSTED("在群里互相表达过支持或信任，可以坦诚一些，但不代表事事同意或知道对方的私事"),
+    DISAGREEMENT("曾明确表达过不同意见，还没有双方说开的记录。可以保留分歧，不假定敌意或已经和好"),
+    REPAIRED("有过分歧，后来一方道歉或提出和好、另一方明确接受。可以慢慢恢复默契，不必反复翻旧账")
+}
 
 /** Shared validation and bounded-window rules for group chat storage and backup import. */
 object GroupRules {
@@ -33,6 +50,7 @@ object GroupRules {
     const val MEMBERS_MAX = 8
     const val CONTEXT_RECENT_LIMIT = 20
     const val CONTEXT_REMEMBERED_LIMIT = 10
+    const val CONTEXT_RECALL_LIMIT = 3
     const val PRIVATE_MEMORY_LINE_LIMIT = 12
     const val PRIVATE_MEMORY_MAX_CHARS = 1200
 

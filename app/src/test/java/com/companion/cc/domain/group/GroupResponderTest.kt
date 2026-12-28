@@ -8,6 +8,8 @@ import com.companion.cc.domain.character.ActivityConflict
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.CharacterPromptSource
+import com.companion.cc.domain.character.CompanionLife
+import com.companion.cc.domain.character.CompanionTimeline
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.UnknownCharacterException
 import com.companion.cc.domain.inference.InferenceMessage
@@ -50,6 +52,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class GroupResponderTest {
@@ -75,7 +81,9 @@ class GroupResponderTest {
     private val api = mock<SiliconFlowApi>()
     private val localModel = LocalModel("local", "test", "test.gguf", 100, "sum", 4096, 1)
     private val router = TextGenerationRouter(settings, models, engine, remote, api)
-    private val responder = GroupResponder(
+    private val responder = responderAt(Clock.systemDefaultZone())
+
+    private fun responderAt(clock: Clock) = GroupResponder(
         characterPromptResolver = object : CharacterPromptResolver {
             override suspend fun resolve(characterId: String): ResolvedCharacterPrompt =
                 promptEntries[characterId] ?: throw UnknownCharacterException(characterId)
@@ -84,7 +92,8 @@ class GroupResponderTest {
             override fun observeCharacters(): Flow<List<ChatCharacter>> = flowOf(catalogEntries.values.toList())
             override suspend fun getCharacter(characterId: String): ChatCharacter? = catalogEntries[characterId]
         },
-        router = router, physiology = mock { onBlocking { groupCue(any(), any(), any(), any(), any(), any()) } doReturn "" }
+        clock = clock, router = router,
+        physiology = mock { onBlocking { groupCue(any(), any(), any(), any(), any(), any()) } doReturn "" }
     )
 
     init {
@@ -306,6 +315,36 @@ class GroupResponderTest {
         assertEquals("我还没吃完，刚到食堂。", replyFromLines("owner", room, listOf(warm, rational), rational, lines).toList().joinToString(""))
     }
 
+    @Test fun `a character brings the same daily project into new groups and old remarks remain attributed`() = runTest {
+        whenever(models.getModel("local")).thenReturn(localModel)
+        val captured = mutableListOf<List<InferenceMessage>>()
+        whenever(engine.stream(eq(localModel.filePath), any(), any())).thenAnswer { call ->
+            captured += call.getArgument<List<InferenceMessage>>(1)
+            flowOf("好")
+        }
+        val zone = ZoneId.of("Asia/Shanghai")
+        val noon = Instant.parse("2026-09-01T04:00:00Z")
+        val privateLife = CompanionLife("熟悉", promptEntries.getValue(warm.id).rhythm, listOf("阅读", "散步"))
+        suspend fun prompt(at: Instant, roomId: String, returning: Boolean = false): String {
+            val earlier = memberLine(warm, "我准备去银杏巷。", createdAt = noon.toEpochMilli())
+            val question = userLine("最近怎么样？", createdAt = at.toEpochMilli())
+            val context = if (returning) GroupTurnContext(listOf(earlier, question),
+                lastSpokeAt = earlier.createdAt, recalledIds = setOf(earlier.id)) else GroupTurnContext(listOf(question))
+            responderAt(Clock.fixed(at, zone)).reply("owner", room.copy(id = roomId), listOf(warm, rational),
+                warm, context).toList()
+            val system = captured.last().first().content
+            val expected = CompanionTimeline.project(warm.id, privateLife, LocalDateTime.ofInstant(at, zone), null, Long.MAX_VALUE)
+            assertTrue(expected.event in system && expected.shortPlan in system && expected.longGoal in system)
+            assertFalse("银杏巷" in system || "【你的实际进度】" in system)
+            return expected.event
+        }
+        val first = prompt(noon, "first")
+        assertEquals(first, prompt(noon.plusSeconds(3600), "second"))
+        assertTrue(first != prompt(noon.plusSeconds(3 * 86400L), "first", returning = true))
+        assertTrue("隔了一段时间" in captured.last().first().content)
+        assertTrue("[相关旧话] 你（小暖）：我准备去银杏巷。" in captured.last().last().content)
+    }
+
     @Test fun `daily clock follows each speaker not the newest turn and never drives fiction`() = runTest {
         whenever(models.getModel("local")).thenReturn(localModel)
         val captured = mutableListOf<List<InferenceMessage>>()
@@ -325,6 +364,7 @@ class GroupResponderTest {
         }
         val first = prompt(warm, GroupMode.CHAT)
         assertTrue("准备吃饭" in first && "不到一分钟" in first && "不能说已经完成" in first)
+        assertFalse("生活底色" in first)
         assertFalse("正在看书" in first)
         assertTrue("秒前] 你（小暖）：我正准备去食堂吃饭。" in captured.last().last().content)
         val second = prompt(rational, GroupMode.CHAT)
@@ -332,7 +372,10 @@ class GroupResponderTest {
         for (mode in listOf(GroupMode.STORY, GroupMode.ROLEPLAY)) {
             val fiction = prompt(warm, mode)
             assertFalse("时间感知" in fiction || "实际进度" in fiction)
-            assertFalse("秒前]" in captured.last().last().content)
+            val fictionTranscript = captured.last().last().content
+            assertTrue(fictionTranscript.contains("秒前"))
+            assertTrue(fictionTranscript.contains("["))
+            assertFalse("【真实时间】" in fiction || "【你的实际进度】" in fiction || "生活底色" in fiction)
         }
     }
 
@@ -451,6 +494,37 @@ class GroupResponderTest {
     }
 
     @Test
+    fun replyMarksDurableGroupAnchorsAndKeepsRealTimeSeparateFromStoryTime() = runTest {
+        whenever(models.getModel("local")).thenReturn(localModel)
+        val captured = mutableListOf<List<InferenceMessage>>()
+        whenever(engine.stream(eq(localModel.filePath), any(), any())).thenAnswer { invocation ->
+            captured += invocation.getArgument<List<InferenceMessage>>(1)
+            flowOf("接住了。")
+        }
+        val at = Instant.parse("2026-01-02T03:04:00Z").toEpochMilli()
+        val anchored = GroupLine("anchor", null, "我", "周六在旧车站见面，钟楼钥匙由小暖保管。", at, remembered = true)
+        val laterAt = at + 90_000
+        val fixed = responderAt(Clock.fixed(Instant.ofEpochMilli(laterAt + 3_600_000), ZoneId.of("Asia/Shanghai")))
+        val later = GroupLine("later", "warm", "小暖", "我还在路上，钥匙没交出去。", laterAt)
+        for (mode in GroupMode.entries) {
+            fixed.reply("owner", room.copy(mode = mode), listOf(warm, rational), warm,
+                GroupTurnContext(listOf(anchored, later))).toList()
+            val messages = captured.last()
+            val system = messages.first { it.role == "system" }.content
+            val transcript = messages.first { it.role == "user" }.content
+            assertTrue(mode.name, system.contains("共同记忆/约定"))
+            assertTrue(mode.name, system.contains("计划才算完成"))
+            assertTrue(mode.name, transcript.contains("[共同记忆/约定] 用户：周六在旧车站见面"))
+            val first = transcript.indexOf("2026-01-02 11:04")
+            assertTrue(mode.name, first >= 0 && first < transcript.indexOf("2026-01-02 11:05"))
+            if (mode != GroupMode.CHAT) {
+                assertTrue(mode.name, system.contains("不是故事或扮演场景里的时间"))
+                assertTrue(mode.name, transcript.contains("仅历史发言"))
+            }
+        }
+    }
+
+    @Test
     fun replyBoundsOverlongContextAndKeepsRememberedAndLatestMaterial() = runTest {
         whenever(models.getModel("local")).thenReturn(localModel)
         val captured = mutableListOf<List<InferenceMessage>>()
@@ -465,7 +539,7 @@ class GroupResponderTest {
                 "old-$index",
                 if (index % 2 == 0) "warm" else null,
                 if (index % 2 == 0) "小暖" else "我",
-                "早期消息-$index " + "内容".repeat(30),
+                "早期消息-$index " + "内容".repeat(70),
                 (index + 1).toLong()
             )
         }
@@ -479,6 +553,9 @@ class GroupResponderTest {
         assertTrue(prompt.contains("重要约定：周六晚上八点集合。"))
         assertTrue(prompt.contains("最后的问题？"))
         assertFalse(prompt.contains("早期消息-0 "))
+        val transcript = captured.single().last().content.substringAfter("<group_transcript>\n")
+            .substringBefore("\n</group_transcript>")
+        assertTrue(transcript.length in 1..4_800)
         assertTrue(prompt.length < 12_000)
         assertNoUnpairedSurrogates(prompt)
     }

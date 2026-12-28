@@ -397,6 +397,76 @@ class GroupPrivateRoundTripTest {
         assertTrue(wire.calls.drop(1).none { "玻璃桨" in it.text })
     }
 
+    @Test fun reopeningDailyRoomRecoversPeerToneButNeverCopiesTheExchangeIntoPrivateChat() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val start = java.time.Instant.parse("2026-09-01T04:00:00Z")
+        val file = "peers-${java.util.UUID.randomUUID()}.db"
+        try {
+            val roomId = withScene(emptyList(), file, clock = java.time.Clock.fixed(start, zone)) {
+                stores.append(OWNER, id, sunny.id, sunny.name, "@瓷墨 橘灯桥的照片收到了吗？")
+                stores.append(OWNER, id, quiet.id, quiet.name, "青柚，收到了。")
+                repeat(25) { stores.append(OWNER, id, quiet.id, quiet.name, "路过$it") }
+                id
+            }
+            val later = java.time.Clock.fixed(start.plusSeconds(15 * 86400L), zone)
+            withScene(listOf(listOf("在呢。"), listOf("刚坐下。")), file, roomId, later) {
+                groupSend("@青柚 在吗？")
+                assertGroupSuccess()
+                val groupCall = wire.calls.single()
+                assertTrue("【你和群友的相处】" in groupCall.system)
+                assertTrue("瓷墨：以前在群里聊过" in groupCall.system)
+                assertFalse("橘灯桥" in groupCall.text)
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, "你在做什么？"))
+                chat.isLoading.first { !it }
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                assertEquals(2, wire.calls.size)
+                assertFalse(listOf("你和群友的相处", "橘灯桥", quiet.name, ROOM).any { it in wire.calls.last().text })
+            }
+        } finally {
+            RuntimeEnvironment.getApplication().deleteDatabase(file)
+        }
+    }
+
+    @Test fun threeDaysAfterReopeningSharedTopicReturnsButThePlanAndPrivateDetailsDoNot() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val start = java.time.Instant.parse("2026-09-01T04:00:00Z")
+        val file = "life-${java.util.UUID.randomUUID()}.db"
+        fun project(system: String): String {
+            assertTrue("这一生活日的小事：" in system)
+            return system.substringAfter("这一生活日的小事：").substringBefore("计划还没完成")
+        }
+        try {
+            val (roomId, firstDay) = withScene(listOf(listOf(plan)), file, clock = java.time.Clock.fixed(start, zone)) {
+                groupSend("@青柚 有什么安排？")
+                assertGroupSuccess()
+                val first = project(wire.calls.single().system)
+                repeat(25) { stores.append(OWNER, id, quiet.id, quiet.name, "路过打个招呼$it") }
+                id to first
+            }
+            val later = java.time.Clock.fixed(start.plusSeconds(3 * 86400L), zone)
+            withScene(listOf(listOf("当时写的是苔邮筒。"), listOf("今天有件有意思的小事。")), file, roomId, later) {
+                groupSend("@青柚 群内便签写的是什么？")
+                assertGroupSuccess()
+                val groupCall = wire.calls.single()
+                assertTrue("[相关旧话]" in groupCall.text && plan in groupCall.text && "仅历史发言" in groupCall.text)
+                assertFalse("苔邮筒" in groupCall.system || "【你的实际进度】" in groupCall.system)
+                val today = project(groupCall.system)
+                assertTrue(firstDay != today)
+                openPrivate()
+                assertTrue(chat.sendMessage(sunny.id, "今天有什么新鲜事？"))
+                chat.isLoading.first { !it }
+                assertEquals(ChatSendState.Idle, chat.sendState.value)
+                assertEquals(2, wire.calls.size)
+                val privateCall = wire.calls.last()
+                assertEquals(today, project(privateCall.system))
+                assertFalse(listOf("苔邮筒", "群内便签", "【你的实际进度】", quiet.name, ROOM).any { it in privateCall.text })
+            }
+        } finally {
+            RuntimeEnvironment.getApplication().deleteDatabase(file)
+        }
+    }
+
     @Test fun diskReopenAcrossMidnightPreservesPublicOutingAndPrivateBoundary() {
         val zone = java.time.ZoneId.systemDefault()
         val start = java.time.LocalDateTime.of(2026, 9, 5, 23, 59, 40).atZone(zone).toInstant()

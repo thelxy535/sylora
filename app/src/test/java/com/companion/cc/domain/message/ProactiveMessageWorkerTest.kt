@@ -6,6 +6,7 @@ import androidx.work.ListenableWorker
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.testing.TestListenableWorkerBuilder
+import com.companion.cc.data.group.GroupStore
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.database.AppDatabase
 import com.companion.cc.data.remote.api.SiliconFlowApi
@@ -16,6 +17,7 @@ import com.companion.cc.domain.character.CharacterReplyAssembler
 import com.companion.cc.domain.character.InnerState
 import com.companion.cc.domain.character.InnerStateRepository
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
+import com.companion.cc.domain.group.GroupMode
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.inference.LocalInferenceEngine
 import com.companion.cc.domain.inference.TextGenerationRouter
@@ -26,9 +28,11 @@ import com.companion.cc.domain.model.EmotionalStateCodec
 import com.companion.cc.domain.model.LocalModel
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
+import com.companion.cc.domain.model.PersonalityConfig
 import com.companion.cc.domain.model.Prompts
 import com.companion.cc.domain.repository.LocalModelRepository
 import com.companion.cc.domain.usecase.SendMessageUseCase
+import java.time.Clock
 import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +79,9 @@ class ProactiveMessageWorkerTest {
         whenever(settings.loadEmotionSnapshot("u:c")).thenReturn(EmotionalStateCodec.encode(saved))
         whenever(inner.load("u", "c")).thenReturn(InnerState(relationshipStage = "亲近", lifeThread = "上次在看书"))
         val config = mock<CompanionConfig>()
+        val personality = mock<PersonalityConfig>()
+        whenever(personality.background).thenReturn("物种：人类")
+        whenever(config.personality).thenReturn(personality)
         whenever(config.prompts).thenReturn(Prompts("角色", emptyList(), emptyList(), emptyList()))
         whenever(config.name).thenReturn("同伴")
         val resolver = mock<CharacterPromptResolver>()
@@ -91,6 +98,45 @@ class ProactiveMessageWorkerTest {
     }
 
     @After fun close() = database.close()
+
+    private suspend fun recordRun(at: ZonedDateTime, speaker: String = "c", mode: GroupMode = GroupMode.CHAT) {
+        val groups = GroupStore(database, Clock.fixed(at.toInstant(), at.zone))
+        val room = groups.create("u", "跑步群", listOf("c", "other"), mode)
+        groups.append("u", room, speaker, "同伴", "我刚跑了五公里。")
+    }
+
+    @Test fun `recent exertion defers generation and offline contact without spending the budget`() = runBlocking {
+        recordRun(now)
+        worker.checkForContact { now }
+        verifyNoInteractions(local, remote, stream)
+        assertEquals(listOf(user, reply), messages.getAllMessagesOnce("u", "c"))
+
+        whenever(local.stream(any(), any(), any())).thenReturn(flow { emit("想到一本新书。") })
+        worker.checkForContact { now.plusHours(3) }
+        verify(local).stream(any(), any(), any())
+        assertEquals("proactive", messages.getAllMessagesOnce("u", "c").last().origin)
+    }
+
+    @Test fun `new exertion during generation invalidates the draft even with unchanged private history`() = runBlocking {
+        var time = now
+        whenever(local.stream(any(), any(), any())).thenReturn(flow {
+            time = now.plusMinutes(1)
+            recordRun(time)
+            emit("想到一本新书。")
+        })
+        worker.checkForContact { time }
+        verify(local).stream(any(), any(), any())
+        assertEquals(listOf(user, reply), messages.getAllMessagesOnce("u", "c"))
+    }
+
+    @Test fun `another speaker and fictional exertion do not defer private contact`() = runBlocking {
+        recordRun(now, speaker = "other")
+        recordRun(now, mode = GroupMode.STORY)
+        whenever(local.stream(any(), any(), any())).thenReturn(flow { emit("想到一本新书。") })
+        worker.checkForContact { now }
+        verify(local).stream(any(), any(), any())
+        assertEquals("proactive", messages.getAllMessagesOnce("u", "c").last().origin)
+    }
 
     @Test fun `cold start decays privately and local failure only permits one offline note`() = runBlocking {
         whenever(local.stream(any(), any(), any())).thenReturn(flow { error("本机加载失败") })

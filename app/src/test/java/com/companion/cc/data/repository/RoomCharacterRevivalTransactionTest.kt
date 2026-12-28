@@ -23,7 +23,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [28], manifest = Config.NONE)
 class RoomCharacterRevivalTransactionTest {
     private lateinit var database: AppDatabase
     private lateinit var transaction: RoomCharacterRevivalTransaction

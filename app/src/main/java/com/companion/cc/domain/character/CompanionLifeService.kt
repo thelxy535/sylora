@@ -12,7 +12,8 @@ class CompanionLifeService @Inject constructor(
     private val identity: CurrentUserProvider,
     private val characters: CustomCharacterRepository,
     private val resolver: CharacterPromptResolver,
-    private val states: InnerStateRepository
+    private val states: InnerStateRepository,
+    private val archive: LifeArchive? = null
 ) {
     suspend fun summary(
         userId: String,
@@ -32,7 +33,9 @@ class CompanionLifeService @Inject constructor(
         if (activeUser() != userId) return null
         val life = CompanionLife(state.relationshipStage, custom?.rhythm ?: CompanionRhythmDefaults.forCharacter(characterId), interests)
         val elapsed = now.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() - state.lastInteractionAt
-        return CompanionTimeline.project(characterId, life, now, state, elapsed)
+        val summary = archive?.summary(userId, characterId, life, now, state, elapsed)
+            ?: return CompanionTimeline.project(characterId, life, now, state, elapsed)
+        return summary.takeIf { activeUser() == userId }
     }
 
     private suspend fun activeUser() = try {

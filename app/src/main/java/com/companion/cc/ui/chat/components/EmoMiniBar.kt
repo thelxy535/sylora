@@ -39,7 +39,8 @@ internal fun EmoMiniBar(
     life: StateFlow<CompanionLife?>,
     onHistory: () -> Unit,
     onDetails: () -> Unit,
-    onPortrait: (() -> Unit)?
+    onPortrait: (() -> Unit)?,
+    onBodyClick: (() -> Unit)?
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
     val presence by life.collectAsStateWithLifecycle()
@@ -52,12 +53,19 @@ internal fun EmoMiniBar(
         Column(Modifier.fillMaxWidth().heightIn(max = 192.dp).verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val stage = presence?.stage
-            Text(if (stage.isNullOrBlank()) state.mood.label() else "${state.mood.label()}  ·  $stage",
-                style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-            presence?.let {
-                Text(it.activity(LocalDateTime.now()), style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val stage = presence?.stage
+                    Text(if (stage.isNullOrBlank()) state.mood.label() else "${state.mood.label()}  ·  $stage",
+                        style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                    presence?.let {
+                        Text(it.activity(LocalDateTime.now()), style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant)
+                    }
+                }
+                if (onBodyClick != null) {
+                    TextButton(onClick = onBodyClick) { Text("生理状态") }
+                }
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val em = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.fontSize.toDp() }

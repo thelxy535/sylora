@@ -14,6 +14,7 @@ import com.companion.cc.data.local.dao.LocalModelDao
 import com.companion.cc.data.local.entity.managedFile
 import com.companion.cc.data.theme.AvatarImageStore
 import com.companion.cc.domain.inference.LocalInferenceEngine
+import com.companion.cc.domain.character.EndocrineMode
 import com.companion.cc.domain.memory.MemoryCapturePreference
 import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.CloudConfig
@@ -554,12 +555,68 @@ class SettingsManager @Inject constructor(
         context.dataStore.edit { it[stringPreferencesKey("memory_capture:$scope")] = preference.label }
     }
 
+    // Length framing avoids collisions even for imported IDs containing separators. Nothing in
+    // a character card, chat transcript, or generated response can opt a character into this.
+    private fun endocrineKey(owner: String, character: String) =
+        stringPreferencesKey("private_endocrine:${owner.length}:$owner:$character")
+
+    private fun recoveryKey(owner: String, character: String) =
+        longPreferencesKey("private_recovery:${owner.length}:$owner:$character")
+
+    private fun decodeEndocrine(raw: String?): Pair<EndocrineMode, Long>? {
+        if (raw == null) return null
+        val mode = EndocrineMode.values().find { it != EndocrineMode.OFF && it.name == raw.substringBefore(':') } ?: return null
+        val day = raw.substringAfter(':', "").toLongOrNull() ?: return null
+        return mode to day
+    }
+
+    internal data class PrivatePanelPrefs(val mode: EndocrineMode, val anchor: Long, val recordedAt: Long?)
+
+    internal fun privatePanelPrefs(owner: String, character: String): Flow<PrivatePanelPrefs?> =
+        context.dataStore.data.map { prefs ->
+            if (owner.isBlank() || character.isBlank() || prefs[Keys.USER_ID] != owner) null
+            else decodeEndocrine(prefs[endocrineKey(owner, character)])?.let { (mode, day) ->
+                PrivatePanelPrefs(mode, day, prefs[recoveryKey(owner, character)])
+            }
+        }.distinctUntilChanged()
+
+    internal fun privateEndocrine(owner: String, character: String): Flow<Pair<EndocrineMode, Long>?> =
+        privatePanelPrefs(owner, character).map { it?.run { mode to anchor } }.distinctUntilChanged()
+
+    internal suspend fun setRecoveryAt(owner: String, character: String, at: Long?): Boolean {
+        if (owner.isBlank() || character.isBlank() || (at != null && at < 0)) return false
+        var accepted = false
+        context.dataStore.edit { prefs ->
+            if (prefs[Keys.USER_ID] != owner || decodeEndocrine(prefs[endocrineKey(owner, character)]) == null) return@edit
+            val key = recoveryKey(owner, character)
+            if (at == null) prefs.remove(key) else prefs[key] = at
+            accepted = true
+        }
+        return accepted
+    }
+
+    internal suspend fun setPrivateEndocrine(owner: String, character: String, mode: EndocrineMode, day: Long): Boolean {
+        if (owner.isBlank() || character.isBlank()) return false
+        val prefs = context.dataStore.edit {
+            if (it[Keys.USER_ID] != owner) return@edit
+            val key = endocrineKey(owner, character)
+            if (mode == EndocrineMode.OFF) {
+                it.remove(key)
+                it.remove(recoveryKey(owner, character))
+            }
+            else if (decodeEndocrine(it[key])?.first != mode) it[key] = "${mode.name}:$day"
+        }
+        return prefs[Keys.USER_ID] == owner
+    }
+
     /** Remove every per-character DataStore value after a character is deleted. */
     suspend fun clearCharacterData(userId: String, characterId: String) {
         val scope = "$userId:$characterId"
         val usagePrefix = "usage:$scope:"
         val capabilityPrefix = "capability:$scope:"
         val exactKeys = setOf(
+            endocrineKey(userId, characterId).name,
+            recoveryKey(userId, characterId).name,
             "memory_capture:${MemoryScopeKey.forCharacter(userId, characterId)}",
             "pinned:${MemoryScopeKey.forCharacter(userId, characterId)}",
             "muted:${MemoryScopeKey.forCharacter(userId, characterId)}",

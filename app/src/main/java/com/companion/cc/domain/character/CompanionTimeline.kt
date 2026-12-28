@@ -12,24 +12,39 @@ data class CompanionLifeSummary(
     val longGoal: String,
     val mood: String,
     val relationshipStage: String,
-    val resting: Boolean
+    val resting: Boolean,
+    val personalPace: String = "",
+    val recollection: String = ""
 ) {
     internal fun guidance(continuing: Boolean): String = buildString {
         append("仅属于角色的生活底色：$mood。兴趣：$interest；长期想$longGoal。")
         if (!continuing) append("作息倾向：$activity。")
         append("这一生活日的小事：$event。下一步想$shortPlan。")
-        append("计划还没完成。这些不是用户经历或共同记忆，不改变当前场景；只有被问起或恰好相关时才带出一点。")
+        append("计划还没完成。$personalPace")
+        if (recollection.isNotBlank()) append("个人往事（不是现在，也不代表向别人讲过）：$recollection。")
+        append("这些不是用户经历或共同记忆，不改变当前场景；和明确说过的近况冲突时以近况为准。只有被问起或恰好相关时才带出一点。")
     }
 }
 
 internal fun CustomCharacter.lifeInterests(): List<String> {
     val rules = behaviorRules ?: return emptyList()
-    return rules.topicPreferences.filter { topic ->
-        topic.isNotBlank() && rules.avoidTopics.none { it.isNotBlank() && topic.contains(it, ignoreCase = true) }
-    }
+    return lifeInterests(rules.topicPreferences, rules.avoidTopics)
 }
 
-/** Project a week of small steps from the wake date, not the number of app launches. */
+private fun lifeInterests(topics: List<String>, avoid: List<String>) = topics.filter { topic ->
+    topic.isNotBlank() && avoid.none { it.isNotBlank() && topic.contains(it, ignoreCase = true) }
+}
+
+/** The same wake-day and project as private chat, without its relationship or emotional history. */
+internal fun ResolvedCharacterPrompt.publicRoutine(): CompanionLife {
+    val topics = lifeInterests(config.personality.interests.orEmpty(), config.memoryPreferences.forgetTopics.orEmpty())
+    return CompanionLife(stage = "", rhythm = rhythm, interests = topics)
+}
+
+internal fun ResolvedCharacterPrompt.publicLife(now: LocalDateTime): CompanionLifeSummary =
+    CompanionTimeline.project(config.id, publicRoutine(), now, state = null, elapsedMs = Long.MAX_VALUE)
+
+/** Reconstruct a personal project from local wake days, without timers or per-room state. */
 internal object CompanionTimeline {
     private data class Step(val event: String, val next: String, val mood: String)
     private data class Project(val interest: String, val goal: String, val steps: List<Step>)
@@ -64,26 +79,99 @@ internal object CompanionTimeline {
         Step("「$topic」这一页收好啦，还空了一角给以后的新发现", "给下一个灵感留一页", "满足")
     ))
 
-    fun project(id: String, life: CompanionLife, now: LocalDateTime, state: InnerState, elapsedMs: Long): CompanionLifeSummary {
+    private fun music(topic: String, part: String) = Project(topic, "攒一张听得出自己口味的小歌单", listOf(
+        Step("给新歌单挑开头，最先被${part}吸引了", "再听一遍开头", "好奇"),
+        Step("重听开头，反而注意到一个很短的停顿", "找一首节奏相反的歌", "来了兴致"),
+        Step("挑到一首节奏完全相反的，放在一起有点抢", "把两首的顺序倒过来听", "有点犹豫"),
+        Step("顺序一换，那个停顿刚好能喘口气", "留一首给收尾", "轻快"),
+        Step("选了一首很安静的曲子收尾", "从头连起来听听", "平静"),
+        Step("连着听了一轮，中间有一首总想跳过", "试试删掉那一首", "挑剔起来"),
+        Step("精简完的歌单短了几分钟，反倒愿意再听一遍了", "换个心情再选下一组", "满足")
+    ))
+
+    private fun projectFor(id: String, life: CompanionLife, cycle: Long): Project {
+        fun List<String>.rotation(): String = get(Math.floorMod(cycle, size.toLong()).toInt())
+        return when (id) {
+            "muse" -> reading(listOf("停摆的怀表", "缺了一角的车票", "没寄出的明信片", "写错日期的借书卡").rotation())
+            "xiaocan" -> photos(listOf("面包店的木招牌", "橙色小风车", "窗边的玻璃杯", "路边的小雏菊").rotation())
+            else -> {
+                val topic = life.interests.takeIf { it.isNotEmpty() }?.rotation()?.trim()?.take(28) ?: "日常观察"
+                when {
+                    listOf("音乐", "听歌", "歌单", "唱片").any { it in topic } ->
+                        music(topic, listOf("一段低音", "很轻的鼓点", "几声钢琴").rotation())
+                    topic == "推理小说" -> reading(listOf("一封回信", "两把相同的钥匙", "旧时刻表").rotation())
+                    topic in listOf("摄影", "拍照", "拍照修图", "街拍") ->
+                        photos(listOf("一盏路灯", "褪色的招牌", "窗台的花盆").rotation()).copy(interest = topic)
+                    else -> journal(topic, listOf("一个意外的小发现", "最初的印象", "一个容易忽略的角落").rotation())
+                }
+            }
+        }
+    }
+
+    private data class Day(val project: Project, val step: Int, val pause: Boolean) {
+        val result get() = project.steps[step]
+    }
+
+    // Pause slots follow a real step. They retain its unfinished intention, never skip it.
+    private fun dayAt(id: String, life: CompanionLife, day: Long): Day {
+        val length = if (life.rhythm.recoverySpeed < 0.45f) 9L else 8L
+        val offset = day + Math.floorMod(id.hashCode(), length.toInt())
+        val cycle = Math.floorDiv(offset, length)
+        val slot = Math.floorMod(offset, length).toInt()
+        val firstBreak = 2 + Math.floorMod(cycle + id.hashCode(), 3L).toInt()
+        val secondBreak = if (length == 9L) 6 else Int.MAX_VALUE
+        val step = slot - (if (slot >= firstBreak) 1 else 0) - (if (slot >= secondBreak) 1 else 0)
+        return Day(projectFor(id, life, cycle), step, slot == firstBreak || slot == secondBreak)
+    }
+
+    internal data class Window(val day: Long, val pending: Boolean, val paused: Boolean, val resting: Boolean)
+
+    internal fun window(id: String, life: CompanionLife, now: LocalDateTime): Window {
         val hour = now.hour + now.minute / 60f
         val rhythm = life.rhythm
         val day = now.toLocalDate().toEpochDay() - if (hour < rhythm.wakeHour) 1 else 0
-        val offset = day + Math.floorMod(id.hashCode(), 7)
-        val week = Math.floorDiv(offset, 7L)
-        val step = Math.floorMod(offset, 7L).toInt()
-        fun List<String>.rotation(): String = get(Math.floorMod(week, size.toLong()).toInt())
-        val project = when (id) {
-            "muse" -> reading(listOf("停摆的怀表", "缺了一角的车票", "没寄出的明信片", "写错日期的借书卡").rotation())
-            "xiaocan" -> photos(listOf("面包店的木招牌", "橙色小风车", "窗边的玻璃杯", "路边的小雏菊").rotation())
-            else -> journal(life.interests.takeIf { it.isNotEmpty() }?.rotation()?.trim()?.take(28) ?: "日常观察",
-                listOf("一个意外的小发现", "最初的印象", "一个容易忽略的角落").rotation())
-        }
-        val beat = project.steps[step]
+        val awake = (hour - rhythm.wakeHour + 24f) % 24f
+        val awakeWindow = ((rhythm.sleepHour - rhythm.wakeHour + 24f) % 24f).takeIf { it > 0 } ?: 24f
+        val focusAt = minOf(awakeWindow * 0.6f, 1.5f + (1f - rhythm.recoverySpeed.coerceIn(0f, 1f)) * 2f +
+            Math.floorMod(day + id.hashCode(), 4L) * 0.25f)
+        val pause = dayAt(id, life, day).pause
         val resting = rhythm.isRestingAt(hour)
+        return Window(day, !resting && awake < focusAt && !pause, pause, resting)
+    }
+
+    internal data class Milestone(val interest: String, val event: String, val next: String, val goal: String)
+
+    internal fun milestone(id: String, life: CompanionLife, day: Long): Milestone? {
+        val beat = dayAt(id, life, day)
+        if (beat.pause) return null
+        return Milestone(beat.project.interest, beat.result.event, beat.result.next, beat.project.goal)
+    }
+
+    fun project(id: String, life: CompanionLife, now: LocalDateTime, state: InnerState?, elapsedMs: Long): CompanionLifeSummary {
+        val hour = now.hour + now.minute / 60f
+        val rhythm = life.rhythm
+        val (day, pending, _, resting) = window(id, life, now)
+        val today = dayAt(id, life, day)
+        val previous = dayAt(id, life, day - 1)
+        val beat = if (pending) previous.result else today.result
+        val project = if (pending) previous.project else today.project
+        val event = when {
+            today.pause -> "今天想空一空，停在上次这一步：${beat.event}"
+            pending -> "还没动手，上次的进展是：${beat.event}"
+            else -> beat.event
+        }
+        val pace = when {
+            resting -> "现在在休息，醒来再打算，不推进新进度。"
+            today.pause -> "今天给自己放个短假，把这件事留到下次，不用为了接话答应马上做。"
+            pending -> "刚开始新的一天，先按自己的节奏来，不提前讲结果。"
+            previous.pause -> "歇了一天才接着做；之前搁下的打算是${previous.result.next}。"
+            today.step == 0 -> "上一段已经收尾，刚换了一个小目标。"
+            else -> "这是接着上次想做的事（${previous.result.next}）往下走的。"
+        }
         val mood = when {
             resting -> "安静休息"
             life.stage == "需要修复" -> "想慢慢理清心情"
-            elapsedMs in 0L until 4 * 3_600_000L && state.emotionalAftertaste.isNotBlank() -> when {
+            state != null && elapsedMs in 0L until 4 * 3_600_000L && state.emotionalAftertaste.isNotBlank() -> when {
                 "疲惫" in state.emotionalAftertaste -> "略显疲惫"
                 "牵挂" in state.emotionalAftertaste -> "有些牵挂"
                 "亮了" in state.emotionalAftertaste -> "心情轻快"
@@ -91,9 +179,11 @@ internal object CompanionTimeline {
             }
             (hour - rhythm.wakeHour + 24f) % 24f < 1.5f -> "慢慢清醒"
             (rhythm.sleepHour - hour + 24f) % 24f <= 1.5f -> "有点困了"
+            today.pause -> "想给自己留点空闲"
+            pending -> "还在酝酿"
             else -> beat.mood
         }
-        return CompanionLifeSummary(life.activity(now, project.interest), beat.event, project.interest,
-            beat.next, project.goal, mood, life.stage, resting)
+        return CompanionLifeSummary(life.activity(now, project.interest), event, project.interest,
+            beat.next, project.goal, mood, life.stage, resting, pace)
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.companion.cc.domain.group.GroupLine
 import com.companion.cc.domain.group.GroupMode
+import com.companion.cc.domain.group.GroupRoom
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.model.VisualCustomization
 import com.companion.cc.ui.theme.AppVisualTheme
@@ -49,6 +50,28 @@ class GroupScreenTest {
         list.performScrollToNode(hasText("开始群聊"))
         compose.onNodeWithText("开始群聊").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(Triple("夜航", listOf("one", "two"), GroupMode.STORY), saved) }
+    }
+
+    @Test fun autonomousChatNeedsConfirmationAndNeverSavesTheGroupDraft() {
+        var room by mutableStateOf(GroupRoom("room", "夜航", listOf("one", "two"), GroupMode.CHAT, 1))
+        val writes = mutableListOf<Boolean>()
+        compose.setContent {
+            AppVisualTheme(false, "normal", VisualCustomization.default()) {
+                GroupEditor(room, listOf(first, second), false, { _, _, _ -> error("Unexpected group save") },
+                    { error("Unexpected delete") }, { writes += it; room = room.copy(autonomous = it) })
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextReplacement("还没保存的群名")
+        val toggle = compose.onNodeWithText("角色自主交流")
+        toggle.performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithText("开启本群的自主交流？").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        toggle.assertIsOff().performClick()
+        compose.onNodeWithText("开启").performClick()
+        toggle.assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("开启本群的自主交流？").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertTextContains("还没保存的群名")
+        compose.runOnIdle { assertEquals(listOf(true, false), writes) }
     }
 
     @Test fun memberActionIsBelowDialogueButUserAndStoryParenthesesStayInPlace() {

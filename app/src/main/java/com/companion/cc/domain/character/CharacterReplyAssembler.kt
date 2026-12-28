@@ -11,7 +11,6 @@ import com.companion.cc.domain.commitment.CommitmentRepository
 import com.companion.cc.domain.manager.PersonalityManager
 import com.companion.cc.domain.model.MessageRole
 import java.time.Instant
-import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,7 +32,8 @@ class CharacterReplyAssembler @Inject constructor(
     private val innerStateRepository: InnerStateRepository,
     private val personalityManager: PersonalityManager,
     private val worldBooks: com.companion.cc.data.exchange.WorldBookRepository,
-    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone()
+    private val clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
+    private val archive: LifeArchive? = null
 ) {
 
     /**
@@ -64,7 +64,7 @@ class CharacterReplyAssembler @Inject constructor(
         val rhythm = customCharacter?.rhythm ?: defaultRhythmFor(companionId)
         val previousState = innerStateRepository.load(userId, companionId)
         val nowMs = clock.millis()
-        val now = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDateTime()
+        val now = Instant.ofEpochMilli(nowMs).atZone(clock.zone).toLocalDateTime()
         val emotion = emotionalEngine.getEmotionalState(userId, companionId)
         val temperament = customCharacter?.let { TemperamentProfile.fromPersonality(it.personality) }
             ?: TemperamentProfile.forCharacter(companionId)
@@ -84,10 +84,8 @@ class CharacterReplyAssembler @Inject constructor(
         val advanced = CompanionMindEngine.advance(
             previousState, emotion, rhythm, now.hour + now.minute / 60.0, gap ?: 0L
         )
-        // Preserve the saved scene, but don't describe an old pose as happening right now.
-        val mind = if (continuing && activity == null) advanced.state else advanced.state.copy(
-            scene = "", currentActivity = "", recentAction = "", physicalScene = null, lastInteractionMeaning = ""
-        )
+        val mind = if (continuing && activity == null) advanced.state
+            else advanced.state.withoutScene().copy(lastInteractionMeaning = "")
 
         // 1) 已确认的长期记忆（相关性召回）
         var recalledPromises: Set<String> = emptySet()
@@ -145,7 +143,8 @@ class CharacterReplyAssembler @Inject constructor(
             nowMs = nowMs,
             lastChatAtMs = maxOf(lastChatAt ?: 0L, activity?.takeUnless { it.incidentalPhoto }?.updatedAt ?: 0L),
             commitment = openCommitment?.promise,
-            commitmentDueAtMs = openCommitment?.dueAt
+            commitmentDueAtMs = openCommitment?.dueAt,
+            zone = clock.zone
         ))
 
         // 4) 角色自己的连续状态：只注入有内容的部分，避免把角色变成任务清单。
@@ -159,7 +158,8 @@ class CharacterReplyAssembler @Inject constructor(
         if (includeTemperament && activity == null) {
             val state = mind
             val physical = state.effectiveSceneState()
-            val summary = CompanionTimeline.project(companionId, life, now, state, gap ?: Long.MAX_VALUE)
+            val summary = archive?.summary(userId, companionId, life, now, state, gap ?: Long.MAX_VALUE, query)
+                ?: CompanionTimeline.project(companionId, life, now, state, gap ?: Long.MAX_VALUE)
             val lines = listOfNotNull(
                 state.scene.takeIf { it.isNotBlank() }?.let { "此刻场景：$it" },
                 state.currentActivity.takeIf { it.isNotBlank() }?.let { "正在做的事：$it" },
@@ -195,7 +195,7 @@ class CharacterReplyAssembler @Inject constructor(
 
 【场景连续性】
 动作是对白下方的小字旁白，不是对白的一部分。动作可省略；需要写时只写一个与当前情绪和正在做的事相连的小动作，不要每条都写完整舞台指示。
-默认延续上一条消息中的身体状态、穿着、所在位置和正在做的事。几分钟内仍属于同一段聊天，不得因为时间感知就换衣服、出门、回家、睡醒或切换房间。只有用户明确要求，或你在回复中自然交代了经过、动作和转场，才改变场景。
+仅在同一段聊天中延续上一条消息中的身体状态、穿着、所在位置和正在做的事。几分钟内不得因为时间感知就换衣服、出门、回家、睡醒或切换房间。隔久再聊时，以新的明确线索为准，不把旧场景当成此刻。
 若上一条没有说明，就不要主动补写具体穿着和地点。输出动作时优先使用单独一行的“[动作: ...]”，不要把动作写进对白句子中。
 只有场景信息实际发生变化时，才在动作之后附加一行“[场景: 地点=...; 房间=...; 姿态=...; 穿着=...; 手持=...]”。未变化时不要输出场景行；未知字段留空，不得编造。
 """.trimEnd())

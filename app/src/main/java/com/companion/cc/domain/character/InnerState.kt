@@ -52,6 +52,11 @@ data class SceneState(
         clothing.isBlank() && heldItem.isBlank() && activity.isBlank()
 }
 
+/** A stale pose must not come back when the first fresh reply updates lastInteractionAt. */
+internal fun InnerState.withoutScene() = copy(
+    scene = "", currentActivity = "", recentAction = "", sceneUpdatedAt = 0L, physicalScene = null
+)
+
 /** Reads new structured state, or derives a conservative snapshot from legacy fields. */
 fun InnerState.effectiveSceneState(): SceneState {
     physicalScene?.takeUnless { it.isEmpty() }?.let { return it }
@@ -120,7 +125,10 @@ object InnerStateTransition {
             else -> "熟悉"
         }
         val meaning = userMessage.trim().take(80)
-        return previous.copy(
+        val base = if (previous.lastInteractionAt > 0L && now - previous.lastInteractionAt !in 0 until RecentActivity.WINDOW_MS) {
+            previous.withoutScene()
+        } else previous
+        return base.copy(
             completedTurns = previous.completedTurns + 1,
             conflictTurns = conflicts,
             contactPaused = contactPauseRequest(userMessage) ?: previous.contactPaused,

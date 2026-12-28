@@ -10,8 +10,12 @@ import com.companion.cc.data.repository.RoomCharacterDeletionTransaction
 import com.companion.cc.domain.character.RecentActivity
 import com.companion.cc.domain.group.GroupMode
 import com.companion.cc.domain.group.GroupRules
+import com.companion.cc.domain.group.PeerTie
 import com.companion.cc.domain.model.CustomCharacter
 import com.companion.cc.domain.model.PersonalityTraits
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -41,6 +45,44 @@ class GroupStoreTest {
     @After
     fun tearDown() {
         database.close()
+    }
+
+    @Test fun `peer evidence belongs to a shared membership in one daily room only`() = runTest {
+        val names = mapOf("a" to "青柚", "b" to "瓷墨", "c" to "小陶")
+        val ids = names.keys.toList()
+        val room = store.create("u1", "茶会", ids, GroupMode.CHAT)
+        suspend fun project(id: String, who: String = "a") = store.context("u1", id, who, names).peerTies
+        suspend fun exchange(id: String) {
+            store.append("u1", id, "a", "青柚", "@瓷墨 要一起喝茶吗？")
+            store.append("u1", id, "b", "瓷墨", "好呀！")
+        }
+        store.append("u1", room, "a", "青柚", "@瓷墨 要一起喝茶吗？")
+        store.append("u1", room, null, "我", "你们还在吗？")
+        store.append("u1", room, "b", "瓷墨", "好呀！")
+        assertTrue(project(room).isEmpty())
+        exchange(room)
+        repeat(165) { store.append("u1", room, "c", "小陶", "路过$it") }
+        assertEquals(mapOf("b" to PeerTie.MET), project(room))
+        assertEquals(mapOf("a" to PeerTie.MET), project(room, "b"))
+        assertTrue(project(room, "c").isEmpty())
+        assertTrue(store.context("u2", room, "a", names).peerTies.isEmpty())
+        for (mode in GroupMode.entries) {
+            val other = store.create("u1", "另一群", ids, mode)
+            store.append("u1", other, "c", "小陶", "在吗？")
+            assertTrue(project(other).isEmpty())
+            if (mode != GroupMode.CHAT) {
+                exchange(other)
+                assertTrue(project(other).isEmpty())
+            }
+        }
+        store.update("u1", room, "茶会", listOf("a", "c"), GroupMode.CHAT)
+        assertTrue(project(room).isEmpty())
+        store.update("u1", room, "茶会", ids, GroupMode.CHAT)
+        assertTrue(project(room).isEmpty() && project(room, "b").isEmpty())
+        exchange(room)
+        assertEquals(PeerTie.MET, project(room)["b"])
+        database.groupDao().deleteLines("u1", room)
+        assertTrue(project(room).isEmpty())
     }
 
     @Test
@@ -227,6 +269,64 @@ class GroupStoreTest {
         assertTrue(bounded.size <= GroupRules.CONTEXT_RECENT_LIMIT + GroupRules.CONTEXT_REMEMBERED_LIMIT)
         assertEquals(bounded.map { it.id }.distinct().size, bounded.size)
         assertEquals("标记25", bounded.last().text)
+    }
+
+    @Test
+    fun `returning days later finds only relevant visible history and never revives the old activity`() = runTest {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val start = Instant.parse("2026-09-01T04:00:00Z")
+        val then = GroupStore(database, Clock.fixed(start, zone))
+        val id = then.create("u1", "周末", listOf("a", "b"), GroupMode.CHAT)
+        val other = then.create("u1", "别的群", listOf("a", "b"), GroupMode.CHAT)
+        then.append("u1", other, null, "我", "银杏巷的另一个秘密")
+        val old = then.append("u1", id, "a", "甲", "我准备去吃饭。银杏巷的门牌是蓝色。")
+        then.update("u1", id, "周末", listOf("a", "b", "c"), GroupMode.CHAT)
+        val newer = then.append("u1", id, null, "我", "银杏巷的门牌后来换成了白色。")
+        then.append("u1", id, null, "我", "@青柚 不相关的旧话")
+        repeat(25) { then.append("u1", id, "b", "乙", "路过$it") }
+        val later = GroupStore(database, Clock.fixed(start.plusSeconds(3 * 86400L), zone))
+        val names = mapOf("a" to "青", "b" to "青柚", "c" to "瓷墨")
+        later.append("u1", id, null, "我", "@青柚 你好")
+        assertTrue(later.context("u1", id, "a", names).recalledIds.isEmpty())
+        later.append("u1", id, null, "我", "@青柚 还记得银杏巷的门牌吗？")
+        val last = later.append("u1", id, null, "我", "＠青柚后来呢？")
+        val seen = later.context("u1", id, "a", names)
+        assertEquals(setOf(old.id, newer.id), seen.recalledIds)
+        assertEquals(listOf(old.id, newer.id), seen.lines.take(2).map { it.id })
+        assertEquals(last.id, seen.lines.last().id)
+        assertEquals(start.toEpochMilli(), seen.lastSpokeAt)
+        assertEquals(null, seen.activity)
+        assertEquals("", later.privateMemories("u1", "a"))
+        assertEquals(setOf(newer.id), later.context("u1", id, "c", names).recalledIds)
+        assertTrue(later.context("u2", id, "a").lines.isEmpty())
+        later.update("u1", id, "周末", listOf("b", "c"), GroupMode.CHAT)
+        assertEquals(setOf(newer.id), later.context("u1", id, "b", names).recalledIds)
+        later.update("u1", id, "周末", listOf("a", "b", "c"), GroupMode.CHAT)
+        repeat(20) { later.append("u1", id, "b", "乙", "别的话$it") }
+        later.append("u1", id, null, "我", "银杏巷的门牌？")
+        val rejoined = later.context("u1", id, "a")
+        assertTrue(rejoined.recalledIds.isEmpty())
+        assertEquals(null, rejoined.lastSpokeAt)
+    }
+
+    @Test
+    fun `topic matches are bounded and never displace marked messages or cross into fiction`() = runTest {
+        for (mode in GroupMode.entries) {
+            val id = store.create("u1", "夜谈", listOf("a", "b"), mode)
+            val history = List(14) { store.append("u1", id, "a", "甲", "海棠花的第${it}张照片") }
+            repeat(21) { store.append("u1", id, "b", "乙", "闲聊$it") }
+            val question = store.append("u1", id, null, "我", "海棠花的照片呢？")
+            val found = store.context("u1", id, "a")
+            val count = if (mode == GroupMode.CHAT) GroupRules.CONTEXT_RECALL_LIMIT else 0
+            assertEquals(history.takeLast(count).map { it.id }.toSet(), found.recalledIds)
+            val marked = history.take(GroupRules.CONTEXT_REMEMBERED_LIMIT)
+            marked.forEach { store.remember("u1", id, it.id, true) }
+            val full = store.context("u1", id, "a")
+            assertTrue(full.recalledIds.isEmpty())
+            assertEquals(marked.map { it.id }, full.lines.filter { it.remembered }.map { it.id })
+            assertEquals(question.id, full.lines.last().id)
+            assertEquals(GroupRules.CONTEXT_RECENT_LIMIT + marked.size, full.lines.distinctBy { it.id }.size)
+        }
     }
 
     @Test

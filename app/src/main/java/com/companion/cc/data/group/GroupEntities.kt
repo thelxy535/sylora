@@ -1,5 +1,6 @@
 package com.companion.cc.data.group
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -14,7 +15,12 @@ data class GroupRoomEntity(
     val name: String,
     val mode: String,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0") val autonomous: Boolean = false,
+    @ColumnInfo(defaultValue = "-1") val autoDay: Long = -1,
+    @ColumnInfo(defaultValue = "0") val autoAttempts: Int = 0,
+    @ColumnInfo(defaultValue = "0") val autoAttemptAt: Long = 0,
+    @ColumnInfo(defaultValue = "''") val autoToken: String = ""
 )
 
 @Entity(
@@ -62,7 +68,8 @@ data class GroupRoomRow(
     val name: String,
     val mode: String,
     val updatedAt: Long,
-    val memberId: String?
+    val memberId: String?,
+    val autonomous: Boolean = false
 )
 
 data class GroupPrivateMemoryRow(

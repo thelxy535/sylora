@@ -12,7 +12,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -20,7 +24,7 @@ import org.robolectric.annotation.Config
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [28], manifest = Config.NONE)
 class CharacterCleanupWorkerTest {
     private lateinit var currentUserProvider: CurrentUserProvider
     private lateinit var processor: CharacterCleanupProcessor
@@ -35,25 +39,28 @@ class CharacterCleanupWorkerTest {
     @Test
     fun successfulProcessorResultCompletesWorker() = runTest {
         whenever(currentUserProvider.requireUserId()).thenReturn("user-1")
-        whenever(processor.processPending("user-1")).thenReturn(
+        // The default timestamp is evaluated separately when the worker actually runs.
+        whenever(processor.processPending(eq("user-1"), any())).thenReturn(
             CharacterCleanupResult(processedCount = 1, failedCount = 0)
         )
 
         val result = buildWorker().startWork().get()
 
         assertEquals(ListenableWorker.Result.success(), result)
+        verify(processor).processPending(eq("user-1"), any())
     }
 
     @Test
     fun failedProcessorResultRequestsRetry() = runTest {
         whenever(currentUserProvider.requireUserId()).thenReturn("user-1")
-        whenever(processor.processPending("user-1")).thenReturn(
+        whenever(processor.processPending(eq("user-1"), any())).thenReturn(
             CharacterCleanupResult(processedCount = 1, failedCount = 1)
         )
 
         val result = buildWorker().startWork().get()
 
         assertEquals(ListenableWorker.Result.retry(), result)
+        verify(processor).processPending(eq("user-1"), any())
     }
 
     @Test
@@ -64,6 +71,7 @@ class CharacterCleanupWorkerTest {
         val result = buildWorker().startWork().get()
 
         assertEquals(ListenableWorker.Result.retry(), result)
+        verifyNoInteractions(processor)
     }
 
     private fun buildWorker(): CharacterCleanupWorker =

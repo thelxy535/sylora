@@ -75,6 +75,7 @@ import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
 import com.companion.cc.domain.model.companions
 import com.companion.cc.domain.message.MessageContentParser
+import com.companion.cc.ui.chat.components.BodySnapshotDialog
 import com.companion.cc.ui.chat.components.EmotionalStatsDialog
 import com.companion.cc.ui.chat.components.EmotionalTimelineDialog
 import com.companion.cc.ui.voice.VoicePlaybackBar
@@ -216,6 +217,10 @@ fun NaturalChatScreen(
     var searchOpen by remember(owner, companionId) { mutableStateOf(false) }
     var selectedMessage by remember(userId, companionId) { mutableStateOf<Message?>(null) }
     var showMenu by remember(userId, companionId) { mutableStateOf(false) }
+    var showBody by remember(owner, companionId) { mutableStateOf(false) }
+    val openBody: (() -> Unit)? = character?.let {
+        { showMenu = false; showBody = true }
+    }
     val latestTrace by viewModel.latestMemoryRetrievalTrace.collectAsStateWithLifecycle()
     val openTrace: (() -> Unit)? = latestTrace?.forChat(userId, companionId)?.let { reference ->
         { showMenu = false; onNavigateToTrace(reference.traceId) }
@@ -274,6 +279,7 @@ fun NaturalChatScreen(
         onNavigateBack = onNavigateBack,
         onMenuClick = { showMenu = true },
         onAvatarLongPress = onNavigateToCompanionDetail,
+        onBodyClick = openBody,
         onEmotionsClick = {
             scope.launch {
                 timelineData = viewModel.getEmotionalTimeline(companionId)
@@ -447,6 +453,7 @@ fun NaturalChatScreen(
         BackHandler { showMenu = false }
         FunctionMenu(
             onDismiss = { showMenu = false },
+            onBodyClick = openBody,
             onSearchClick = { showMenu = false; searchOpen = true },
             onOpenModels = { showMenu = false; onOpenModels() },
             onReview = { showMenu = false; onNavigateToReview() },
@@ -460,6 +467,34 @@ fun NaturalChatScreen(
             onDataClick = { showMenu = false; onNavigateToData() },
             onFavoritesClick = { showMenu = false; onNavigateToFavorites() }
         )
+    }
+
+    if (showBody && character != null) {
+        // Reset the collected value and scroll position together on a session change.
+        val panelOwner = owner
+        key(panelOwner, character.id, viewModel) {
+            val panelScope = rememberCoroutineScope()
+            fun updatePanel(save: suspend () -> Boolean) {
+                panelScope.launch {
+                    val saved = try {
+                        save()
+                    } catch (_: java.io.IOException) {
+                        false
+                    }
+                    if (!saved) snackbarHostState.showSnackbar("未能保存模拟设置，请重试")
+                }
+            }
+            BodySnapshotDialog(
+                name = character.name,
+                snapshots = remember { viewModel.observeBodySnapshot() },
+                privatePanel = remember { viewModel.observeEndocrinePanel(panelOwner, character.id) },
+                onMode = { mode -> updatePanel { viewModel.selectEndocrineMode(panelOwner, character.id, mode) } },
+                onRecoveryRecord = { record ->
+                    updatePanel { viewModel.setRecoveryRecord(panelOwner, character.id, record) }
+                },
+                onDismiss = { showBody = false }
+            )
+        }
     }
 
     // 情感状态面板（弹出式）
@@ -591,6 +626,7 @@ internal fun ChatConversation(
     onMessageLongPress: (Message) -> Unit,
     snackbarHostState: SnackbarHostState,
     onTraceClick: (() -> Unit)? = null,
+    onBodyClick: (() -> Unit)? = null,
     listening: Boolean = false,
     speaking: Boolean = false,
     drafting: Boolean = false,
@@ -696,7 +732,7 @@ internal fun ChatConversation(
                     exit = if (motion) shrinkVertically(tween(AuroraDuration.Fade)) else ExitTransition.None
                 ) {
                     key(userId, companionId) {
-                        EmoMiniBar(emotion, life, onEmotionsClick, onAvatarLongPress, portrait?.open)
+                        EmoMiniBar(emotion, life, onEmotionsClick, onAvatarLongPress, portrait?.open, onBodyClick)
                     }
                 }
             }
@@ -1485,6 +1521,7 @@ private fun FunctionMenu(
     onVoice: () -> Unit,
     autoPlay: Boolean,
     onToggleAutoPlay: () -> Unit,
+    onBodyClick: (() -> Unit)?,
     onSearchClick: () -> Unit,
     onMemoryClick: () -> Unit,
     onTraceClick: (() -> Unit)?,
@@ -1511,6 +1548,7 @@ private fun FunctionMenu(
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 10.dp)) {
                 ChatMenuHeading("对话与记忆")
+                if (onBodyClick != null) PopupActionRow(Icons.Default.MonitorHeart, "生理状态", onBodyClick, ink)
                 PopupActionRow(Icons.Default.Search, "搜索聊天记录", onSearchClick, ink)
                 PopupActionRow(Icons.Default.Favorite, "收藏夹", onFavoritesClick, ink)
                 PopupActionRow(Icons.Default.Inbox, "要记住吗？", onReview, ink)

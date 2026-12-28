@@ -11,7 +11,8 @@ internal class BodyProfile(
     val rhythm: CompanionRhythm,
     val needs: List<BodyNeed>,
     val excluded: Set<String>,
-    val notes: List<String>
+    val notes: List<String>,
+    val human: Boolean = false
 ) {
     companion object {
         val food = BodyNeed("饥饱", 5.0)
@@ -26,7 +27,7 @@ internal class BodyProfile(
         private val humanSpecies = Regex(
             "(?m)^(?:.{0,12}[：:])?\\s*(?:.{0,10}?(?:是|为|身为))?\\s*(?:一个|一名|一位)?\\s*(?:普通|寻常|正常)?人类\\s*[。.!！]?$"
         )
-        private val otherOrHypothetical = Regex("他人|他是|她是|朋友|室友|同伴|我的家人|不是普通人类|非人类|并非人类|如果|假如|举例|示例|[？?]")
+        private val otherOrHypothetical = Regex("他人|他是|她是|朋友|室友|同伴|我的家人|(?:不是|并非|不再是|非)(?:一个|一名|一位)?(?:普通|寻常|正常)?人类|如果|假如|举例|示例|[？?]")
         private val energyAction = Regex("(?:吸收|汲取|补充)(?:月光|阳光|星光|能量|魔力)|充电|充能")
         private val medical = Regex("药|病|诊|疗|针|注射|经期|月经|排卵|血糖|激素|胰岛素|剂量")
         private val authoredNeed = Regex("^生理需求[：:]\\s*([^|｜]{1,32})[|｜]\\s*([0-9]+(?:\\.[0-9]+)?)\\s*[|｜]\\s*(.{1,48})$")
@@ -67,7 +68,7 @@ internal class BodyProfile(
                 if (Regex("(?:需要|依靠|靠|定期|必须)(?:定期)?(?:充电|充能)|电量不足").containsMatchIn(text)) add(charge)
                 addAll(declarations)
             }.associateBy { it.label }.values.filterNot { it.label in excluded }
-            return BodyProfile(rhythm, needs, excluded, (lines.filter { relevant.containsMatchIn(it) || periodic.matches(it) } + references).distinct())
+            return BodyProfile(rhythm, needs, excluded, (lines.filter { relevant.containsMatchIn(it) || periodic.matches(it) } + references).distinct(), human)
         }
     }
 }
@@ -79,7 +80,8 @@ internal class BodyEvidence(private val profile: BodyProfile) {
     // even when the reply narrates eating. Undeclared-but-allowed needs may still appear once the
     // character actually completes the action — that is evidence, not inference.
     private val candidates = (profile.needs + BodyProfile.standard).distinctBy { it.label }.filterNot { it.label in profile.excluded }
-    val windowMs = (maxOf(24.0, candidates.maxOfOrNull { it.hours } ?: 0.0) * HOUR).toLong()
+    // Keep the completion beyond its due time; a week-long need must not turn unknown just as it comes due.
+    val windowMs = (maxOf(24.0, 2 * (candidates.maxOfOrNull { it.hours } ?: 0.0)) * HOUR).toLong()
     private var exertionAt: Long? = null
 
     fun groupLine(text: String, at: Long) {
@@ -115,6 +117,8 @@ internal class BodyEvidence(private val profile: BodyProfile) {
         if (action != null && !uncertain.containsMatchIn(quoted.replace(dialogue, "〈引用〉"))) read(action)
     }
 
+    fun snapshot(now: Long, zone: ZoneId): BodySnapshot = BodySignals.project(profile, last, exertionAt, now, zone)
+
     fun guidance(now: Long, zone: ZoneId): String {
         val time = Instant.ofEpochMilli(now).atZone(zone)
         val hour = time.hour + time.minute / 60f
@@ -144,6 +148,7 @@ internal class BodyEvidence(private val profile: BodyProfile) {
             append("【本人日常体感】")
             if (profile.notes.isNotEmpty()) append("\n角色卡原设定（长期特征、往事或限制，不是刚发生的事）：").append(profile.notes.joinToString("；"))
             if (current.isNotEmpty()) append("\n此刻倾向：").append(current.joinToString("；"))
+            append("\n此刻怎么接话：").append(snapshot(now, zone).decision)
             append("\n只在话题相关时自然体现，不报数值或来源。以设定为准；未说明的物种、需求、病史和周期都不推断，不作诊断。作息、邀约或计划不证明已经做过。")
         }
     }

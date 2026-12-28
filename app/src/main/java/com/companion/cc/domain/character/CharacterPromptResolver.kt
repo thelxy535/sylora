@@ -33,6 +33,7 @@ data class ResolvedCharacterPrompt(
         val entries = book.filter { it.enabled && (it.constant || it.keys.any { key -> key.isNotBlank() && query.contains(key, true) }) }
             .map { it.content }
         val facts = buildList {
+            if (personality.bodyModel == "human") add("物种：人类")
             if (source == CharacterPromptSource.BuiltIn) add(config.prompts.system)
             add(personality.background)
             addAll(personality.coreTraits.orEmpty())

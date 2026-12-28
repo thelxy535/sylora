@@ -4,6 +4,8 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 data class OwnActivityLine(val roomId: String, val createdAt: Long, val seq: Long, val text: String)
@@ -14,7 +16,7 @@ interface GroupDao {
     @Query(
         """
         SELECT r.id AS id, r.name AS name, r.mode AS mode, r.updatedAt AS updatedAt,
-               m.characterId AS memberId
+               m.characterId AS memberId, r.autonomous AS autonomous
         FROM group_rooms AS r
         LEFT JOIN group_members AS m ON m.roomId = r.id AND m.userId = r.userId
         WHERE r.userId = :userId
@@ -29,6 +31,18 @@ interface GroupDao {
     @Query("SELECT * FROM group_rooms WHERE userId = :userId AND id = :roomId LIMIT 1")
     suspend fun findRoom(userId: String, roomId: String): GroupRoomEntity?
 
+    @Query("UPDATE group_rooms SET autonomous = :enabled, autoToken = '' " +
+        "WHERE userId = :owner AND id = :room AND mode = 'CHAT'")
+    suspend fun setAutonomous(owner: String, room: String, enabled: Boolean): Int
+
+    @Query("SELECT * FROM group_rooms WHERE userId = :owner AND mode = 'CHAT' AND autonomous = 1 " +
+        "ORDER BY autoAttemptAt, updatedAt DESC, id")
+    suspend fun autonomousRooms(owner: String): List<GroupRoomEntity>
+
+    @Query("UPDATE group_rooms SET autoDay = :day, autoAttempts = :attempts, autoAttemptAt = :now, " +
+        "autoToken = :token WHERE userId = :owner AND id = :room AND autonomous = 1 AND mode = 'CHAT'")
+    suspend fun reserve(owner: String, room: String, day: Long, attempts: Int, now: Long, token: String): Int
+
     /** Owner-agnostic lookup used only to reject cross-account backup collisions. */
     @Query("SELECT * FROM group_rooms WHERE id = :roomId LIMIT 1")
     suspend fun findRoomAnyOwner(roomId: String): GroupRoomEntity?
@@ -37,12 +51,12 @@ interface GroupDao {
     suspend fun insertRoom(room: GroupRoomEntity)
 
     @Query(
-        "UPDATE group_rooms SET name = :name, mode = :mode, updatedAt = :updatedAt " +
+        "UPDATE group_rooms SET name = :name, mode = :mode, updatedAt = :updatedAt, autoToken = '' " +
             "WHERE userId = :userId AND id = :roomId"
     )
     suspend fun updateRoom(userId: String, roomId: String, name: String, mode: String, updatedAt: Long): Int
 
-    @Query("UPDATE group_rooms SET updatedAt = :updatedAt WHERE userId = :userId AND id = :roomId")
+    @Query("UPDATE group_rooms SET updatedAt = :updatedAt, autoToken = '' WHERE userId = :userId AND id = :roomId")
     suspend fun touchRoom(userId: String, roomId: String, updatedAt: Long): Int
 
     @Query("DELETE FROM group_rooms WHERE userId = :userId AND id = :roomId")
@@ -116,6 +130,27 @@ interface GroupDao {
         afterSeq: Long,
         limit: Int
     ): List<GroupLineEntity>
+
+    @Query("""
+        SELECT MAX(createdAt) FROM group_lines
+        WHERE userId = :owner AND roomId = :room AND senderId = :speaker
+          AND seq > :afterSeq AND createdAt BETWEEN 1 AND :now
+    """)
+    suspend fun lastVisibleSpeech(owner: String, room: String, speaker: String, afterSeq: Long, now: Long): Long?
+
+    // Keyset pages in conversation order. Keep seq gaps (e.g. a user interrupting a reply).
+    @Query("""
+        SELECT l.seq, l.senderId, l.senderName, substr(l.text, 1, 128) AS opening, l.createdAt
+        FROM group_lines l JOIN group_members m ON m.userId = l.userId AND m.roomId = l.roomId
+          AND m.characterId = l.senderId
+        WHERE l.userId = :owner AND l.roomId = :room AND l.seq > :afterSeq
+          AND l.seq > m.joinedAfterSeq AND l.createdAt BETWEEN 1 AND :now
+        ORDER BY l.seq ASC LIMIT :limit
+    """)
+    suspend fun peerOpenings(owner: String, room: String, afterSeq: Long, now: Long, limit: Int): List<PeerOpening>
+
+    @RawQuery
+    suspend fun topicMatches(query: SupportSQLiteQuery): List<GroupLineEntity>
 
     @Query("""
         SELECT EXISTS(SELECT 1 FROM group_lines l JOIN group_members m
