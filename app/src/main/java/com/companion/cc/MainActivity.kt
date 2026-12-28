@@ -46,7 +46,6 @@ class MainActivity : ComponentActivity() {
     lateinit var privacyPreferences: PrivacyPreferences
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Splash Screen
         installSplashScreen()
 
         super.onCreate(savedInstanceState)
@@ -132,7 +131,7 @@ class MainActivity : ComponentActivity() {
     private fun launcherTaskBitmap(): Bitmap {
         val size = 192
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val drawable = resources.getDrawable(R.mipmap.ic_launcher_sylora_blue, theme)
+        val drawable = resources.getDrawable(R.mipmap.ic_launcher_sylora_new, theme)
         drawable.setBounds(0, 0, size, size)
         drawable.draw(Canvas(bitmap))
         return bitmap

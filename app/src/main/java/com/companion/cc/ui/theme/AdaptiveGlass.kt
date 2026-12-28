@@ -119,6 +119,7 @@ fun AppBackdropHost(
     route: VisualRoute,
     companionId: String? = null,
     modifier: Modifier = Modifier,
+    mainTab: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val rootTheme = LocalVisualTheme.current
@@ -149,7 +150,7 @@ fun AppBackdropHost(
             if (custom) {
                 AdaptiveBackdropLayer(backdrop, Modifier.matchParentSize())
             } else {
-                FluxField(scene, backdrop, route, animate)
+                FluxField(scene, backdrop, route, animate, mainTab)
             }
             content()
         }
@@ -321,7 +322,13 @@ fun GlassSurface(
             .border(1.dp, rim, shape)
             .then(if (optical) Modifier.drawWithCache {
                 val sheen = Brush.linearGradient(listOf(glass.highlight, Color.Transparent, glass.highlight.copy(alpha = .04f)))
-                onDrawBehind { drawRect(sheen) }
+                val edgeLight = Brush.horizontalGradient(listOf(Color.Transparent, glass.highlight.copy(alpha = .72f), Color.Transparent))
+                onDrawBehind {
+                    drawRect(sheen)
+                    // A quiet upper bevel gives still surfaces depth without adding another layer or clock.
+                    drawLine(edgeLight, Offset(size.width * .14f, 1.dp.toPx()),
+                        Offset(size.width * .86f, 1.dp.toPx()), 0.65.dp.toPx())
+                }
             } else Modifier)
             .then(if (enableTouchFeedback && optical) Modifier.pointerInput(effectProfile.followsPointer) {
                 awaitEachGesture {

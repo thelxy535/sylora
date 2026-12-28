@@ -43,7 +43,7 @@ internal enum class StorySection(val title: String, val icon: ImageVector) {
     AGREEMENTS("共同约定", Icons.Outlined.Handshake),
     DATES("纪念日", Icons.Outlined.Event),
     ALBUM("时光相册", Icons.Outlined.PhotoLibrary),
-    WEEKLY("每周回忆", Icons.Outlined.DateRange),
+    WEEKLY("每周回忆", Icons.Outlined.History),
     MANAGEMENT("高级记忆管理", Icons.Outlined.Tune)
 }
 
@@ -53,18 +53,19 @@ private val timeFormat = DateTimeFormatter.ofPattern("M 月 d 日 HH:mm")
 private fun Long.localTime() = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).format(timeFormat)
 
 @Composable
-internal fun MemoryStoryMenu(
-    story: MemoryStory?, pendingCount: Int, review: () -> Unit, favorites: () -> Unit, open: (StorySection) -> Unit
+internal fun MemoryStoryCards(
+    story: MemoryStory?, open: ((StorySection) -> Unit)?, inbox: @Composable () -> Unit = {}
 ) {
     val tokens = LocalVisualTheme.current.tokens
     val timeline = StorySection.TIMELINE
-    CompactGlassSurface(Modifier.fillMaxWidth(), onClick = { open(timeline) }) {
+    CompactGlassSurface(Modifier.fillMaxWidth(), onClick = open?.let { navigate -> { navigate(timeline) } }) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(timeline.icon, null, tint = tokens.accent)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(timeline.title, style = MaterialTheme.typography.titleLarge, color = tokens.contentPrimary)
                 Caption(when {
+                    open == null -> "正在读取角色…"
                     story == null -> "按日期回看聊天和回忆"
                     story.days.isEmpty() -> "从第一句聊天开始"
                     else -> "聊过 ${story.chatDays} 天  ·  记住了 ${story.memories.size} 件事"
@@ -73,21 +74,7 @@ internal fun MemoryStoryMenu(
             Icon(Icons.Outlined.ChevronRight, null, tint = tokens.contentSecondary)
         }
     }
-    if (pendingCount > 0) {
-        Spacer(Modifier.height(12.dp))
-        val colors = MaterialTheme.colorScheme
-        CompactGlassSurface(Modifier.fillMaxWidth(), fillOverride = colors.primaryContainer, onClick = review) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(Icons.Outlined.Inbox, null, tint = colors.onPrimaryContainer)
-                Column(Modifier.weight(1f)) {
-                    Text("要记住吗？", style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
-                    Text("$pendingCount 条待确认", style = MaterialTheme.typography.bodyMedium, color = colors.onPrimaryContainer)
-                }
-                Icon(Icons.Outlined.ChevronRight, null, tint = colors.onPrimaryContainer)
-            }
-        }
-    }
+    inbox()
     Spacer(Modifier.height(12.dp))
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available = maxWidth.value / LocalDensity.current.fontScale
@@ -96,7 +83,7 @@ internal fun MemoryStoryMenu(
             sections.chunked(columns).forEach { group ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { page ->
-                        CompactGlassSurface(Modifier.weight(1f), onClick = { open(page) }) {
+                        CompactGlassSurface(Modifier.weight(1f), onClick = open?.let { navigate -> { navigate(page) } }) {
                             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -106,6 +93,29 @@ internal fun MemoryStoryMenu(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MemoryStoryMenu(
+    story: MemoryStory?, pendingCount: Int, review: () -> Unit, favorites: () -> Unit, open: (StorySection) -> Unit
+) {
+    MemoryStoryCards(story, open) {
+        if (pendingCount > 0) {
+            Spacer(Modifier.height(12.dp))
+            val colors = MaterialTheme.colorScheme
+            CompactGlassSurface(Modifier.fillMaxWidth(), fillOverride = colors.primaryContainer, onClick = review) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Outlined.Inbox, null, tint = colors.onPrimaryContainer)
+                    Column(Modifier.weight(1f)) {
+                        Text("要记住吗？", style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
+                        Text("$pendingCount 条待确认", style = MaterialTheme.typography.bodyMedium, color = colors.onPrimaryContainer)
+                    }
+                    Icon(Icons.Outlined.ChevronRight, null, tint = colors.onPrimaryContainer)
                 }
             }
         }

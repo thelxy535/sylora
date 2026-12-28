@@ -19,6 +19,8 @@ internal fun NavHostController.navigateSafely(route: String) {
 
 internal fun NavHostController.navigateTopLevel(route: String) {
     if (currentDestination?.route == route) return
+    // Home is the retained root, not another saved tab to restore on top of it.
+    if (route == Screen.Home.route && popBackStack(route, inclusive = false, saveState = true)) return
     navigate(route) {
         popUpTo(Screen.Home.route) { saveState = true }
         launchSingleTop = true

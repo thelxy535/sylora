@@ -69,13 +69,6 @@ internal fun MemoryOrbit(
             orbit(27f, 0.32f, 0.24f, false, 0.17f)
             orbit(-10f, 0.65f, 0.36f, true)
             orbit(14f, 0.21f, 0.30f, true, 2.60f)
-            if (stars.isEmpty() || stars.size > 1) {
-                val link = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 5.dp.toPx()))
-                fun connect(to: OrbitPoint) = drawLine(ink.copy(alpha = 0.42f), middle.position(size),
-                    to.position(size), strokeWidth = 0.7.dp.toPx(), pathEffect = link)
-                connect(left)
-                if (stars.isEmpty() || stars.size == 3) connect(right)
-            }
         }
         val labelWidth = maxWidth * 0.28f
         fun anchor(point: OrbitPoint) = Modifier.absoluteOffset(

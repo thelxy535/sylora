@@ -14,6 +14,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -40,6 +46,62 @@ class NavGraphComposeTest {
             composeRule.onNodeWithText(label).assertIsDisplayed().assertIsNotSelected().performClick()
             composeRule.onNodeWithText(label).assertIsSelected()
             org.junit.Assert.assertEquals(screen.route, route)
+        }
+    }
+
+    @Test
+    fun rapidTabChangesKeepOneHomeAndOnlyTheLastDestination() {
+        lateinit var nav: NavHostController
+        composeRule.setContent {
+            nav = rememberNavController()
+            NavHost(nav, startDestination = Screen.Home.route) {
+                mainBottomBarRoutes.forEach { route -> composable(route) { } }
+            }
+        }
+        composeRule.runOnIdle {
+            val home = nav.currentBackStackEntry
+            val tabs = listOf(Screen.CharacterList, Screen.MemoryHub, Screen.Settings)
+            for (tab in tabs + tabs.reversed() + Screen.Settings) {
+                nav.navigateTopLevel(tab.route)
+                assertEquals(tab.route, nav.currentDestination?.route)
+                assertEquals(home, nav.previousBackStackEntry)
+                val current = nav.currentBackStackEntry
+                nav.navigateTopLevel(tab.route)
+                assertTrue(current === nav.currentBackStackEntry)
+            }
+            nav.navigateTopLevel(Screen.Home.route)
+            assertTrue(home === nav.currentBackStackEntry)
+            assertEquals(null, nav.previousBackStackEntry)
+        }
+    }
+
+    @Test
+    fun duringTabTransitionOnlyTheLastTapOpensAfterResume() {
+        lateinit var nav: NavHostController
+        val visited = mutableListOf<String>()
+        composeRule.setContent {
+            nav = rememberNavController()
+            val entry by nav.currentBackStackEntryAsState()
+            NavHost(nav, startDestination = Screen.Home.route) {
+                mainBottomBarRoutes.forEach { route -> composable(route) { } }
+            }
+            MainTabNavigation(nav, entry?.destination?.route)
+        }
+        composeRule.runOnIdle {
+            nav.addOnDestinationChangedListener { _, dest, _ -> visited += requireNotNull(dest.route) }
+        }
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithText("角色").performClick()
+        composeRule.mainClock.advanceTimeBy(64)
+        composeRule.onNodeWithText("设置").performClick()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithText("记忆").performClick()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithText("记忆").assertIsSelected()
+        composeRule.runOnIdle { assertEquals(Screen.CharacterList.route, nav.currentDestination?.route) }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.runOnIdle {
+            assertEquals(listOf(Screen.Home.route, Screen.CharacterList.route, Screen.MemoryHub.route), visited)
         }
     }
 

@@ -22,9 +22,9 @@
     <application
         android:name=".CCApplication"
         android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher_sylora_blue"
+        android:icon="@mipmap/ic_launcher_sylora_new"
         android:label="@string/app_name_nexus"
-        android:roundIcon="@mipmap/ic_launcher_sylora_blue_round"
+        android:roundIcon="@mipmap/ic_launcher_sylora_new_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.CC"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -34,7 +34,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.CC"
+            android:theme="@style/Theme.CC.Launch"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -29,7 +29,10 @@ internal abstract class FieldMotion(periodSeconds: Int) {
     private val period = periodSeconds * 1_000_000_000L
 
     fun draw(canvas: Canvas, nanos: Long, strength: Float, touch: Offset) {
-        render(canvas, (nanos % period).toFloat() / period, strength, touch)
+        val phase = (nanos % period).toFloat() / period
+        // A smoothstep phase eases each optical pass at its turn without introducing another clock.
+        val eased = phase * phase * (3f - 2f * phase)
+        render(canvas, eased, strength, touch)
     }
 
     protected abstract fun render(c: Canvas, phase: Float, strength: Float, touch: Offset)

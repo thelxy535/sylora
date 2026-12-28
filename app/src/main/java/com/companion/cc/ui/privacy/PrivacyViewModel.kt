@@ -230,6 +230,7 @@ class PrivacyViewModel @Inject constructor(
     private fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
         is RestoreOutcome.Success -> buildString {
             append("恢复完成：${outcome.messagesImported} 条消息、${outcome.charactersImported} 个角色")
+            if (outcome.groupsImported > 0) append("、${outcome.groupsImported} 个群聊")
             if (outcome.memoryCapsulesImported > 0) {
                 append("、${outcome.memoryCapsulesImported} 个记忆胶囊，新增 ${outcome.memoriesImported} 条记忆")
             }

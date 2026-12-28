@@ -45,10 +45,9 @@ class CharacterCustomizationViewModel @Inject constructor(
     private val deleteGate = SingleFlightGate()
     private var editingCharacterId: String? = null
 
-    // 所有角色（来自 CharacterCatalog）
-    val characters: StateFlow<List<ChatCharacter>> = characterCatalog.observeCharacters()
-        // V7：Lazily 常驻内存——首次进角色页后数据驻留，再次进入无冷加载卡顿
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    // null until the catalog emits: a cold tab must not flash the empty-state action.
+    val characters: StateFlow<List<ChatCharacter>?> = characterCatalog.observeCharacters()
+        .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     // V9PM 头像一致性：设置页/聊天页自定义的伴侣头像覆盖 Map（全 App 统一展示）
     val avatarOverrides: StateFlow<Map<String, String>> = settingsManager.companionAvatarOverridesFlow

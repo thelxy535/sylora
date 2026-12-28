@@ -6,8 +6,16 @@ import org.junit.Test
 
 class SplashMotionPolicyTest {
     @Test
-    fun steadyTierUsesImmediateSplashDuration() {
-        assertEquals(0L, splashDurationMillis(GlassEffectTier.STEADY))
-        assertEquals(800L, splashDurationMillis(GlassEffectTier.BALANCED))
+    fun reducedMotionAndDeviceLimitsSkipTheReveal() {
+        assertEquals(0L, splashDurationMillis(GlassEffectTier.STEADY, coreMotion = true))
+        for (tier in GlassEffectTier.entries) {
+            assertEquals(0L, splashDurationMillis(tier, coreMotion = false))
+        }
+    }
+
+    @Test
+    fun supportedDevicesAnimateEvenWithoutPlatformBlur() {
+        assertEquals(1800L, splashDurationMillis(GlassEffectTier.BALANCED, coreMotion = true))
+        assertEquals(1800L, splashDurationMillis(GlassEffectTier.IMMERSIVE, coreMotion = true))
     }
 }

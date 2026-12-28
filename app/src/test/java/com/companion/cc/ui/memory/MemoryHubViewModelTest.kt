@@ -1,5 +1,6 @@
 package com.companion.cc.ui.memory
 
+import com.companion.cc.MainDispatcherRule
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.entity.MemoryNodeEntity
 import com.companion.cc.data.local.repository.MemoryStoryQuery
@@ -17,17 +18,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MemoryHubViewModelTest {
+    @get:Rule val main = MainDispatcherRule()
     private val scope = MemoryScopeKey.forCharacter("a", "one")
     private val node = MemoryNodeEntity(
         "id", scope, "fact", "user", "topic", "title", "content", validFrom = 1, createdAt = 1, updatedAt = 1
@@ -48,7 +52,7 @@ class MemoryHubViewModelTest {
     }
 
     @Test
-    fun accountAndCharacterChangesClearThePreviousPreviewBeforeNewRowsArrive() = runTest {
+    fun accountAndCharacterChangesClearThePreviousPreviewBeforeNewRowsArrive() = runTest(main.dispatcher) {
         val users = mock<CurrentUserProvider>()
         val user = MutableStateFlow("a")
         whenever(users.userId).thenReturn(user)
@@ -72,13 +76,18 @@ class MemoryHubViewModelTest {
         whenever(stories.observe("b", "one")).thenReturn(nextRows)
         val vm = MemoryHubViewModel(catalog, settings, stories, mock(), users)
         var latest: MemoryHubState? = null
-        vm.state.onEach { latest = it }.launchIn(backgroundScope)
+        val initial = vm.state.onEach { latest = it }.launchIn(backgroundScope)
         runCurrent()
         assertNull(requireNotNull(latest).selected)
         roster.value = listOf(one, two)
         runCurrent()
         assertEquals("photo", latest?.story?.days?.single()?.album?.single()?.id)
         assertEquals(listOf(node), latest?.stars)
+        initial.cancel()
+        advanceTimeBy(500)
+        assertEquals(listOf(node), vm.state.value?.stars)
+        val resumed = vm.state.onEach { latest = it }.launchIn(backgroundScope)
+        runCurrent()
         vm.selectCharacter("a", two.id)
         runCurrent()
         assertEquals(two, latest?.selected)
@@ -88,7 +97,12 @@ class MemoryHubViewModelTest {
         customRows.emit(second)
         runCurrent()
         assertEquals(custom, latest?.stars?.single()?.scopeKey)
+        resumed.cancel()
+        runCurrent()
         user.value = "b"
+        runCurrent()
+        assertNull(vm.state.value?.story)
+        val returned = vm.state.onEach { latest = it }.launchIn(backgroundScope)
         runCurrent()
         assertEquals(listOf(one), latest?.characters)
         assertNull(latest?.count)
@@ -104,5 +118,8 @@ class MemoryHubViewModelTest {
         roster.value = emptyList()
         runCurrent()
         assertNull(requireNotNull(latest).selected)
+        returned.cancel()
+        advanceTimeBy(5_001)
+        assertNull(vm.state.value)
     }
 }

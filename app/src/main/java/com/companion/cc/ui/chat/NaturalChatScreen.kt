@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
@@ -29,14 +30,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -51,8 +56,6 @@ import com.companion.cc.ui.designsystem.auroraMotionEnabled
 import com.companion.cc.ui.designsystem.bubbleLongPress
 import com.companion.cc.ui.designsystem.pressableV5
 import com.companion.cc.ui.chat.components.EmoMiniBar
-import com.companion.cc.ui.designsystem.AuroraDay
-import com.companion.cc.ui.designsystem.AuroraNight
 import com.companion.cc.ui.designsystem.AuroraChatTokens
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.AnnotatedString
@@ -76,6 +79,7 @@ import com.companion.cc.ui.chat.components.EmotionalStatsDialog
 import com.companion.cc.ui.chat.components.EmotionalTimelineDialog
 import com.companion.cc.ui.voice.VoicePlaybackBar
 import com.companion.cc.ui.voice.rememberChatVoice
+import com.companion.cc.ui.components.ActionCaption
 import com.companion.cc.ui.components.TagSelectionDialog
 import com.companion.cc.ui.components.TagManagementDialog
 import com.companion.cc.ui.components.V9PMDialogSurface
@@ -101,7 +105,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
  *
  * - 消息气泡（对白 + 动作分离显示）
  * - 流式逐字动画（仅对正在流式传输的消息播放）
- * - 顶部动态状态（正在思考 / 正在回复 / 离线 / 最后活跃时间）
+ * - 顶部真实状态（正在等待回复 / 正在回复 / 离线 / 最后活跃时间）
  * - 语音输入、错误重试、离线横幅
  */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -681,8 +685,8 @@ internal fun ChatConversation(
                     onNavigateBack = onBack,
                     onMenuClick = { focus.clearFocus(); hudOpen = false; onMenuClick() },
                     onAvatarLongPress = onAvatarLongPress,
-                    isLoading = isLoading && stream?.text.isNullOrBlank(),
-                    shouldShowTyping = shouldShowTyping,
+                    waiting = isLoading || (shouldShowTyping && stream?.text.isNullOrBlank()),
+                    streaming = !stream?.text.isNullOrBlank(),
                     isOffline = isOffline,
                     lastMessage = currentTurn
                 )
@@ -712,26 +716,31 @@ internal fun ChatConversation(
                 enter = if (motion) fadeIn(tween(AuroraDuration.Fade)) else EnterTransition.None,
                 exit = if (motion) fadeOut(tween(AuroraDuration.Fade)) else ExitTransition.None
             ) {
+                val offlineShape = RoundedCornerShape(18.dp)
                 CompactGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    shape = offlineShape,
                     color = MaterialTheme.colorScheme.errorContainer,
+                    borderOverride = MaterialTheme.colorScheme.error.copy(alpha = .25f),
                     tonalElevation = 2.dp
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.CloudOff,
                             contentDescription = "离线",
                             tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "当前离线，仅可查看历史消息",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -773,25 +782,47 @@ internal fun ChatConversation(
                 LazyColumn(
                     state = listState,
                     modifier = conversationArea,
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = 10.dp),
                     reverseLayout = true
                 ) {
                     if (typingItem) {
                         item(contentType = "typing") { TypingIndicator() }
                     }
+                    if (latest == null && stream == null && !isLoading && !typingItem && !editing &&
+                        !isOffline && !drafting && portrait?.album?.visible != true && userId != null) {
+                        item(contentType = "greeting") {
+                            Column(Modifier.fillParentMaxSize().padding(horizontal = 24.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                CompanionAvatar(avatarUrl = avatar.avatarUrl, emoji = avatar.emoji, size = 76.dp)
+                                Spacer(Modifier.height(16.dp))
+                                Text("和${name}打个招呼吧", style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onSurface, maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
                     // A trace identifies a retrieval, not a message or a count of cited memories.
-                    if (onTraceClick != null && !shouldShowTyping && currentTurn?.role == MessageRole.ASSISTANT &&
+                    val traceAction = onTraceClick
+                    if (traceAction != null && !shouldShowTyping && currentTurn?.role == MessageRole.ASSISTANT &&
                         currentTurn.origin == "chat") {
-                        item {
-                            Row(Modifier.padding(start = 16.dp).clip(RoundedCornerShape(20.dp))
-                                .clickable(role = Role.Button, onClick = onTraceClick)
-                                .heightIn(min = 48.dp).padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                Icon(Icons.Default.History, null, Modifier.size(17.dp), tint)
-                                Text("为什么记得？", style = MaterialTheme.typography.labelSmall, color = tint)
-                                Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint)
+                        item(contentType = "trace") {
+                            CompactGlassSurface(
+                                modifier = Modifier.padding(start = 14.dp, top = 2.dp, bottom = 2.dp)
+                                    .heightIn(min = 48.dp),
+                                shape = CircleShape,
+                                onClick = traceAction
+                            ) {
+                                Row(
+                                    modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Icon(Icons.Default.History, null, Modifier.size(16.dp), tint)
+                                    Text("为什么记得？", style = MaterialTheme.typography.labelMedium, color = tint)
+                                    Icon(Icons.Default.ChevronRight, null, Modifier.size(15.dp), tint)
+                                }
                             }
                         }
                     }
@@ -806,19 +837,23 @@ internal fun ChatConversation(
 
                         val showTimeDivider = index == messages.size - 1 ||
                             message.timestamp - messages[messages.size - index - 2].timestamp > 2L * 3_600_000L
-                        val highlight = if (message.id == focusId) Modifier.background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) else Modifier
+                        val highlight = if (message.id == focusId) Modifier
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) else Modifier
                         Column(highlight) {
                             if (showTimeDivider) {
                                 Box(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = remember(message.timestamp) { formatTime(message.timestamp) },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(vertical = 6.dp)
+                                        modifier = Modifier.clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.42f))
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
                                     )
                                 }
                             }
@@ -856,12 +891,13 @@ private fun ChatTopBar(
     onNavigateBack: () -> Unit,
     onMenuClick: () -> Unit,
     onAvatarLongPress: () -> Unit = {},
-    isLoading: Boolean = false,
-    shouldShowTyping: Boolean = false,
+    waiting: Boolean = false,
+    streaming: Boolean = false,
     isOffline: Boolean = false,
     lastMessage: Message?
 ) {
     val visualTheme = LocalVisualTheme.current
+    val tokens = visualTheme.tokens
     val colors = MaterialTheme.colorScheme
     val statusText = if (lastMessage != null) {
         val diff = System.currentTimeMillis() - lastMessage.timestamp
@@ -874,23 +910,24 @@ private fun ChatTopBar(
     } else {
         "等待开始对话"
     }
-    val statusColor = when {
-        isLoading -> visualTheme.tokens.status.warning
-        shouldShowTyping -> visualTheme.tokens.status.success
-        isOffline -> visualTheme.tokens.contentMuted
-        else -> visualTheme.tokens.status.info
-    }
+    // Only real request phases feed the header: first token pending, live stream, or a dropped link.
     val activity = when {
-        isLoading -> "正在思考…"
-        shouldShowTyping -> "正在回复…"
+        streaming -> "正在回复…"
+        waiting -> "正在等待回复…"
         isOffline -> "离线模式"
         else -> statusText
     }
+    val statusColor = when {
+        streaming -> tokens.status.success
+        waiting -> tokens.status.warning
+        isOffline -> tokens.contentMuted
+        else -> tokens.status.info
+    }
+    val statusInk = if (streaming || waiting) statusColor else colors.onSurfaceVariant
     val disclosure = if (expanded) "收起角色状态" else "展开角色状态"
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onNavigateBack) {
-            Icon(Icons.Default.ChevronLeft, if (immersive) "返回消息列表" else "返回", tint = colors.onSurface)
-        }
+        V9PMIconButton(Icons.Default.ChevronLeft, if (immersive) "返回消息列表" else "返回", onNavigateBack,
+            tint = colors.onSurfaceVariant)
         BoxWithConstraints(Modifier.weight(1f)) {
             val em = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.fontSize.toDp() }
             val showAvatar = !immersive && maxWidth >= 70.dp + em * 6
@@ -918,20 +955,24 @@ private fun ChatTopBar(
                             null, Modifier.size(18.dp), colors.onSurfaceVariant)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(6.dp).background(statusColor, CircleShape))
+                        StatusDot(statusColor)
                         Text(if (isLocalModel) "本机对话" else activity, style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            color = statusInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-        IconButton(onClick = onToggleMode) {
-            Icon(if (immersive) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                if (immersive) "退出沉浸模式" else "进入沉浸模式", tint = colors.onSurface)
-        }
-        IconButton(onClick = onMenuClick) {
-            Icon(Icons.Default.MoreHoriz, "菜单", tint = colors.onSurface)
-        }
+        V9PMIconButton(if (immersive) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+            if (immersive) "退出沉浸模式" else "进入沉浸模式", onToggleMode,
+            selected = immersive, iconSize = 24.dp, tint = colors.onSurface)
+        V9PMIconButton(Icons.Default.MoreHoriz, "菜单", onMenuClick, tint = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun StatusDot(color: Color) {
+    Box(Modifier.size(8.dp).background(color.copy(alpha = 0.2f), CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(5.dp).background(color, CircleShape))
     }
 }
 
@@ -964,7 +1005,7 @@ private fun MessageBubble(
     }
     val parsedStreamContent = remember(message.id, streamText) {
         if (!isUser && !streamText.isNullOrBlank()) {
-            MessageContentParser.parse(streamText)
+            MessageContentParser.parseStream(streamText)
         } else {
             null
         }
@@ -988,56 +1029,65 @@ private fun MessageBubble(
         else -> ""
     }
 
+    val tokens = visualTheme.tokens
     val colors = MaterialTheme.colorScheme
-    val inset = if (LocalConfiguration.current.screenWidthDp < 360) 18.dp else 26.dp
+    val configuration = LocalConfiguration.current
+    val compact = configuration.screenWidthDp < 360
+    val inset = if (compact) 14.dp else 22.dp
+    val screenWidth = configuration.screenWidthDp.dp
+    val maxWidth = if (isUser) minOf(520.dp, screenWidth * AuroraChatTokens.MessageWidthFraction)
+        else minOf(520.dp, screenWidth)
+    val userShape = RoundedCornerShape(22.dp, 22.dp, AuroraChatTokens.MessageTailRadius, 22.dp)
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = inset, vertical = if (compact) 6.dp else 8.dp),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Bottom
     ) {
         val userBubble = if (isUser) {
-            Modifier.clip(RoundedCornerShape(22.dp, 22.dp, 5.dp, 22.dp)).materialBacking()
-                .background(visualTheme.tokens.accent.copy(alpha = .09f))
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+            Modifier.clip(userShape).materialBacking()
+                .background(tokens.accent.copy(alpha = if (tokens.backdrop.isDark) .16f else .09f))
+                .border(.5.dp, tokens.accent.copy(alpha = if (tokens.backdrop.isDark) .30f else .18f), userShape)
+                .padding(horizontal = 15.dp, vertical = 11.dp)
         } else Modifier
-        val width = if (isUser) LocalConfiguration.current.screenWidthDp.dp * AuroraChatTokens.MessageWidthFraction else 560.dp
         Column(
-            modifier = Modifier.weight(1f, fill = false).widthIn(max = minOf(560.dp, width))
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = maxWidth)
                 .bubbleLongPress(onLongPress).then(userBubble),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (!isUser) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChatStar(Modifier.size(15.dp), visualTheme.tokens.accent)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(start = 2.dp)) {
+                    ChatStar(Modifier.size(12.dp), tokens.accent)
                     Text(name, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (isUser && !message.imageUrl.isNullOrBlank()) MessageImage(message, motion)
-            if (message.replyToId != null) {
-                Text(quote?.let { "引用 · ${it.content.ifBlank { "图片" }}" } ?: "原消息不可用",
-                    Modifier.clip(RoundedCornerShape(10.dp)).background(colors.onSurface.copy(alpha = 0.06f))
-                        .clickable(enabled = quote != null && onLocate != null) { quote?.let { onLocate?.invoke(it.id) } }
-                        .padding(10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            }
+            if (message.replyToId != null) QuotedMessagePreview(quote = quote, onLocate = onLocate)
             if (isUser) {
                 if (visibleDialogue.isNotBlank()) MarkdownText(text = visibleDialogue, color = colors.onSurface)
             } else {
                 val paragraphs = remember(visibleDialogue) { dialogueBubbles(visibleDialogue) }
-                paragraphs.forEach { paragraph ->
-                    Box(Modifier.clip(RoundedCornerShape(5.dp, 20.dp, 20.dp, 20.dp))
-                        .materialBacking().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        MarkdownText(text = paragraph, color = colors.onSurface)
+                if (paragraphs.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        paragraphs.forEachIndexed { index, paragraph ->
+                            val shape = if (index == 0) RoundedCornerShape(
+                                AuroraChatTokens.MessageTailRadius, 22.dp, 22.dp, 22.dp)
+                            else RoundedCornerShape(22.dp)
+                            Box(Modifier.clip(shape).materialBacking()
+                                .border(.5.dp, tokens.glass.border, shape)
+                                .padding(horizontal = 15.dp, vertical = 11.dp)) {
+                                MarkdownText(text = paragraph, color = colors.onSurface)
+                            }
+                        }
                     }
                 }
             }
-            if (!isUser && !shouldStream && actionText.isNotBlank()) {
-                Text(actionText, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
+            if (!isUser && !shouldStream && actionText.isNotBlank()) ActionCaption(actionText)
             if (message.importance > 80) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Default.Star, "重要", Modifier.size(16.dp), visualTheme.tokens.status.importance)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(start = 2.dp)) {
+                    Icon(Icons.Default.Star, "重要", Modifier.size(15.dp), tokens.status.importance)
                     Text("重要记忆", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 }
             }
@@ -1050,27 +1100,71 @@ private fun MessageBubble(
 }
 
 @Composable
+private fun QuotedMessagePreview(quote: Message?, onLocate: ((String) -> Unit)?) {
+    val colors = MaterialTheme.colorScheme
+    val tokens = LocalVisualTheme.current.tokens
+    val shape = RoundedCornerShape(12.dp)
+    val canLocate = quote != null && onLocate != null
+    val barColor = if (quote != null) tokens.accent.copy(alpha = .8f) else tokens.glass.border
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(colors.onSurface.copy(alpha = 0.05f))
+            .border(.5.dp, tokens.glass.border, shape)
+            .then(if (canLocate) Modifier.clickable(role = Role.Button, onClickLabel = "定位原消息") {
+                quote?.let { onLocate?.invoke(it.id) }
+            } else Modifier)
+            .drawBehind {
+                val x = 2.5.dp.toPx()
+                val inset = 8.dp.toPx()
+                drawLine(barColor, Offset(x, inset), Offset(x, size.height - inset),
+                    strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+            }
+            .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = if (quote != null) "引用" else "原消息不可用",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (quote != null) tokens.accent else colors.onSurfaceVariant
+            )
+            if (quote != null) {
+                Text(
+                    text = quote.content.ifBlank { "图片" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MessageImage(message: Message, motion: Boolean) {
     val context = LocalContext.current
-    Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    val colors = MaterialTheme.colorScheme
+    val tokens = LocalVisualTheme.current.tokens
+    val shape = RoundedCornerShape(14.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         AsyncImage(
             model = remember(context, message.imageUrl, motion) {
                 coil.request.ImageRequest.Builder(context).data(message.imageUrl).crossfade(motion).build()
             },
             contentDescription = "用户发送的图片",
-            modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp).clip(RoundedCornerShape(8.dp)),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 236.dp).clip(shape)
+                .border(.5.dp, tokens.glass.border, shape),
             contentScale = ContentScale.Crop
         )
         val analysis = message.imageAnalysis
         if (!analysis.isNullOrBlank()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top,
+                modifier = Modifier.padding(horizontal = 2.dp)) {
                 Icon(Icons.Default.Visibility, "图片理解", Modifier.size(16.dp).padding(top = 2.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(analysis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    tint = colors.onSurfaceVariant)
+                Text(analysis, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
     }
@@ -1078,24 +1172,44 @@ private fun MessageImage(message: Message, motion: Boolean) {
 
 @Composable
 private fun TypingIndicator() {
-    val tint = LocalVisualTheme.current.tokens.accent
+    val tokens = LocalVisualTheme.current.tokens
+    val colors = MaterialTheme.colorScheme
+    val compact = LocalConfiguration.current.screenWidthDp < 360
+    val inset = if (compact) 14.dp else 22.dp
+    // One restrained wave, only while the first token is actually pending; static under reduced motion.
     val phase = if (auroraMotionEnabled()) {
         rememberInfiniteTransition(label = "typing").animateFloat(
             initialValue = 0f, targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "typingPhase"
         )
     } else null
-    Row(Modifier.padding(horizontal = 26.dp, vertical = 16.dp).semantics { contentDescription = "正在思考" },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ChatStar(Modifier.size(15.dp), tint)
-        repeat(3) { index ->
-            val wave = if (phase == null) Modifier else Modifier.graphicsLayer {
-                val crest = (1f + kotlin.math.sin((phase.value * 2f - index * 0.3f) * Math.PI).toFloat()) / 2f
-                translationY = -3.dp.toPx() * crest
-                alpha = 0.45f + crest * 0.55f
+    val bubbleShape = RoundedCornerShape(AuroraChatTokens.MessageTailRadius, 22.dp, 22.dp, 22.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = inset, vertical = if (compact) 6.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            Modifier.clip(bubbleShape).materialBacking()
+                .border(.5.dp, tokens.glass.border, bubbleShape)
+                .semantics { contentDescription = "正在等待回复" }
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ChatStar(Modifier.size(11.dp), tokens.accent)
+            repeat(3) { index ->
+                val wave = if (phase == null) Modifier else Modifier.graphicsLayer {
+                    val crest = (1f + kotlin.math.sin((phase.value * 2f - index * 0.3f) * Math.PI).toFloat()) / 2f
+                    translationY = -2.5.dp.toPx() * crest
+                    alpha = 0.45f + crest * 0.55f
+                }
+                Box(Modifier.size(5.dp).then(wave)
+                    .background(tokens.accent.copy(alpha = if (phase == null) .55f else 1f), CircleShape))
             }
-            Box(Modifier.size(5.dp).then(wave).background(tint, CircleShape))
         }
+        Text("正在等待回复…", style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1117,24 +1231,29 @@ internal fun ChatInputBar(
     immersive: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
-    val visual = LocalVisualTheme.current
-    val night = visual.tokens.backdrop.isDark
+    val tokens = LocalVisualTheme.current.tokens
     val editing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val canSend = enabled && allowSend && (message.isNotBlank() || selectedImageUri != null)
     var focused by remember { mutableStateOf(false) }
     val lineHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
-    ComposerFrame(focused) {
+    ComposerFrame(focused = focused && enabled, listening = isListening) {
         if (selectedImageUri != null) ImagePreview(imageUri = selectedImageUri, onClear = onClearImage)
+        if (isListening) ListeningStrip(Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             if (showImageButton || showVoiceButton) {
-                Box {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                     var expanded by remember(enabled, showVoiceButton, showImageButton, isListening) { mutableStateOf(false) }
                     if (isListening) {
-                        IconButton(onClick = onVoiceClick) { Icon(Icons.Default.Stop, "停止录音", tint = colors.error) }
+                        StopListeningButton(onClick = onVoiceClick)
                     } else {
-                        IconButton(onClick = { expanded = true }, enabled = enabled) {
-                            Icon(Icons.Default.Add, "更多输入方式")
-                        }
+                        V9PMIconButton(
+                            icon = if (expanded) Icons.Default.Close else Icons.Default.Add,
+                            contentDescription = if (expanded) "收起输入方式" else "更多输入方式",
+                            onClick = { expanded = !expanded },
+                            enabled = enabled,
+                            selected = expanded,
+                            tint = colors.onSurfaceVariant
+                        )
                         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                             if (showImageButton) {
                                 DropdownMenuItem(text = { Text("选择图片") }, leadingIcon = { Icon(Icons.Default.Photo, null) },
@@ -1152,12 +1271,12 @@ internal fun ChatInputBar(
                 value = message,
                 onValueChange = onMessageChange,
                 enabled = enabled,
-                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+                modifier = Modifier.weight(1f).padding(horizontal = 2.dp)
                     .heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
                     .semantics { contentDescription = "输入消息" }
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.onSurface),
+                cursorBrush = SolidColor(tokens.accent),
                 maxLines = when {
                     editing && lineHeight > 38.dp -> 1
                     editing || lineHeight > 38.dp -> 2
@@ -1179,26 +1298,92 @@ internal fun ChatInputBar(
                     }
                 }
             )
-            val send = if (canSend) Modifier.pressableV5(onSend, isNight = night, outlineShape = CircleShape)
-                else Modifier.clickable(enabled = false, role = Role.Button, onClick = onSend)
-            Box(Modifier.size(48.dp).semantics { role = Role.Button }.clip(CircleShape).then(send)
-                .background(colors.onSurface.copy(alpha = if (canSend) 1f else 0.72f)),
-                contentAlignment = Alignment.Center) {
-                Icon(if (isSending && !canSend) Icons.Default.HourglassTop else Icons.Default.ArrowUpward,
-                    contentDescription = if (isSending && !canSend) "正在发送" else "发送",
-                    tint = colors.surface,
-                    modifier = Modifier.size(21.dp))
-            }
+            val sendLabel = if (isSending && !canSend) "正在发送" else "发送"
+            V9PMIconButton(
+                icon = if (isSending && !canSend) Icons.Default.HourglassTop else Icons.Default.ArrowUpward,
+                contentDescription = sendLabel,
+                onClick = onSend,
+                enabled = canSend,
+                selected = canSend,
+                iconSize = 21.dp,
+                tint = colors.primary
+            )
+        }
+    }
+}
+
+/** Floating glass dock: focus brightens the rim and touch light; recording adds a static meter, no extra clocks. */
+@Composable
+private fun ComposerFrame(
+    focused: Boolean,
+    listening: Boolean,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val tokens = LocalVisualTheme.current.tokens
+    val shape = RoundedCornerShape(AuroraChatTokens.DockRadius)
+    val border = when {
+        listening -> tokens.accent.copy(alpha = .74f)
+        focused -> tokens.accent.copy(alpha = .62f)
+        else -> null
+    }
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = AuroraChatTokens.DockMarginHorizontal, vertical = 6.dp),
+        borderOverride = border,
+        enableTouchFeedback = focused && !listening,
+        shape = shape,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+private fun ListeningStrip(modifier: Modifier = Modifier) {
+    val accent = LocalVisualTheme.current.tokens.accent
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ListeningBars(Modifier.width(10.dp).height(12.dp), accent)
+        Text("正在聆听…", style = MaterialTheme.typography.labelMedium, color = colors.onSurface,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private val ListeningBarHeights = listOf(5.dp, 11.dp, 7.dp)
+
+/** Static three-bar voice mark; deliberate so listening feedback never adds a frame clock. */
+@Composable
+private fun ListeningBars(modifier: Modifier, tint: Color) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        ListeningBarHeights.forEach { height ->
+            Box(Modifier.width(2.dp).height(height).background(tint, CircleShape))
         }
     }
 }
 
 @Composable
-private fun ComposerFrame(focused: Boolean, content: @Composable ColumnScope.() -> Unit) {
-    GlassSurface(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(28.dp), contentPadding = PaddingValues(4.dp),
-        borderOverride = if (focused) LocalVisualTheme.current.tokens.accent else null) {
-        Column(content = content)
+private fun StopListeningButton(onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier.size(48.dp)
+            .pressableV5(onClick, isNight = LocalVisualTheme.current.tokens.backdrop.isDark, outlineShape = CircleShape)
+            .semantics {
+                contentDescription = "停止录音"
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier.size(48.dp).background(colors.errorContainer, CircleShape)
+                .border(.5.dp, colors.error.copy(alpha = .35f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Stop, null, Modifier.size(18.dp), colors.onErrorContainer)
+        }
     }
 }
 
@@ -1221,42 +1406,43 @@ private fun MessageActionsMenu(
     onAddTag: () -> Unit,
     onShare: () -> Unit
 ) {
-    val night = LocalVisualTheme.current.tokens.backdrop.isDark
-    val colors = if (night) AuroraNight else AuroraDay
+    val colors = MaterialTheme.colorScheme
+    val ink = colors.onSurface
+    val inkMuted = colors.onSurfaceVariant
 
     V9PMDialogSurface(onDismissRequest = onDismiss, modifier = Modifier.widthIn(max = 360.dp)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp)) {
             Text("消息操作", modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                color = colors.ink, style = MaterialTheme.typography.titleMedium)
+                color = ink, style = MaterialTheme.typography.titleMedium)
             Text(remember(message.timestamp) { formatTime(message.timestamp) }, Modifier.padding(horizontal = 14.dp),
-                color = colors.inkMuted, style = MaterialTheme.typography.labelSmall)
-            PopupActionRow(Icons.Default.Reply, "引用回复", onReply, colors.ink)
+                color = inkMuted, style = MaterialTheme.typography.labelSmall)
+            PopupActionRow(Icons.Default.Reply, "引用回复", onReply, ink)
             if (message.role == MessageRole.ASSISTANT && message.content.isNotBlank()) {
-                PopupActionRow(Icons.Default.VolumeUp, "朗读消息", onPlay, colors.ink)
+                PopupActionRow(Icons.Default.VolumeUp, "朗读消息", onPlay, ink)
             }
             if (canRevise && message.origin == "chat") {
-                if (message.role == MessageRole.USER) PopupActionRow(Icons.Default.Edit, "编辑并重新发送", onEdit, colors.ink)
-                else PopupActionRow(Icons.Default.Refresh, "重新生成", onGenerate, colors.ink)
-                PopupActionRow(Icons.Default.AccountTree, "切换分支", onBranches, colors.ink)
+                if (message.role == MessageRole.USER) PopupActionRow(Icons.Default.Edit, "编辑并重新发送", onEdit, ink)
+                else PopupActionRow(Icons.Default.Refresh, "重新生成", onGenerate, ink)
+                PopupActionRow(Icons.Default.AccountTree, "切换分支", onBranches, ink)
             }
-            PopupActionRow(Icons.Default.ContentCopy, "复制消息", onCopy, colors.ink)
+            PopupActionRow(Icons.Default.ContentCopy, "复制消息", onCopy, ink)
             PopupActionRow(
                 if (message.isFavorited) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                 if (message.isFavorited) "取消收藏" else "收藏消息",
                 onToggleFavorite,
-                if (message.isFavorited) MaterialTheme.colorScheme.error else colors.ink,
+                if (message.isFavorited) colors.error else ink,
             )
             if (message.role == MessageRole.USER && message.origin == "chat" && message.content.isNotBlank()) {
-                PopupActionRow(Icons.Default.Inbox, "整理为记忆", onProposeMemory, colors.ink)
+                PopupActionRow(Icons.Default.Inbox, "整理为记忆", onProposeMemory, ink)
             }
             if (message.importance < 90) {
                 PopupActionRow(Icons.Default.Star, "标记为重要", onMarkImportant, LocalVisualTheme.current.tokens.status.importance)
             }
-            PopupActionRow(Icons.Default.Label, "添加标签", onAddTag, colors.ink)
-            PopupActionRow(Icons.Default.Share, "分享消息", onShare, colors.ink)
-            if (canRevise) PopupActionRow(Icons.Default.Delete, "删除消息", onDelete, MaterialTheme.colorScheme.error)
+            PopupActionRow(Icons.Default.Label, "添加标签", onAddTag, ink)
+            PopupActionRow(Icons.Default.Share, "分享消息", onShare, ink)
+            if (canRevise) PopupActionRow(Icons.Default.Delete, "删除消息", onDelete, colors.error)
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text("取消", color = colors.inkMuted)
+                Text("取消", color = inkMuted)
             }
         }
     }
@@ -1283,9 +1469,13 @@ private fun PopupActionRow(
     }
 }
 
-/**
- * 功能菜单：记忆树 / 数据统计 / 数据管理 / 收藏夹
- */
+@Composable
+private fun ChatMenuHeading(label: String) {
+    Text(label, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { heading() },
+        style = MaterialTheme.typography.labelMedium, color = LocalVisualTheme.current.tokens.accent,
+        fontWeight = FontWeight.SemiBold)
+}
+
 @Composable
 private fun FunctionMenu(
     onOpenModels: () -> Unit,
@@ -1302,17 +1492,17 @@ private fun FunctionMenu(
     onDataClick: () -> Unit,
     onFavoritesClick: () -> Unit
 ) {
-    val night = LocalVisualTheme.current.tokens.backdrop.isDark
-    val colors = if (night) AuroraNight else AuroraDay
+    val ink = MaterialTheme.colorScheme.onSurface
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clickable(onClick = onDismiss),
+            .clickable(onClickLabel = "关闭菜单", onClick = onDismiss),
         contentAlignment = Alignment.TopEnd
     ) {
         GlassSurface(
             modifier = Modifier
-                .safeDrawingPadding().padding(top = ChatStatusBarSpace + 56.dp, end = 12.dp, bottom = 8.dp)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .padding(top = ChatStatusBarSpace + 56.dp, end = 14.dp, bottom = 8.dp)
                 .widthIn(min = 210.dp, max = 280.dp),
             shape = smoothCorner(28.dp),
             contentPadding = PaddingValues(0.dp),
@@ -1320,25 +1510,21 @@ private fun FunctionMenu(
             enableTouchFeedback = false
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 10.dp)) {
-                Text(
-                    "去看看",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = colors.inkMuted,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                PopupActionRow(Icons.Default.Search, "搜索聊天记录", onSearchClick, colors.ink)
-                PopupActionRow(Icons.Default.Download, "本地模型推荐与下载", onOpenModels, colors.ink)
-                PopupActionRow(Icons.Default.Call, "语音通话", onCall, colors.ink)
-                PopupActionRow(Icons.Default.RecordVoiceOver, "角色声音", onVoice, colors.ink)
+                ChatMenuHeading("对话与记忆")
+                PopupActionRow(Icons.Default.Search, "搜索聊天记录", onSearchClick, ink)
+                PopupActionRow(Icons.Default.Favorite, "收藏夹", onFavoritesClick, ink)
+                PopupActionRow(Icons.Default.Inbox, "要记住吗？", onReview, ink)
+                PopupActionRow(Icons.Default.AccountTree, "管理记忆", onMemoryClick, ink)
+                if (onTraceClick != null) PopupActionRow(Icons.Default.History, "为什么记得？", onTraceClick, ink)
+                ChatMenuHeading("语音")
+                PopupActionRow(Icons.Default.Call, "语音通话", onCall, ink)
+                PopupActionRow(Icons.Default.RecordVoiceOver, "角色声音", onVoice, ink)
                 PopupActionRow(if (autoPlay) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                    if (autoPlay) "关闭自动朗读" else "本次聊天自动朗读", onToggleAutoPlay, colors.ink)
-                PopupActionRow(Icons.Default.Inbox, "要记住吗？", onReview, colors.ink)
-                PopupActionRow(Icons.Default.AccountTree, "管理记忆", onMemoryClick, colors.ink)
-                if (onTraceClick != null) PopupActionRow(Icons.Default.History, "为什么记得？", onTraceClick, colors.ink)
-                PopupActionRow(Icons.Default.Favorite, "收藏夹", onFavoritesClick, colors.ink)
-                PopupActionRow(Icons.Default.BarChart, "数据统计", onStatsClick, colors.ink)
-                PopupActionRow(Icons.Default.Storage, "数据管理", onDataClick, colors.ink)
+                    if (autoPlay) "关闭自动朗读" else "本次聊天自动朗读", onToggleAutoPlay, ink)
+                ChatMenuHeading("模型与数据")
+                PopupActionRow(Icons.Default.Download, "本地模型推荐与下载", onOpenModels, ink)
+                PopupActionRow(Icons.Default.BarChart, "数据统计", onStatsClick, ink)
+                PopupActionRow(Icons.Default.Storage, "数据管理", onDataClick, ink)
             }
         }
     }
@@ -1365,11 +1551,20 @@ private fun ImagePreview(
     imageUri: Uri,
     onClear: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        AsyncImage(model = imageUri, contentDescription = "图片预览",
-            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
-        Column(Modifier.weight(1f)) {
+    val tokens = LocalVisualTheme.current.tokens
+    Row(
+        Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        AsyncImage(
+            model = imageUri,
+            contentDescription = "图片预览",
+            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                .border(.5.dp, tokens.glass.border, RoundedCornerShape(12.dp)),
+            contentScale = ContentScale.Crop
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("已选择图片", style = MaterialTheme.typography.labelLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("将通过视觉模型理解图片内容", style = MaterialTheme.typography.bodySmall,
