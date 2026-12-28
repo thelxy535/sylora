@@ -32,14 +32,11 @@ class EncryptionHelper @Inject constructor() {
         private const val GCM_TAG_LENGTH = 128
     }
 
-    private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply {
-        load(null)
-    }
-
-    init {
-        // 确保密钥存在
-        if (!keyStore.containsAlias(KEYSTORE_ALIAS)) {
-            generateKey()
+    // Initialize inside the guarded operation, not during injection. A failed lazy init can retry.
+    private val keyStore: KeyStore by lazy {
+        KeyStore.getInstance(ANDROID_KEYSTORE).apply {
+            load(null)
+            if (!containsAlias(KEYSTORE_ALIAS)) generateKey()
         }
     }
 
@@ -47,30 +44,23 @@ class EncryptionHelper @Inject constructor() {
      * 生成加密密钥
      */
     private fun generateKey() {
-        try {
-            val keyGenerator = KeyGenerator.getInstance(
-                KeyProperties.KEY_ALGORITHM_AES,
-                ANDROID_KEYSTORE
-            )
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            ANDROID_KEYSTORE
+        )
 
-            val keyGenParameterSpec = KeyGenParameterSpec.Builder(
-                KEYSTORE_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setRandomizedEncryptionRequired(true)  // 确保每次加密使用随机 IV
-                .build()
+        val keyGenParameterSpec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)  // 确保每次加密使用随机 IV
+            .build()
 
-            keyGenerator.init(keyGenParameterSpec)
-            keyGenerator.generateKey()
-
-            Logger.d("EncryptionHelper", "【加密】密钥生成成功")
-        } catch (e: Exception) {
-            Logger.e("EncryptionHelper", "密钥生成失败", e)
-            throw e
-        }
+        keyGenerator.init(keyGenParameterSpec)
+        keyGenerator.generateKey()
     }
 
     /**
@@ -105,8 +95,8 @@ class EncryptionHelper @Inject constructor() {
             val result = Base64.encodeToString(combined, Base64.NO_WRAP)
             Logger.d("EncryptionHelper", "【加密】加密成功，长度: ${result.length}")
             result
-        } catch (e: Exception) {
-            Logger.e("EncryptionHelper", "加密失败", e)
+        } catch (_: Exception) {
+            Logger.e("EncryptionHelper", "加密失败")
             null
         }
     }
@@ -141,8 +131,8 @@ class EncryptionHelper @Inject constructor() {
 
             Logger.d("EncryptionHelper", "【解密】解密成功")
             result
-        } catch (e: Exception) {
-            Logger.e("EncryptionHelper", "解密失败", e)
+        } catch (_: Exception) {
+            Logger.e("EncryptionHelper", "解密失败")
             null
         }
     }
@@ -156,8 +146,8 @@ class EncryptionHelper @Inject constructor() {
                 generateKey()
                 true
             }
-        } catch (e: Exception) {
-            Logger.e("EncryptionHelper", "加密不可用", e)
+        } catch (_: Exception) {
+            Logger.e("EncryptionHelper", "加密不可用")
             false
         }
     }

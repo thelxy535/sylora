@@ -156,34 +156,35 @@ private fun EndocrineSection(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("生殖内分泌 · 私密", Modifier.semantics { heading() }, style = type.titleMedium, color = colors.primary)
         val state = panel?.getOrNull()
+        // Compose compiler 1.5.4 emits an extra endReplaceableGroup for return@Column here.
         if (state == null) {
             Text(if (panel == null) "正在读取私密设置…" else "读取失败，请收起后重新展开。",
                 style = type.bodyMedium, color = colors.onSurfaceVariant)
-            return@Column
-        }
-        Text("模式、起始日期和恢复记录仅保存在本机，只用于当前账号下的这个角色。收起会保留这些数据，选择「关闭」会一并清除。",
-            style = type.bodyMedium, color = colors.onSurface)
-        Column(Modifier.fillMaxWidth().selectableGroup()) {
-            EndocrineMode.entries.forEach { mode ->
-                val selected = mode == state.mode
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, role = Role.RadioButton) {
-                    if (!selected) onMode(mode)
-                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    RadioButton(selected = selected, onClick = null)
-                    Text(when (mode) {
-                        EndocrineMode.OFF -> "关闭"
-                        EndocrineMode.CYCLIC -> "周期模式（雌二醇、孕酮、LH、FSH）"
-                        EndocrineMode.DIURNAL -> "昼夜节律模式（睾酮）"
-                    }, style = type.bodyLarge, color = colors.onSurface)
+        } else {
+            Text("模式、起始日期和恢复记录仅保存在本机，只用于当前账号下的这个角色。收起会保留这些数据，选择「关闭」会一并清除。",
+                style = type.bodyMedium, color = colors.onSurface)
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                EndocrineMode.entries.forEach { mode ->
+                    val selected = mode == state.mode
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, role = Role.RadioButton) {
+                        if (!selected) onMode(mode)
+                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RadioButton(selected = selected, onClick = null)
+                        Text(when (mode) {
+                            EndocrineMode.OFF -> "关闭"
+                            EndocrineMode.CYCLIC -> "周期模式（雌二醇、孕酮、LH、FSH）"
+                            EndocrineMode.DIURNAL -> "昼夜节律模式（睾酮）"
+                        }, style = type.bodyLarge, color = colors.onSurface)
+                    }
                 }
             }
-        }
-        Text("0–100 仅表示角色模拟强度，不用于医学诊断，也不能据此推断意愿或生育状态。",
-            style = type.bodySmall, color = colors.onSurfaceVariant)
-        if (state.mode != EndocrineMode.OFF) {
-            RecoveryActions(state, onRecoveryRecord)
-            if (state.metrics.isEmpty()) Text("暂无模拟指标", style = type.bodyMedium, color = colors.onSurfaceVariant)
-            state.metrics.forEach { BodyMetricRow(it) }
+            Text("0–100 仅表示角色模拟强度，不用于医学诊断，也不能据此推断意愿或生育状态。",
+                style = type.bodySmall, color = colors.onSurfaceVariant)
+            if (state.mode != EndocrineMode.OFF) {
+                RecoveryActions(state, onRecoveryRecord)
+                if (state.metrics.isEmpty()) Text("暂无模拟指标", style = type.bodyMedium, color = colors.onSurfaceVariant)
+                state.metrics.forEach { BodyMetricRow(it) }
+            }
         }
     }
 }

@@ -17,7 +17,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.companion.cc.ui.theme.LocalVisualTheme
 import com.companion.cc.ui.theme.VisualChartColors
-import kotlin.math.max
+
+@Composable
+private fun StatisticsChart(
+    title: String,
+    isEmpty: Boolean,
+    modifier: Modifier,
+    content: @Composable () -> Unit
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        if (isEmpty) {
+            Text(
+                text = "暂无数据",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            content()
+        }
+    }
+}
 
 /**
  * 消息趋势折线图
@@ -42,24 +67,7 @@ fun MessageTrendChart(
         label = "chart_animation"
     )
 
-    Column(modifier = modifier) {
-        // 标题
-        Text(
-            text = "消息趋势",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
-
-        if (dailyData.isEmpty()) {
-            Text(
-                text = "暂无数据",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            return@Column
-        }
-
+    StatisticsChart("消息趋势", dailyData.isEmpty(), modifier) {
         // 图表
         Canvas(
             modifier = Modifier
@@ -140,19 +148,17 @@ fun MessageTrendChart(
             modifier = Modifier.padding(top = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (dailyData.isNotEmpty()) {
-                Text(
-                    text = dailyData.first().date,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = dailyData.last().date,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = dailyData.first().date,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = dailyData.last().date,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -179,24 +185,7 @@ fun EmotionPieChart(
         label = "pie_animation"
     )
 
-    Column(modifier = modifier) {
-        // 标题
-        Text(
-            text = "情感分布",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
-
-        if (emotionData.isEmpty()) {
-            Text(
-                text = "暂无数据",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            return@Column
-        }
-
+    StatisticsChart("情感分布", emotionData.isEmpty(), modifier) {
         Row(modifier = Modifier.fillMaxWidth()) {
             // 饼图
             Canvas(

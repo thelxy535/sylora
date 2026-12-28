@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.mock
@@ -18,6 +19,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class CloudConfigTest {
+    @Test fun unavailableAndroidKeystoreDoesNotCrashInjectionOrAllowPlaintextStorage() = runTest {
+        // Only exercise the provider-less JVM; never touch a device's keystore.
+        assumeTrue(java.security.Security.getProviders("KeyStore.AndroidKeyStore").isNullOrEmpty())
+        val encryption = EncryptionHelper()
+        val settings = SettingsManager(RuntimeEnvironment.getApplication(), encryption, Lazy { mock() }, Lazy { mock() })
+        val cloud = runCatching { settings.saveCloudConfig("fixture", "https://example.org/v1", "model") }
+        val vision = runCatching { settings.saveVisionApiKey("fixture") }
+        assertTrue(cloud.exceptionOrNull() is IllegalStateException)
+        assertTrue(vision.exceptionOrNull() is IllegalStateException)
+    }
+
     @Test fun unmarkedKeystoreValuesAreStillReadableButDamagedEnvelopesAreNotPlaintext() {
         val encryption = mock<EncryptionHelper>()
         val settings = SettingsManager(RuntimeEnvironment.getApplication(), encryption, Lazy { mock() }, Lazy { mock() })

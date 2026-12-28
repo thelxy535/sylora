@@ -13,6 +13,7 @@ import com.companion.cc.domain.usecase.StreamSendMessageUseCase
 import com.companion.cc.data.theme.VisualCustomizationManager
 import com.companion.cc.domain.manager.AIProviderManager
 import com.companion.cc.domain.repository.LocalModelRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,7 @@ import org.junit.Assert.assertEquals
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -85,6 +87,54 @@ class SettingsLocalModeTest {
         val models = mock<LocalModelRepository>()
         whenever(models.observeModels()).thenReturn(flowOf(emptyList()))
         return SettingsViewModel(settings, models, providers, chat, hosted, visuals, mock())
+    }
+
+    @Test fun `provider type failure keeps previous models and permits a safe retry`() = runTest(main.dispatcher) {
+        val providers = mock<AIProviderManager>()
+        whenever(providers.getCurrentConfig()).thenReturn(ProviderConfig(AIProvider.CUSTOM, "a", listOf("a")))
+        whenever(providers.detectAndConfigureProvider(any(), any()))
+            .thenThrow(ClassCastException("sensitive provider details"))
+            .thenReturn(ProviderConfig(AIProvider.CUSTOM, "b", listOf("b")))
+        val vm = createViewModel(MutableStateFlow(null), providers)
+        try {
+            vm.loadCloudModels()
+            vm.validateAndConfigureApiKey("fixture", "https://example.org/v1")
+            runCurrent()
+            val failure = requireNotNull(vm.validationMessage.value)
+            assertFalse(failure.success)
+            assertFalse(failure.text.contains("sensitive"))
+            assertFalse(vm.isValidating.value)
+            assertEquals(listOf("a"), vm.availableModels.value)
+
+            vm.validateAndConfigureApiKey("fixture", "https://example.org/v1")
+            runCurrent()
+            assertTrue(requireNotNull(vm.validationMessage.value).success)
+            assertEquals(listOf("b"), vm.availableModels.value)
+        } finally { vm.viewModelScope.cancel() }
+    }
+
+    @Test fun `cancelled key validation is not reported as a provider failure`() = runTest(main.dispatcher) {
+        val providers = mock<AIProviderManager>()
+        whenever(providers.detectAndConfigureProvider(any(), any())).thenThrow(CancellationException("cancelled"))
+        val vm = createViewModel(MutableStateFlow(null), providers)
+        try {
+            vm.validateAndConfigureApiKey("fixture", "https://example.org/v1")
+            runCurrent()
+            assertFalse(vm.isValidating.value)
+            assertNull(vm.validationMessage.value)
+        } finally { vm.viewModelScope.cancel() }
+    }
+
+    @Test fun `vision key storage failure does not expose exception details`() = runTest(main.dispatcher) {
+        val settings = mock<SettingsManager>()
+        whenever(settings.saveVisionApiKey(any())).thenThrow(SecurityException("sensitive storage details"))
+        val vm = createViewModel(MutableStateFlow(null), mock(), settings)
+        try {
+            vm.saveVisionApiKey("fixture")
+            runCurrent()
+            verify(settings).saveVisionApiKey("fixture")
+            assertFalse(requireNotNull(vm.selfHostedVisionMessage.value).contains("sensitive"))
+        } finally { vm.viewModelScope.cancel() }
     }
 
     @Test fun `stored vision key remains visible until removed and unpair never selects Gemini`() = runTest(main.dispatcher) {

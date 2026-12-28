@@ -47,6 +47,11 @@
 -keepclassmembers,allowshrinking,allowobfuscation interface * {
     @retrofit2.http.* <methods>;
 }
+# Retrofit 2.9 reads Continuation<? super Response<T>> via reflection for
+# suspend endpoints (including /models). In R8 full mode Signature alone
+# does not preserve the type arguments of unkept generic declarations.
+-keep,allowoptimization,allowobfuscation,allowshrinking interface kotlin.coroutines.Continuation
+-keep,allowoptimization,allowobfuscation,allowshrinking class retrofit2.Response
 -dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
 -dontwarn javax.annotation.**
 -dontwarn kotlin.Unit

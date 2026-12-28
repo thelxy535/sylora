@@ -373,6 +373,9 @@ class SettingsViewModel @Inject constructor(
             onError("请检查 API Key 和 HTTPS 服务地址，不要附带查询参数。")
         } catch (_: IllegalStateException) {
             onError("未能获取有效结果或安全保存设置，请检查接口、模型和设备密钥服务。")
+        } catch (_: RuntimeException) {
+            // Retrofit can fail while resolving suspend method types, before any HTTP response.
+            onError("云端配置处理失败，请重试。若问题持续，请检查应用更新。")
         }
     }
 
@@ -443,7 +446,7 @@ class SettingsViewModel @Inject constructor(
                 throw cancelled
             } catch (_: IOException) {
                 _selfHostedVisionMessage.value = "无法保存图片理解设置，请检查设备存储。"
-            } catch (_: IllegalStateException) {
+            } catch (_: RuntimeException) {
                 _selfHostedVisionMessage.value = "无法安全保存图片理解设置，请重试。"
             }
         }
