@@ -1,59 +1,29 @@
-# 版本管理
+# 版本管理与发布检查表
 
-## 当前版本
+| 要确认什么 | 以哪里为准 |
+| --- | --- |
+| 源码计划构建的版本号 | [`appVersionName`](app/build.gradle.kts)；Android `versionCode` 由它推导 |
+| 用户可见的版本变化 | [更新日志](CHANGELOG.md)：先记「尚未发布」，发版时转入对应版本 |
+| 已公开的安装包、校验值和发布状态 | [GitHub Releases](https://github.com/thelxy535/sylora/releases) 对应标签及附件 |
+| 项目简介与安装入口 | [仓库首页](README.md)：使用固定的 Releases 入口，不逐版维护版本号或 APK 直链 |
 
-- `versionName`: `0.1.1-beta.1`（`app/build.gradle.kts` 里的 `appVersionName`，唯一来源）
-- `versionCode`: 由 `versionName` 推导，`0.1.1` → `101`（`major*10000 + minor*100 + patch`）
-- application id：`com.companion.cc`
-- Debug application id：`com.companion.cc.debug`
+## 版本、标签和覆盖升级
 
-## 版本规则
-
-`versionName` 使用 `X.Y.Z`，开发验证版本可追加 `-vN` 或 `-beta.N`。不要再手写 `versionCode`：
-它从 `versionName` 推导，这样覆盖安装不会因为忘记加一而被系统拒绝。CI 会用 `aapt` 断言 APK 里的
-`versionCode`/`versionName` 与 `appVersionName` 一致，两者不会漂移。
-
-- Major：架构或产品方向变化
-- Minor：新增完整功能
-- Patch：兼容性、稳定性或错误修复
-- 后缀：尚未作为正式版本发布的开发构建
-
-## 标签规则
-
-应用内更新（`AppRelease.compatibleUpdate`）只认 `tag == "v${versionName}"` 且 `!debuggable` 的
-Release。所以要发一个能被旧版自动识别、能原地覆盖升级的包，标签必须正好是 `v0.1.1-beta.1`。
-`preview-*` 标签仍会触发 CI，但 `ref` 归一化后会写出同样一致的版本号；应用内更新只认 `v*` 拼写。
-
-从 `0.0.97-beta.1` 起包名与签名密钥固定，`versionCode` 严格递增，因此**此后每一版都能直接覆盖安装**，
-不需要卸载，本地数据库通过 Room 迁移保留。
+- `appVersionName` 使用 `X.Y.Z`；测试版可加 `-alpha.N`、`-beta.N` 或 `-rc.N`。主版本用于重大变化，次版本用于新增功能，修订版本用于兼容性与修复。
+- `versionCode = X × 10000 + Y × 100 + Z`，不手填。仅修改测试版后缀不会提高 `versionCode`。如果希望应用内更新识别为新版，必须保证 **`versionCode` 高于上一份公开包**。
+- 用 `v<appVersionName>` 作为公开版本标签，构建与发布提交应一致。历史 `preview-*` 标签也能触发工作流，但不被应用内更新识别。带预发布后缀的版本在 GitHub 标记为 **Pre-release**。
+- 签名包 ID 为 `com.companion.cc`，Debug 包为 `com.companion.cc.debug`。后续签名包请继续用同一发行证书；不要用 Debug 包替代签名包。升级前建议备份，迁移步骤见[使用指南](docs/USER_GUIDE.md#安装升级与迁移)。
 
 ## 发布前检查
 
-1. 更新 `app/build.gradle.kts` 中的 `appVersionName`（`versionCode` 会跟着推导，不要手写）。
-2. 检查 Room schema 和 migration 是否完整：`app/schemas/` 里要有当前 `APP_DATABASE_VERSION` 对应的
-   JSON，且该迁移必须在 `AppDatabaseMigrations.kt` 的 `Migration(v, v+1)` 和 `AppDatabase.kt` 的
-   `APP_MIGRATION_v_v+1` 两处同时注册（CI 会校验全链 13→当前版本）。
-3. 运行 `testDebugUnitTest`、`lintDebug` 和 `assembleDebug`。
-4. 在模拟器完成聊天、角色、记忆、导入导出和通知入口回归。
-5. 真机只做系统行为最终确认，重点是「上一版 → 本版」的覆盖安装后数据是否完整。
-6. 确认提交中没有 API Key、数据库、日志、截图和 APK。
-7. 打标签推送：`git tag v0.1.1-beta.1 && git push origin v0.1.1-beta.1`，等 `release` job 产出
-   `-android-release.apk`（不是 debug）。
-8. 下载发布出来的 APK 复核：包名、`versionCode`、签名证书 SHA-256（应与 `SYLORA_CERT_SHA256` 一致）、
-   本次新增的资源是否存在。
+1. **整理变更。** 用户可见的变化先加入[「尚未发布」](CHANGELOG.md#尚未发布)。用「新增／改进／修复／升级须知」分组，写清过去怎样、现在怎样、从哪里进入；空分组省略。测试通过不等于已经发布。
+2. **确定本次范围。** 修改 `appVersionName`，核对推导出的 `versionCode`。把本版实际交付的条目移到「已发布」顶部（标题 `### X.Y.Z[-beta.N]（versionCode: …）`），补发行链接；未交付的内容留在「尚未发布」。用[发行说明模板](docs/RELEASE_NOTES_TEMPLATE.md)准备一份面向用户的摘要。
+3. **验证构建和迁移。** 运行 `:app:testDebugUnitTest`、`:app:lintDebug`、`:app:assembleDebug`，按[测试指南](TESTING_GUIDE.md)回归本版涉及的页面与设备行为。若修改数据库，提交相应 Room schema、迁移代码及注册，并验证上一公开版覆盖安装后本地数据完整。未做的验证不写成已通过。
+4. **检查签名配置和提交。** Actions 需要 `SYLORA_KEYSTORE_BASE64`、`SYLORA_STORE_PASSWORD`、`SYLORA_KEY_ALIAS`、`SYLORA_KEY_PASSWORD` 四个 Secrets，以及变量 `SYLORA_CERT_SHA256`（证书 SHA-256，64 位十六进制，不带冒号）。保留离线签名备份。确认没有提交密钥、数据库、日志、本地 APK 或其他无关产物。
+5. **发布标签并确认产物。** 在实际通过验证的提交上创建 `v<appVersionName>` 标签并推送；等待 [Android 工作流](https://github.com/thelxy535/sylora/actions/workflows/android.yml)发布 `-android-release.apk` 和同名 `.sha256`，不要把自动生成的提交列表当成发行说明。
 
-## 发版后需要同步的文档
+## 发布后复核
 
-版本号散落在多处，漏一处就会出现「README 写着旧版本」的情况。打标签后按这张表过一遍：
-
-| 文件 | 需要更新的位置 |
-| --- | --- |
-| `README.md` | 顶部下载按钮的超链接与文字、`## 下载与安装` 里的直链与「版本说明」链接、表格里的 `versionCode`、`**本版新增（X.Y.Z）**` 一段 |
-| `CHANGELOG.md` | 顶部新增一节，标题写成 `## 0.1.1-beta.1（versionCode: 101）` |
-| `VERSION_MANAGEMENT.md` | 本文档「当前版本」两行，以及「标签规则」里举例的版本号 |
-| GitHub Release | 标题与说明，`prerelease` 由工作流按标签里的 `-` 自动判断 |
-
-不需要手改的地方：README 顶部的 `release` 徽章读取 GitHub 最新发布，会自动跟随；
-`versionCode` 与 APK 内的版本号由 CI 断言，源码与产物不会脱节。
-
-具体变化记录在 [CHANGELOG.md](CHANGELOG.md)。
+- 在 GitHub Release 补上本版用户说明；确认标题、Pre-release 标记和版本号正确。
+- 从公开发行页重新下载 APK 和 `.sha256`，验证摘要、包名、版本号、签名及本次新增内容；检查更新日志中的发行链接。首页仍指向固定入口，仅在长期产品描述或系统要求变化时更新。
+- **原则上发新版，不用旧标签冒充新构建。** 若必须同版本补包，不移动旧标签；在该版本的更新日志和发行页保留首发记录，另注明替换日期、变化、构建来源提交和新的校验值。应用内更新不会识别相同 `versionCode` 的附件，需明确告知已装同版的用户如何手动升级。

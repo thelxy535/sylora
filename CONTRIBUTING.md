@@ -20,7 +20,7 @@
 
 - PR 描述应包含用户可见的变化、所做验证及未覆盖的平台。合入 `main` 前确认差异不含无关文件。
 - PR 和推送到 `main` 会触发 Android 构建。需要模拟器时，在 Actions 手动运行 Android 工作流并选定目标分支；普通分支推送不触发这一步。
-- 按[版本管理](VERSION_MANAGEMENT.md)区分 `preview-*` 体验版与 `v*` 签名版。确认发布标签指向实际构建的提交，重新下载 APK 核对 SHA-256，再按[发版后需要同步的文档](VERSION_MANAGEMENT.md#发版后需要同步的文档)更新首页安装链接与 CHANGELOG。
+- 用户可见的改动先记入[尚未发布](CHANGELOG.md#尚未发布)，注明变化、使用入口和限制。发版时按[版本管理](VERSION_MANAGEMENT.md)转入对应版本，并用[发行说明模板](docs/RELEASE_NOTES_TEMPLATE.md)整理 GitHub Release；首页下载入口无需逐版修改。
 
 ## 不要提交
 
