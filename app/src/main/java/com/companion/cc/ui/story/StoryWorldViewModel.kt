@@ -1,0 +1,241 @@
+package com.companion.cc.ui.story
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.story.StoryWorldStore
+import com.companion.cc.domain.character.CharacterCatalog
+import com.companion.cc.domain.identity.CurrentUserProvider
+import com.companion.cc.domain.inference.TextGenerationRouter
+import com.companion.cc.domain.manager.ApiParameters
+import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.domain.story.StoryAction
+import com.companion.cc.domain.story.StoryActor
+import com.companion.cc.domain.story.StoryLimits
+import com.companion.cc.domain.story.StoryNarration
+import com.companion.cc.domain.story.StoryWorld
+import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.UUID
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+internal data class StoryWorldDraft(
+    val title: String = "", val setting: String = "", val opening: String = "",
+    val cast: List<StoryActor> = emptyList(), val protagonistId: String? = null, val playerId: String? = null
+) {
+    fun withCast(next: List<StoryActor>) = copy(cast = next,
+        protagonistId = protagonistId?.takeIf { id -> next.any { it.id == id } } ?: next.firstOrNull()?.id,
+        playerId = playerId?.takeIf { id -> next.any { it.id == id } } ?: next.firstOrNull()?.id)
+}
+
+internal data class StoryWorldUi(
+    val ready: Boolean = false, val worlds: List<StoryWorld> = emptyList(), val characters: List<ChatCharacter> = emptyList(),
+    val selected: String? = null, val draft: StoryWorldDraft? = null, val busy: Boolean = false,
+    val error: String? = null, val usingLocal: Boolean = false, val visit: Long = 0
+) {
+    val world get() = worlds.firstOrNull { it.id == selected }
+}
+
+@HiltViewModel
+internal class StoryWorldViewModel @Inject constructor(
+    private val users: CurrentUserProvider,
+    private val store: StoryWorldStore,
+    private val router: TextGenerationRouter,
+    catalog: CharacterCatalog,
+    settings: SettingsManager
+) : ViewModel() {
+    private val state = MutableStateFlow(StoryWorldUi())
+    val ui = state.asStateFlow()
+    private var owner: String? = null
+    private var operation: Job? = null
+
+    init {
+        viewModelScope.launch {
+            users.userId.distinctUntilChanged().collectLatest { id ->
+                operation?.cancel()
+                owner = id
+                state.value = StoryWorldUi(visit = state.value.visit + 1)
+                combine(store.observe(id), catalog.observeCharacters(), settings.localModelIdFlow) { worlds, characters, model ->
+                    Triple(worlds, characters.filter { it !is ChatCharacter.Custom || it.userId == id }, model != null)
+                }.catch { state.update { it.copy(error = "无法读取故事存档，请返回后重开。存档未被覆盖。") } }
+                    .collect { (worlds, characters, local) ->
+                        state.update { it.copy(ready = true, worlds = worlds, characters = characters, usingLocal = local) }
+                    }
+            }
+        }
+    }
+
+    fun begin() {
+        if (state.value.ready && !state.value.busy) state.update { it.copy(draft = StoryWorldDraft(), error = null) }
+    }
+    fun closeEditor() { if (!state.value.busy) state.update { it.copy(draft = null, error = null) } }
+    fun clearError() { state.update { it.copy(error = null) } }
+    private fun draft(edit: (StoryWorldDraft) -> StoryWorldDraft) {
+        state.update { current -> if (current.busy) current else current.copy(draft = current.draft?.let(edit), error = null) }
+    }
+    fun setTitle(value: String) = draft { it.copy(title = value.take(StoryLimits.TITLE)) }
+    fun setSetting(value: String) = draft { it.copy(setting = value.take(StoryLimits.SETTING)) }
+    fun setOpening(value: String) = draft { it.copy(opening = value.take(StoryLimits.OPENING)) }
+    fun setDraftProtagonist(id: String) = draft { if (it.cast.any { actor -> actor.id == id }) it.copy(protagonistId = id) else it }
+    fun setDraftPlayer(id: String) = draft { if (it.cast.any { actor -> actor.id == id }) it.copy(playerId = id) else it }
+    fun removeActor(id: String) = draft { it.withCast(it.cast.filterNot { actor -> actor.id == id }) }
+
+    fun addExisting(character: ChatCharacter) {
+        val profile = state.value.characters.firstOrNull { it.id == character.id } ?: return
+        val description = listOf(profile.description, (profile as? ChatCharacter.Custom)?.personality.orEmpty())
+            .filter { it.isNotBlank() }.distinct().joinToString("；")
+        val actor = StoryActor(newId(), profile.name.trim().take(StoryLimits.NAME).ifBlank { "未命名角色" },
+            description.take(StoryLimits.ROLE), profile.id)
+        addActor(actor)
+    }
+
+    fun addOriginal(name: String, description: String) {
+        if (name.isBlank()) return
+        addActor(StoryActor(newId(), name.trim().take(StoryLimits.NAME), description.trim().take(StoryLimits.ROLE)))
+    }
+
+    private fun addActor(actor: StoryActor) = draft { d ->
+        if (d.cast.size >= StoryLimits.CAST || (actor.sourceCharacterId != null && d.cast.any { it.sourceCharacterId == actor.sourceCharacterId })) d
+        else d.withCast(d.cast + actor)
+    }
+
+    fun openWorld(id: String?) {
+        if (!state.value.busy && (id == null || state.value.worlds.any { it.id == id })) {
+            state.update { it.copy(selected = id, draft = null, error = null) }
+        }
+    }
+
+    fun saveWorld() {
+        val d = state.value.draft ?: return
+        val protagonist = d.protagonistId ?: return
+        val player = d.playerId ?: return
+        if (d.title.isBlank() || d.setting.isBlank()) return
+        val world = StoryWorld(newId(), d.title.trim(), d.setting.trim(), d.opening.trim(), d.cast,
+            protagonist, player, updatedAt = now())
+        perform { id ->
+            store.create(id, world)
+            ensureOwner(id)
+            state.update { it.copy(worlds = (listOf(world) + it.worlds).distinctBy(StoryWorld::id), selected = world.id, draft = null) }
+        }
+    }
+
+    fun deleteWorld(id: String) = perform { user ->
+        store.delete(user, id)
+        ensureOwner(user)
+        state.update { it.copy(worlds = it.worlds.filterNot { world -> world.id == id }, selected = it.selected.takeUnless { selected -> selected == id }) }
+    }
+
+    fun switchRole(actorId: String) = withWorld { user, world ->
+        reflect(user, store.update(user, world.id) { it.switchRole(actorId, now()) })
+    }
+
+    fun submit(text: String): Boolean {
+        val world = state.value.world ?: return false
+        val action = StoryAction(newId(), world.playerId, text.trim())
+        if (action.text.isEmpty() || action.text.length > StoryLimits.ACTION || world.pending != null) return false
+        if (world.turns.size >= StoryLimits.TURNS) {
+            state.update { it.copy(error = "这部故事已达到存档上限，无法继续添加新回合") }
+            return false
+        }
+        return perform { user ->
+            val staged = try {
+                store.update(user, world.id) { it.stage(action, now()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the UI copy editable if the initial persistent write failed.
+                ensureOwner(user)
+                state.update { it.copy(error = "未能保存行动，请保留文字并重试") }
+                return@perform
+            }
+            reflect(user, staged)
+            generate(user, staged, action)
+        }
+    }
+
+    fun retry() = withWorld { user, world -> world.pending?.let { generate(user, world, it) } }
+
+    fun reviseAndRetry(text: String) = withWorld { user, world ->
+        val pending = world.pending ?: return@withWorld
+        val line = text.trim()
+        if (line == pending.text) {
+            generate(user, world, pending)
+            return@withWorld
+        }
+        val replacement = StoryAction(newId(), pending.actorId, line)
+        val revised = store.update(user, world.id) { it.revisePending(pending, replacement, now()) }
+        reflect(user, revised)
+        generate(user, revised, replacement)
+    }
+
+    fun discardPending() = withWorld { user, world ->
+        val pending = world.pending ?: return@withWorld
+        reflect(user, store.update(user, world.id) {
+            check(it.pending == pending) { "这条待续写行动已经变化" }
+            it.copy(pending = null, updatedAt = now())
+        })
+    }
+
+    fun stop() { operation?.cancel() }
+
+    private suspend fun generate(user: String, world: StoryWorld, action: StoryAction) {
+        ensureOwner(user)
+        val output = router.complete(StoryNarration.messages(world, action),
+            ApiParameters(temperature = 0.72, topP = 0.9, maxTokens = 720, frequencyPenalty = 0.0, presencePenalty = 0.0))
+        ensureOwner(user)
+        val beats = try { StoryNarration.parse(world, output) }
+        catch (_: Exception) { error("模型的续写不符合故事格式或代替了你的角色，已保留行动，请重试") }
+        reflect(user, store.update(user, world.id) { it.finish(action, beats, now()) })
+    }
+
+    private suspend fun ensureOwner(user: String) {
+        currentCoroutineContext().ensureActive()
+        if (owner != user || users.requireUserId() != user) throw CancellationException("Story owner changed")
+        currentCoroutineContext().ensureActive()
+    }
+
+    private suspend fun reflect(user: String, world: StoryWorld) {
+        ensureOwner(user)
+        state.update { current -> current.copy(worlds = (listOf(world) + current.worlds).distinctBy(StoryWorld::id)) }
+    }
+
+    private fun withWorld(block: suspend (String, StoryWorld) -> Unit) {
+        val world = state.value.world ?: return
+        perform { block(it, world) }
+    }
+
+    private fun perform(block: suspend (String) -> Unit): Boolean {
+        val user = owner ?: return false
+        val snapshot = state.value
+        if (!snapshot.ready || snapshot.busy) return false
+        state.update { it.copy(busy = true, error = null) }
+        operation = viewModelScope.launch {
+            try {
+                if (users.requireUserId() == user && state.value.visit == snapshot.visit) block(user)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = if (e is IllegalStateException && e.message?.none { it == '\n' } == true)
+                    e.message?.takeIf { it.length <= 80 && it.firstOrNull()?.let { c -> c in '一'..'龥' } == true } else null
+                state.update { if (it.visit == snapshot.visit) it.copy(error = message ?: "操作没有完成，请检查模型设置或网络后重试") else it }
+            } finally {
+                state.update { if (it.visit == snapshot.visit) it.copy(busy = false) else it }
+            }
+        }
+        return true
+    }
+
+    private fun newId() = UUID.randomUUID().toString()
+    private fun now() = System.currentTimeMillis()
+}

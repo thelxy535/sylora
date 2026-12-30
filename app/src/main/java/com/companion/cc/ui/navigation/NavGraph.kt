@@ -156,6 +156,7 @@ fun NavGraph(
             VisualScene(route = VisualRoute.HOME, modifier = tabModifier) {
                 ImmersiveHomeScreen(
                     onGroups = { navController.navigateSafely(Screen.Groups.route) },
+                    onStoryWorld = { navController.navigateSafely(Screen.StoryWorld.route) },
                     onOpenModels = { navController.openSetup(SetupAction.DOWNLOAD) },
                     onMessageSelected = navController::openMessage,
                     onCompanionSelected = { companionId ->
@@ -181,6 +182,12 @@ fun NavGraph(
                         navController.navigateSafely(route)
                     }
                 )
+            }
+        }
+
+        composable(Screen.StoryWorld.route) {
+            VisualScene(route = VisualRoute.CHAT) {
+                com.companion.cc.ui.story.StoryWorldScreen(onBack = { navController.navigateUp() })
             }
         }
 

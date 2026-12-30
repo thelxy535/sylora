@@ -40,7 +40,7 @@ class ConversationMenuTest {
             MaterialTheme {
                 Box(Modifier.width(320.dp)) {
                     HomeConversations(rows, emptyMap(), true, query, {}, recent, null,
-                        listOf(MessageMatch(muse, message)), false, { c, id -> selected = c.id to id }, {}, {}, {}, {})
+                        listOf(MessageMatch(muse, message)), false, { c, id -> selected = c.id to id }, {}, {}, {}) {}
                 }
             }
         }
@@ -99,6 +99,23 @@ class ConversationMenuTest {
         compose.runOnIdle { assertEquals(1, opened) }
     }
 
+    @Test fun storyWorldOpensDirectlyFromHomeAndIsHiddenDuringSearch() {
+        var query by mutableStateOf<String?>(null)
+        var storyOpens = 0
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.width(320.dp)) {
+                    HomeConversations(emptyList(), emptyMap(), false, query, {}, null, null, null, false,
+                        { _, _ -> }, {}, {}, {}, onStoryWorld = { storyOpens++ }) { error("Unexpected chat") }
+                }
+            }
+        }
+        val entry = compose.onNodeWithText("故事世界")
+        entry.assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, storyOpens); query = "查找" }
+        entry.assertDoesNotExist()
+    }
+
     @Test fun latestConversationLivesInHeroAndKeepsItsOwnMenu() {
         val muse = ChatCharacter.BuiltIn("muse", "缪斯", null, "")
         val other = ChatCharacter.BuiltIn("xiaocan", "小璨", null, "")
@@ -112,7 +129,7 @@ class ConversationMenuTest {
             MaterialTheme {
                 Box(Modifier.width(320.dp)) {
                     HomeConversations(rows, emptyMap(), true, null, {}, recent, null, null, false,
-                        { _, _ -> }, { pinned = true }, { muted = true }, {}, { opened++ })
+                        { _, _ -> }, { pinned = true }, { muted = true }, {}) { opened++ }
                 }
             }
         }

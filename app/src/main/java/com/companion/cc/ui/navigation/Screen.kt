@@ -16,6 +16,7 @@ sealed class Screen(val route: String) {
     object Splash : Screen("splash")
     object Home : Screen("home")
     object Groups : Screen("groups")
+    object StoryWorld : Screen("story_world")
     object Chat : Screen("chat/{companionId}") {
         fun createRoute(companionId: String) = "chat/${RouteArgumentCodec.encode(companionId)}"
     }

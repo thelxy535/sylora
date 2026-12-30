@@ -14,6 +14,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MoreVert
@@ -76,7 +78,8 @@ fun ImmersiveHomeScreen(
     onCustomCharacterSelected: (String) -> Unit = {},
     onNavigateToCharacterList: () -> Unit = {},
     onMessageSelected: (ChatCharacter, String) -> Unit,
-    viewModel: HomeViewModel = hiltViewModel()
+    viewModel: HomeViewModel = hiltViewModel(),
+    onStoryWorld: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val avatarOverrides by viewModel.avatarOverrides.collectAsStateWithLifecycle()
@@ -132,6 +135,7 @@ fun ImmersiveHomeScreen(
                 HomeConversations(state.items, avatarOverrides, localModel, query, onNavigateToCharacterList,
                     latest, summary, matches, searchFailed, onMessageSelected,
                     onOpenModels = onOpenModels,
+                    onStoryWorld = onStoryWorld,
                     onPin = { viewModel.update(state.userId, it.character.id, pinned = !it.pinned) },
                     onMute = { viewModel.update(state.userId, it.character.id, muted = !it.muted) }
                 ) { character ->
@@ -209,6 +213,7 @@ internal fun HomeConversations(
     onPin: (HomeCharacterItem) -> Unit,
     onMute: (HomeCharacterItem) -> Unit,
     onOpenModels: () -> Unit,
+    onStoryWorld: (() -> Unit)? = null,
     onOpen: (ChatCharacter) -> Unit
 ) {
     val tokens = LocalVisualTheme.current.tokens
@@ -258,6 +263,9 @@ internal fun HomeConversations(
                                 onMute = { onMute(latest) }
                             )
                         }
+                    }
+                    if (onStoryWorld != null) item(key = "storyWorld", contentType = "storyEntry") {
+                        StoryWorldEntry(onOpen = onStoryWorld)
                     }
                     // Demoted local model entry: a quiet pill under the hero/empty state.
                     item(key = "localModels", contentType = "utility") {
@@ -344,6 +352,23 @@ internal fun HomeConversations(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun StoryWorldEntry(onOpen: () -> Unit) {
+    OutlinedCard(onClick = onOpen, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(Icons.Outlined.AutoStories, null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("故事世界", style = MaterialTheme.typography.titleMedium)
+                Text("自建世界、选角参演，随时回来续写", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
