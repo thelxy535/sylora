@@ -11,7 +11,11 @@ import com.companion.cc.domain.manager.ApiParameters
 import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.story.StoryAction
 import com.companion.cc.domain.story.StoryActor
+import com.companion.cc.domain.story.StoryDirective
 import com.companion.cc.domain.story.StoryLimits
+import com.companion.cc.domain.story.StoryLore
+import com.companion.cc.domain.story.StoryPace
+import com.companion.cc.domain.story.StoryPov
 import com.companion.cc.domain.story.StoryNarration
 import com.companion.cc.domain.story.StoryTemplate
 import com.companion.cc.domain.story.StoryTemplates
@@ -278,6 +282,44 @@ internal class StoryWorldViewModel @Inject constructor(
         })
     }
 
+
+    fun toggleFavorite(id: String) = perform { user ->
+        val updated = store.update(user, id) { it.toggleFavorite(now()) }
+        reflect(user, updated)
+    }
+
+    fun branchFrom(actionId: String?) = withWorld { user, world ->
+        val title = world.title + " · 分支"
+        val copy = world.branch(actionId, newId(), title, now())
+        store.create(user, copy)
+        reflect(user, copy)
+        state.update { it.copy(selected = copy.id, notice = "已分出新故事，原故事保持不变") }
+    }
+
+    fun saveDirective(pov: StoryPov, pace: StoryPace, tone: String, mature: Boolean) = withWorld { user, world ->
+        val updated = store.update(user, world.id) { it.reviseDirective(StoryDirective(pov, pace, tone, mature), now()) }
+        reflect(user, updated)
+        state.update { it.copy(notice = "写作设置已保存") }
+    }
+
+    fun addLore(keys: String, text: String) = withWorld { user, world ->
+        val parsed = keys.split('，', ',', '、', ' ').map { it.trim() }.filter { it.isNotEmpty() }.take(StoryLimits.LORE_KEYS)
+        if (parsed.isEmpty() || text.isBlank()) return@withWorld
+        val entry = StoryLore(newId(), parsed, text.trim().take(StoryLimits.LORE_TEXT))
+        val updated = store.update(user, world.id) { it.withLore(it.lore + entry, now()) }
+        reflect(user, updated)
+    }
+
+    fun removeLore(id: String) = withWorld { user, world ->
+        reflect(user, store.update(user, world.id) { it.withLore(it.lore.filterNot { entry -> entry.id == id }, now()) })
+    }
+
+    fun toggleLore(id: String) = withWorld { user, world ->
+        reflect(user, store.update(user, world.id) {
+            it.withLore(it.lore.map { entry -> if (entry.id == id) entry.copy(enabled = !entry.enabled) else entry }, now())
+        })
+    }
+
     fun stop() { operation?.cancel() }
 
     private suspend fun generate(user: String, world: StoryWorld, action: StoryAction) {
@@ -285,9 +327,9 @@ internal class StoryWorldViewModel @Inject constructor(
         val output = router.complete(StoryNarration.messages(world, action),
             ApiParameters(temperature = 0.72, topP = 0.9, maxTokens = 720, frequencyPenalty = 0.0, presencePenalty = 0.0))
         ensureOwner(user)
-        val beats = try { StoryNarration.parse(world, output) }
+        val parsed = try { StoryNarration.parseDetailed(world, output) }
         catch (_: Exception) { error("模型的续写不符合故事格式或代替了你的角色，已保留行动，请重试") }
-        reflect(user, store.update(user, world.id) { it.finish(action, beats, now()) })
+        reflect(user, store.update(user, world.id) { it.finish(action, parsed.beats, now(), parsed.suggestions) })
     }
 
     private suspend fun ensureOwner(user: String) {

@@ -2,6 +2,7 @@ package com.companion.cc.ui.story
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -15,6 +16,8 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.outlined.Search
 import com.companion.cc.domain.story.StoryLimits
 import com.companion.cc.domain.story.StoryTemplate
 import com.companion.cc.domain.story.StoryWorld
@@ -103,7 +107,13 @@ private fun storyAccent(world: StoryWorld): Color {
 @Composable
 private fun StoryLibrary(state: StoryWorldUi, vm: StoryWorldViewModel) {
     var remove by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     val removing = state.worlds.firstOrNull { it.id == remove }
+    val shown = remember(state.worlds, query) {
+        val key = query.trim()
+        if (key.isEmpty()) state.worlds.sortedByDescending { it.favorite }
+        else state.worlds.filter { it.title.contains(key, ignoreCase = true) || it.setting.contains(key, ignoreCase = true) }
+    }
     if (removing != null) AlertDialog(
         onDismissRequest = { remove = null }, title = { Text("删除这部故事？") },
         text = { Text("「${removing.title}」的世界、角色和剧情将从本机删除，不影响普通聊天。") },
@@ -120,6 +130,10 @@ private fun StoryLibrary(state: StoryWorldUi, vm: StoryWorldViewModel) {
                 }
             }
         }
+        if (state.worlds.isNotEmpty()) item(key = "search") {
+            OutlinedTextField(query, { query = it.take(40) }, Modifier.fillMaxWidth(),
+                label = { Text("搜索故事") }, singleLine = true, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+        }
         if (state.worlds.isNotEmpty()) item(key = "mine") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("我的故事 · ${state.worlds.size}/${StoryLimits.WORLDS}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -127,8 +141,9 @@ private fun StoryLibrary(state: StoryWorldUi, vm: StoryWorldViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        items(state.worlds, key = { it.id }) { world ->
-            WorldCard(world, busy = state.busy, onOpen = { vm.openWorld(world.id) }, onDelete = { remove = world.id })
+        items(shown, key = { it.id }) { world ->
+            WorldCard(world, busy = state.busy, onOpen = { vm.openWorld(world.id) },
+                onDelete = { remove = world.id }, onFavorite = { vm.toggleFavorite(world.id) })
         }
     }
 }
@@ -174,7 +189,7 @@ private fun TemplateCard(template: StoryTemplate, onPick: () -> Unit) {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun WorldCard(world: StoryWorld, busy: Boolean, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun WorldCard(world: StoryWorld, busy: Boolean, onOpen: () -> Unit, onDelete: () -> Unit, onFavorite: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val accent = storyAccent(world)
     val player = world.cast.firstOrNull { it.id == world.playerId }?.name.orEmpty()
@@ -193,6 +208,11 @@ private fun WorldCard(world: StoryWorld, busy: Boolean, onOpen: () -> Unit, onDe
                         Text(world.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("扮演 $player · ${world.turns.size} 回合", style = MaterialTheme.typography.labelMedium,
                             color = scheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = onFavorite, enabled = !busy) {
+                        Icon(if (world.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                            if (world.favorite) "取消收藏" else "收藏",
+                            tint = if (world.favorite) scheme.tertiary else scheme.onSurfaceVariant)
                     }
                     if (world.pending != null) Badge(scheme.tertiaryContainer, scheme.onTertiaryContainer, "待续写")
                 }
@@ -317,6 +337,7 @@ private fun StepSection(index: Int, title: String, hint: String, content: @Compo
     }
 }
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: StoryWorldViewModel) {
     val roles = remember(world.cast) { world.cast.associate { it.id to it.name } }
     val accent = storyAccent(world)
@@ -332,6 +353,9 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
     var deleteStory by rememberSaveable { mutableStateOf(false) }
     var undoConfirm by rememberSaveable { mutableStateOf(false) }
     var rewindId by rememberSaveable { mutableStateOf<String?>(null) }
+    var directiveOpen by rememberSaveable { mutableStateOf(false) }
+    var loreOpen by rememberSaveable { mutableStateOf(false) }
+    var branchOpen by rememberSaveable { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val pending = world.pending
     var editPending by rememberSaveable(pending?.id) { mutableStateOf(false) }
@@ -418,10 +442,19 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
                     menuOpen = false
                     vm.transcript()?.let { text -> clipboard.setText(AnnotatedString(text)); vm.markExported() }
                 })
+                DropdownMenuItem(text = { Text("写作设置") }, onClick = { menuOpen = false; directiveOpen = true })
+                DropdownMenuItem(text = { Text("世界书 · ") }, onClick = { menuOpen = false; loreOpen = true })
+                DropdownMenuItem(text = { Text("分出新故事") }, onClick = { menuOpen = false; branchOpen = true }, enabled = world.pending == null)
                 DropdownMenuItem(text = { Text("删除这部故事") }, onClick = { menuOpen = false; deleteStory = true })
             }
         }
     }
+    if (directiveOpen) StoryDirectiveDialog(world, vm::saveDirective) { directiveOpen = false }
+    if (loreOpen) StoryLoreDialog(world, vm::addLore, vm::removeLore, vm::toggleLore) { loreOpen = false }
+    if (branchOpen) AlertDialog(onDismissRequest = { branchOpen = false }, title = { Text("分出新故事？") },
+        text = { Text("当前进度会复制成一部独立的新故事，原来的故事保持不变。之后两边各写各的。") },
+        confirmButton = { TextButton(onClick = { branchOpen = false; vm.branchFrom(world.turns.lastOrNull()?.action?.id) }) { Text("分出") } },
+        dismissButton = { TextButton(onClick = { branchOpen = false }) { Text("取消") } })
     if (showSetting) {
         AlertDialog(onDismissRequest = { showSetting = false }, title = { Text(world.title) }, text = {
             LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -430,9 +463,11 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
             }
         }, confirmButton = { TextButton(onClick = { showSetting = false }) { Text("关闭") } })
     }
+    val recap = remember(world.turns) { world.recap() }
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "opening") { OpeningCard(world.opening.ifBlank { "舞台已就绪。写下 $player 的第一句话或行动。" }, accent) }
+        if (recap.isNotBlank()) item(key = "recap") { RecapCard(recap) }
         items(world.turns, key = { it.action.id }) { turn ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlayerActionCard(roles[turn.action.actorId].orEmpty(), turn.action.text, accent) {
@@ -481,6 +516,7 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
                 world.turns.size >= StoryLimits.TURNS -> Text("这部故事已达到存档上限，仍可阅读之前的剧情。",
                     Modifier.padding(vertical = 8.dp))
                 else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (world.suggestions.isNotEmpty()) SuggestionRow(world.suggestions) { line = it.take(StoryLimits.ACTION) }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(line, { line = it.take(StoryLimits.ACTION) }, Modifier.weight(1f),
                             placeholder = { Text("$player 会怎么做？") }, maxLines = 4, shape = RoundedCornerShape(20.dp))
@@ -549,6 +585,18 @@ private fun PendingCard(speaker: String, text: String) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(speaker, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
             Text(text, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+@Composable
+private fun RecapCard(recap: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("前情提要", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(recap, style = MaterialTheme.typography.bodySmall, maxLines = if (expanded) 40 else 3, overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
