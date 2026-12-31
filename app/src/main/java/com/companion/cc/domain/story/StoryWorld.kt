@@ -64,6 +64,58 @@ internal data class StoryWorld(
         require(cast.any { it.id == actorId }) { "角色不在这部故事中" }
         return copy(playerId = actorId, updatedAt = now)
     }
+
+    /** 修改世界名、设定与开场；角色表保持不变，避免已写好的旁白失去说话人。 */
+    fun reviseDetails(title: String, setting: String, opening: String, now: Long): StoryWorld {
+        check(pending == null) { "请先处理待续写行动，再修改设定" }
+        val nextTitle = title.trim()
+        val nextSetting = setting.trim()
+        val nextOpening = opening.trim()
+        require(nextTitle.isNotEmpty() && nextTitle.length <= StoryLimits.TITLE) { "故事名需要 1 到 ${StoryLimits.TITLE} 字" }
+        require(nextSetting.isNotEmpty() && nextSetting.length <= StoryLimits.SETTING) { "世界设定需要 1 到 ${StoryLimits.SETTING} 字" }
+        require(nextOpening.length <= StoryLimits.OPENING) { "开场一幕不超过 ${StoryLimits.OPENING} 字" }
+        return copy(title = nextTitle, setting = nextSetting, opening = nextOpening, updatedAt = now)
+    }
+
+    /** 撤回最后一个回合：旁白移除，行动回到待续写，可原样重试、修改或丢弃。 */
+    fun undoLastTurn(now: Long): StoryWorld {
+        check(pending == null) { "还有一条行动待续写" }
+        val last = turns.lastOrNull() ?: error("还没有可撤回的回合")
+        return copy(turns = turns.dropLast(1), pending = last.action, updatedAt = now)
+    }
+
+    /** 从指定回合重写：该回合及其之后的剧情被移除，原行动随结果返回，供输入框预填。 */
+    fun rewindBefore(actionId: String, now: Long): Pair<StoryWorld, StoryAction> {
+        check(pending == null) { "请先处理待续写行动，再重写剧情" }
+        val index = turns.indexOfFirst { it.action.id == actionId }
+        check(index >= 0) { "找不到这一回合" }
+        return copy(turns = turns.take(index), updatedAt = now) to turns[index].action
+    }
+
+    /** 纯文本全文，用于复制或分享；不含内部编号或普通聊天内容。 */
+    fun transcript(): String {
+        val names = cast.associate { it.id to it.name }
+        val lines = buildList {
+            add(title)
+            add("【世界设定】$setting")
+            if (opening.isNotBlank()) add("【开场】$opening")
+            if (cast.isNotEmpty()) add("【登场角色】" + cast.joinToString("、") {
+                if (it.description.isBlank()) it.name else "${it.name}（${it.description}）"
+            })
+            add("【我扮演】${names[playerId].orEmpty()} · 主角 ${names[protagonistId].orEmpty()}")
+            turns.forEachIndexed { index, turn ->
+                add("")
+                add("—— 第 ${index + 1} 回 ——")
+                add("${names[turn.action.actorId].orEmpty()}：${turn.action.text}")
+                turn.beats.forEach { add("${it.actorId?.let(names::get) ?: "旁白"}：${it.text}") }
+            }
+            pending?.let {
+                add("")
+                add("【待续写】${names[it.actorId].orEmpty()}：${it.text}")
+            }
+        }
+        return lines.joinToString("\n")
+    }
 }
 
 internal object StoryLimits {

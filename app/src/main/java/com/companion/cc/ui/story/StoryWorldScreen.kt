@@ -8,11 +8,17 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -20,6 +26,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.cc.domain.story.StoryLimits
 import com.companion.cc.domain.story.StoryWorld
 import com.companion.cc.ui.components.V9PMIconButton
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
@@ -52,6 +61,14 @@ internal fun StoryWorldScreen(onBack: () -> Unit, vm: StoryWorldViewModel = hilt
                     }
                 }
             }
+            state.notice?.let { message ->
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, Modifier.weight(1f).padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        TextButton(onClick = vm::clearNotice) { Text("知道了") }
+                    }
+                }
+            }
             when {
                 !state.ready -> if (state.error == null) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(16.dp))
                 draft != null -> WorldEditor(draft, state, vm)
@@ -61,6 +78,9 @@ internal fun StoryWorldScreen(onBack: () -> Unit, vm: StoryWorldViewModel = hilt
         }
     }
 }
+
+private fun formatStoryTime(millis: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
 
 @Composable
 private fun WorldLibrary(state: StoryWorldUi, vm: StoryWorldViewModel) {
@@ -97,9 +117,13 @@ private fun WorldLibrary(state: StoryWorldUi, vm: StoryWorldViewModel) {
                     Text(world.title, style = MaterialTheme.typography.titleMedium)
                     Text("扮演 $player · ${world.turns.size} 回合" + if (world.pending != null) " · 有行动待续写" else "",
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("登场：" + world.cast.joinToString("、") { it.name }, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val excerpt = world.turns.lastOrNull()?.beats?.lastOrNull()?.text
                         ?: world.opening.ifBlank { world.setting }
                     Text(excerpt, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("最近更新 ${formatStoryTime(world.updatedAt)}", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick = { vm.openWorld(world.id) }, enabled = !state.busy) {
                             Text(if (world.turns.isEmpty() && world.pending == null) "进入故事" else "继续上次剧情")
@@ -187,6 +211,12 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
     var changeRole by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
     var showSetting by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var editDetails by rememberSaveable { mutableStateOf(false) }
+    var deleteStory by rememberSaveable { mutableStateOf(false) }
+    var undoConfirm by rememberSaveable { mutableStateOf(false) }
+    var rewindId by rememberSaveable { mutableStateOf<String?>(null) }
+    val clipboard = LocalClipboardManager.current
     val pending = world.pending
     var editPending by rememberSaveable(pending?.id) { mutableStateOf(false) }
     var revisedLine by rememberSaveable(pending?.id) { mutableStateOf(pending?.text.orEmpty()) }
@@ -200,6 +230,12 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
     LaunchedEffect(recorded?.id) {
         if (recorded != null && recorded.id != seenAction && line.trim() == recorded.text) line = ""
         seenAction = recorded?.id
+    }
+    LaunchedEffect(state.draftAction) {
+        state.draftAction?.let { text ->
+            line = text.take(StoryLimits.ACTION)
+            vm.consumeDraftAction()
+        }
     }
     LaunchedEffect(count) {
         val wasReadingLatest = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= lastItem - 1 } ?: true
@@ -220,10 +256,51 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
         text = { Text("这条行动将从存档移除，之前的故事不会改变。") },
         confirmButton = { TextButton(onClick = { discard = false; vm.discardPending() }) { Text("丢弃") } },
         dismissButton = { TextButton(onClick = { discard = false }) { Text("取消") } })
+    if (editDetails) {
+        var editedTitle by remember(world.id) { mutableStateOf(world.title) }
+        var editedSetting by remember(world.id) { mutableStateOf(world.setting) }
+        var editedOpening by remember(world.id) { mutableStateOf(world.opening) }
+        AlertDialog(onDismissRequest = { editDetails = false }, title = { Text("编辑世界设定") }, text = {
+            LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { OutlinedTextField(editedTitle, { editedTitle = it.take(StoryLimits.TITLE) }, Modifier.fillMaxWidth(), label = { Text("故事名") }, singleLine = true) }
+                item { OutlinedTextField(editedSetting, { editedSetting = it.take(StoryLimits.SETTING) }, Modifier.fillMaxWidth(), label = { Text("世界设定") }, minLines = 3, maxLines = 6) }
+                item { OutlinedTextField(editedOpening, { editedOpening = it.take(StoryLimits.OPENING) }, Modifier.fillMaxWidth(), label = { Text("开场一幕") }, minLines = 2, maxLines = 5) }
+            }
+        }, confirmButton = { TextButton(onClick = { editDetails = false; vm.saveDetails(editedTitle, editedSetting, editedOpening) }, enabled = editedTitle.isNotBlank() && editedSetting.isNotBlank()) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { editDetails = false }) { Text("取消") } })
+    }
+    if (deleteStory) AlertDialog(onDismissRequest = { deleteStory = false }, title = { Text("删除这部故事？") },
+        text = { Text("「${world.title}」的世界、角色和剧情将从本机删除，不影响普通聊天。") },
+        confirmButton = { TextButton(onClick = { deleteStory = false; vm.deleteWorld(world.id) }) { Text("删除") } },
+        dismissButton = { TextButton(onClick = { deleteStory = false }) { Text("取消") } })
+    if (undoConfirm) AlertDialog(onDismissRequest = { undoConfirm = false }, title = { Text("撤回上一回合？") },
+        text = { Text("最后一段旁白会从存档移除，你的行动回到待续写，可以原样重试、修改或丢弃。") },
+        confirmButton = { TextButton(onClick = { undoConfirm = false; vm.undoLastTurn() }) { Text("撤回") } },
+        dismissButton = { TextButton(onClick = { undoConfirm = false }) { Text("取消") } })
+    val rewindTurn = world.turns.firstOrNull { it.action.id == rewindId }
+    if (rewindTurn != null) {
+        val index = world.turns.indexOfFirst { it.action.id == rewindId }
+        val removed = world.turns.size - index
+        AlertDialog(onDismissRequest = { rewindId = null }, title = { Text("从这一回合重写？") },
+            text = { Text("这一回合及之后的 $removed 个回合会从存档移除，原来的行动会留在输入框里，可以修改后再续写。") },
+            confirmButton = { TextButton(onClick = { val id = rewindId; rewindId = null; if (id != null) vm.rewindBefore(id) }) { Text("重写") } },
+            dismissButton = { TextButton(onClick = { rewindId = null }) { Text("取消") } })
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("你扮演 $player", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-        TextButton(onClick = { showSetting = !showSetting }) { Text(if (showSetting) "收起设定" else "世界设定") }
         TextButton(onClick = { changeRole = true }, enabled = !state.busy && world.pending == null && world.cast.size > 1) { Text("换角色") }
+        Box {
+            V9PMIconButton(Icons.Outlined.MoreVert, "更多", { menuOpen = true }, enabled = !state.busy)
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("世界设定") }, onClick = { menuOpen = false; showSetting = true })
+                DropdownMenuItem(text = { Text("编辑设定") }, onClick = { menuOpen = false; editDetails = true }, enabled = world.pending == null)
+                DropdownMenuItem(text = { Text("复制全文") }, onClick = {
+                    menuOpen = false
+                    vm.transcript()?.let { text -> clipboard.setText(AnnotatedString(text)); vm.markExported() }
+                })
+                DropdownMenuItem(text = { Text("删除这部故事") }, onClick = { menuOpen = false; deleteStory = true })
+            }
+        }
     }
     if (showSetting) {
         AlertDialog(onDismissRequest = { showSetting = false }, title = { Text(world.title) }, text = {
@@ -240,7 +317,12 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
         item(key = "opening") { BeatCard("开场", world.opening.ifBlank { "舞台已就绪。写下 $player 的第一句话或行动，让故事开始。" }) }
         items(world.turns, key = { it.action.id }) { turn ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BeatCard("${roles[turn.action.actorId].orEmpty()} · 玩家行动", turn.action.text)
+                BeatCard("${roles[turn.action.actorId].orEmpty()} · 玩家行动", turn.action.text) {
+                    if (!state.busy && world.pending == null) {
+                        TextButton(onClick = { rewindId = turn.action.id },
+                            modifier = Modifier.align(Alignment.End), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("从这回合重写") }
+                    }
+                }
                 turn.beats.forEach { BeatCard(it.actorId?.let(roles::get) ?: "旁白", it.text) }
             }
         }
@@ -273,17 +355,22 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
         world.turns.size >= StoryLimits.TURNS -> Text("这部故事已达到存档上限，仍可阅读之前的剧情。", Modifier.padding(vertical = 10.dp))
         else -> Column(Modifier.padding(bottom = 8.dp)) {
             OutlinedTextField(line, { line = it.take(StoryLimits.ACTION) }, Modifier.fillMaxWidth(), label = { Text("$player 的台词或行动") }, maxLines = 4)
-            Button(onClick = { vm.submit(line) }, enabled = line.isNotBlank(), modifier = Modifier.align(Alignment.End)) { Text("继续故事") }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (world.turns.isNotEmpty()) TextButton(onClick = { undoConfirm = true }, enabled = !state.busy) { Text("撤回上一回合") }
+                Spacer(Modifier.weight(1f))
+                Button(onClick = { vm.submit(line) }, enabled = line.isNotBlank()) { Text("继续故事") }
+            }
         }
     }
 }
 
 @Composable
-private fun BeatCard(speaker: String, text: String) {
+private fun BeatCard(speaker: String, text: String, trailing: (@Composable () -> Unit)? = null) {
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(speaker, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
             Text(text, style = MaterialTheme.typography.bodyLarge)
+            trailing?.invoke()
         }
     }
 }

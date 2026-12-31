@@ -42,7 +42,8 @@ internal data class StoryWorldDraft(
 internal data class StoryWorldUi(
     val ready: Boolean = false, val worlds: List<StoryWorld> = emptyList(), val characters: List<ChatCharacter> = emptyList(),
     val selected: String? = null, val draft: StoryWorldDraft? = null, val busy: Boolean = false,
-    val error: String? = null, val usingLocal: Boolean = false, val visit: Long = 0
+    val error: String? = null, val notice: String? = null, val draftAction: String? = null,
+    val usingLocal: Boolean = false, val visit: Long = 0
 ) {
     val world get() = worlds.firstOrNull { it.id == selected }
 }
@@ -77,10 +78,12 @@ internal class StoryWorldViewModel @Inject constructor(
     }
 
     fun begin() {
-        if (state.value.ready && !state.value.busy) state.update { it.copy(draft = StoryWorldDraft(), error = null) }
+        if (state.value.ready && !state.value.busy) state.update { it.copy(draft = StoryWorldDraft(), error = null, notice = null) }
     }
     fun closeEditor() { if (!state.value.busy) state.update { it.copy(draft = null, error = null) } }
     fun clearError() { state.update { it.copy(error = null) } }
+    fun clearNotice() { state.update { it.copy(notice = null) } }
+    fun consumeDraftAction() { state.update { it.copy(draftAction = null) } }
     private fun draft(edit: (StoryWorldDraft) -> StoryWorldDraft) {
         state.update { current -> if (current.busy) current else current.copy(draft = current.draft?.let(edit), error = null) }
     }
@@ -112,7 +115,7 @@ internal class StoryWorldViewModel @Inject constructor(
 
     fun openWorld(id: String?) {
         if (!state.value.busy && (id == null || state.value.worlds.any { it.id == id })) {
-            state.update { it.copy(selected = id, draft = null, error = null) }
+            state.update { it.copy(selected = id, draft = null, error = null, notice = null, draftAction = null) }
         }
     }
 
@@ -139,6 +142,58 @@ internal class StoryWorldViewModel @Inject constructor(
     fun switchRole(actorId: String) = withWorld { user, world ->
         reflect(user, store.update(user, world.id) { it.switchRole(actorId, now()) })
     }
+
+    fun undoLastTurn() = withWorld { user, world ->
+        val updated = store.update(user, world.id) { it.undoLastTurn(now()) }
+        reflect(user, updated)
+        state.update { it.copy(notice = "上一回合已撤回，行动可在下方修改或重试") }
+    }
+
+    fun rewindBefore(actionId: String) = withWorld { user, world ->
+        val index = world.turns.indexOfFirst { it.action.id == actionId }
+        if (index < 0) return@withWorld
+        var removed: StoryAction? = null
+        val updated = store.update(user, world.id) { current ->
+            val (trimmed, action) = current.rewindBefore(actionId, now())
+            removed = action
+            trimmed
+        }
+        reflect(user, updated)
+        state.update {
+            it.copy(draftAction = removed?.text,
+                notice = if (index == 0) "已回到开场，原来的行动留在输入框里" else "已回到第 $index 回之后，原来的行动留在输入框里")
+        }
+    }
+
+    fun saveDetails(title: String, setting: String, opening: String) {
+        val world = state.value.world ?: return
+        val nextTitle = title.trim()
+        val nextSetting = setting.trim()
+        val nextOpening = opening.trim()
+        val problem = when {
+            nextTitle.isEmpty() -> "故事名不能为空"
+            nextSetting.isEmpty() -> "世界设定不能为空"
+            nextTitle.length > StoryLimits.TITLE -> "故事名不能超过 ${StoryLimits.TITLE} 字"
+            nextSetting.length > StoryLimits.SETTING -> "世界设定不能超过 ${StoryLimits.SETTING} 字"
+            nextOpening.length > StoryLimits.OPENING -> "开场一幕不能超过 ${StoryLimits.OPENING} 字"
+            else -> null
+        }
+        if (problem != null) {
+            state.update { it.copy(error = problem) }
+            return
+        }
+        if (nextTitle == world.title && nextSetting == world.setting && nextOpening == world.opening) return
+        perform { user ->
+            val updated = store.update(user, world.id) { it.reviseDetails(nextTitle, nextSetting, nextOpening, now()) }
+            reflect(user, updated)
+            state.update { it.copy(notice = "世界设定已更新，之后的续写会沿用新设定") }
+        }
+    }
+
+    /** 当前打开故事的纯文本全文；由界面负责复制到剪贴板。 */
+    fun transcript(): String? = state.value.world?.transcript()
+
+    fun markExported() { state.update { it.copy(notice = "故事全文已复制到剪贴板") } }
 
     fun submit(text: String): Boolean {
         val world = state.value.world ?: return false
@@ -219,7 +274,7 @@ internal class StoryWorldViewModel @Inject constructor(
         val user = owner ?: return false
         val snapshot = state.value
         if (!snapshot.ready || snapshot.busy) return false
-        state.update { it.copy(busy = true, error = null) }
+        state.update { it.copy(busy = true, error = null, notice = null) }
         operation = viewModelScope.launch {
             try {
                 if (users.requireUserId() == user && state.value.visit == snapshot.visit) block(user)

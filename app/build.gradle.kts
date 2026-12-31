@@ -13,7 +13,7 @@ ksp {
 // Single source of truth. The release workflow asserts that the pushed tag matches this name,
 // and versionCode is derived from it so an in-place upgrade can never be rejected because a
 // hand-written counter was forgotten.
-val appVersionName = "0.2.0-beta.1"
+val appVersionName = "0.2.1-beta.1"
 
 android {
     namespace = "com.companion.cc"

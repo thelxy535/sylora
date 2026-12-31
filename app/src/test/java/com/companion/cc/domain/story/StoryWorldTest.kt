@@ -86,4 +86,85 @@ class StoryWorldTest {
         assertFalse(data.contains("old-6"))
         assertThrows(IllegalArgumentException::class.java) { StoryNarration.messages(staged, action.copy(text = "不同的行动")) }
     }
+
+    @Test fun `undo last turn keeps the action pending and can be retried or discarded`() {
+        val first = StoryAction("a1", "guest", "我点亮灯")
+        val second = StoryAction("a2", "guest", "推开门")
+        val world = storyFixture().stage(first, 1)
+            .finish(first, listOf(StoryBeat(null, "灯亮了"), StoryBeat("guide", "小心。")), 2)
+            .stage(second, 3).finish(second, listOf(StoryBeat("guide", "门后是海。")), 4)
+        val undone = world.undoLastTurn(5)
+        assertEquals(listOf(first), undone.turns.map { it.action })
+        assertEquals(second, undone.pending)
+        assertEquals(5, undone.updatedAt)
+        assertThrows(IllegalStateException::class.java) { undone.undoLastTurn(6) }
+        assertThrows(IllegalStateException::class.java) { storyFixture().undoLastTurn(1) }
+        val retried = undone.finish(second, listOf(StoryBeat(null, "门后是海。")), 7)
+        assertEquals(listOf(first, second), retried.turns.map { it.action })
+        assertNull(retried.pending)
+        val discarded = undone.copy(pending = null, updatedAt = 8)
+        assertEquals(listOf(first), discarded.turns.map { it.action })
+        assertEquals(first, discarded.undoLastTurn(9).pending)
+    }
+
+    @Test fun `rewind removes the chosen turn and later ones and returns its action`() {
+        val actions = listOf("a", "b", "c").map { StoryAction(it, "guest", "行动-$it") }
+        var world = storyFixture()
+        actions.forEachIndexed { index, action ->
+            world = world.stage(action, index * 2L + 1).finish(action, listOf(StoryBeat(null, "旁白-$action")), index * 2L + 2)
+        }
+        val (trimmed, removed) = world.rewindBefore("b", 100)
+        assertEquals(listOf("a"), trimmed.turns.map { it.action.id })
+        assertEquals("b", removed.id)
+        assertNull(trimmed.pending)
+        assertEquals(100, trimmed.updatedAt)
+        assertEquals(world.cast, trimmed.cast)
+        assertThrows(IllegalStateException::class.java) { world.rewindBefore("missing", 101) }
+        assertThrows(IllegalStateException::class.java) { world.copy(pending = actions[0]).rewindBefore("a", 101) }
+        val (empty, firstRemoved) = world.rewindBefore("a", 102)
+        assertTrue(empty.turns.isEmpty())
+        assertEquals("a", firstRemoved.id)
+        val retried = trimmed.stage(removed, 103).finish(removed, listOf(StoryBeat(null, "门后不是海。")), 104)
+        assertEquals(listOf("a", "b"), retried.turns.map { it.action.id })
+    }
+
+    @Test fun `details can be revised only when no action is pending and keep cast untouched`() {
+        val world = storyFixture()
+        val revised = world.reviseDetails("  新名字 ", " 新设定 ", " ", 9)
+        assertEquals("新名字", revised.title)
+        assertEquals("新设定", revised.setting)
+        assertEquals("", revised.opening)
+        assertEquals(world.cast, revised.cast)
+        assertEquals(9, revised.updatedAt)
+        assertThrows(IllegalArgumentException::class.java) { world.reviseDetails(" ", "设定", "", 10) }
+        assertThrows(IllegalArgumentException::class.java) { world.reviseDetails("名", " ", "", 10) }
+        assertThrows(IllegalArgumentException::class.java) { world.reviseDetails("名".repeat(StoryLimits.TITLE + 1), "设定", "", 10) }
+        assertThrows(IllegalArgumentException::class.java) { world.reviseDetails("名", "设定".repeat(StoryLimits.SETTING), "", 10) }
+        assertThrows(IllegalArgumentException::class.java) { world.reviseDetails("名", "设定", "开".repeat(StoryLimits.OPENING + 1), 10) }
+        val action = StoryAction("p", "guest", "行动")
+        assertThrows(IllegalStateException::class.java) { world.stage(action, 10).reviseDetails("名", "设定", "", 11) }
+    }
+
+    @Test fun `transcript contains world, cast and every turn in order without internal ids`() {
+        val first = StoryAction("secret-action-id", "guest", "我点亮灯")
+        val world = storyFixture().stage(first, 1)
+            .finish(first, listOf(StoryBeat(null, "灯亮了。"), StoryBeat("guide", "这边走。")), 2)
+            .stage(StoryAction("pending-id", "guest", "先等等"), 3)
+        val text = world.transcript()
+        assertTrue(text.startsWith("潮下城"))
+        assertTrue(text.contains("【世界设定】城只在落潮时露出"))
+        assertTrue(text.contains("【开场】灯塔亮起"))
+        assertTrue(text.contains("【登场角色】阿棠（看守灯塔）、小舟（寻找旧船）"))
+        assertTrue(text.contains("【我扮演】小舟 · 主角 阿棠"))
+        assertTrue(text.contains("—— 第 1 回 ——"))
+        assertTrue(text.contains("旁白：灯亮了。"))
+        assertTrue(text.contains("阿棠：这边走。"))
+        assertTrue(text.contains("【待续写】小舟：先等等"))
+        assertFalse(text.contains("secret-action-id"))
+        assertFalse(text.contains("pending-id"))
+        assertFalse(text.contains("catalog-id"))
+        val plain = storyFixture().transcript()
+        assertFalse(plain.contains("第 1 回"))
+        assertFalse(plain.contains("【待续写】"))
+    }
 }
