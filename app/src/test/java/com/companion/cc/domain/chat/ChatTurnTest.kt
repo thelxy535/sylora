@@ -9,6 +9,24 @@ class ChatTurnTest {
     private fun input(id: String, content: String, time: Long) =
         Message(id, "owner", "star", MessageRole.USER, content, time)
 
+    @Test fun publicPlaceFollowUpReadsOnlyTheAdjacentPlainPrivateMessage() {
+        val earlier = input("a", "桥西阅览室。不要把这句话转进系统提示。", 100).copy(role = MessageRole.ASSISTANT)
+        val ask = input("b", "那里有什么地标？", 200)
+        fun resolve(prev: Message = earlier, current: Message = ask, now: Long = 201) =
+            privatePlaceQuestion(listOf(prev, current), listOf(current), now)
+        assertEquals("桥西阅览室有什么地标？", resolve())
+        listOf(earlier.copy(origin = "proactive"), earlier.copy(origin = "branch:x"), earlier.copy(isDualConversation = true),
+            earlier.copy(imageUrl = "image"), earlier.copy(replyToId = "old"), earlier.copy(userId = "other"),
+            earlier.copy(companionId = "other"), earlier.copy(timestamp = 201)).forEach { assertNull(resolve(it)) }
+        assertNull(resolve(current = ask.copy(content = "你在那里吗？")))
+        assertNull(resolve(current = ask.copy(replyToId = "a")))
+        assertNull(resolve(now = 300_201))
+        assertNull(resolve(earlier.copy(timestamp = 1), ask.copy(timestamp = 300_002), 300_002))
+        assertNull(privatePlaceQuestion(listOf(earlier, ask, ask.copy(id = "c")), listOf(ask), 201))
+        assertNull(privatePlaceQuestion(listOf(earlier, ask), listOf(ask, ask), 201))
+        assertNull(privatePlaceQuestion(listOf(earlier, ask.copy(content = "编辑后")), listOf(ask), 201))
+    }
+
     @Test fun retryContinuesAtFirstUncommittedInputAndNeverCrossesSessions() {
         val turn = ChatTurn("owner", "star")
         val first = input("1", "周五", 1)

@@ -54,6 +54,18 @@ object GroupRules {
     const val PRIVATE_MEMORY_LINE_LIMIT = 12
     const val PRIVATE_MEMORY_MAX_CHARS = 1200
 
+    /** Strip only leading addresses to members for topic lookup; keep the original transcript unchanged. */
+    internal fun questionSubject(text: String, memberNames: Collection<String>): String {
+        var rest = text.trimStart()
+        if (!rest.startsWith('@') && !rest.startsWith('＠')) return rest
+        val names = memberNames.map(String::trim).filter(String::isNotEmpty).sortedByDescending(String::length)
+        while (rest.startsWith('@') || rest.startsWith('＠')) {
+            val name = names.firstOrNull { rest.startsWith(it, 1, ignoreCase = true) } ?: break
+            rest = rest.drop(1 + name.length).trimStart { it.isWhitespace() || it in "，,、：:" }
+        }
+        return rest
+    }
+
     fun validName(raw: String): String {
         val name = raw.trim()
         require(name.codePointCount(0, name.length) in 1..NAME_MAX) {

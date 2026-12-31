@@ -2,11 +2,18 @@ package com.companion.cc.domain.character
 
 import com.companion.cc.domain.engine.EmotionalEngine
 import com.companion.cc.domain.identity.CurrentUserProvider
+import com.companion.cc.domain.model.CustomCharacter
 import com.companion.cc.domain.model.EmotionalState
 import com.companion.cc.domain.model.Message
 import com.companion.cc.domain.model.MessageRole
+import com.companion.cc.domain.model.PersonalityTraits
+import com.companion.cc.domain.repository.CustomCharacterRepository
 import com.companion.cc.domain.repository.MessageRepository
+import com.companion.cc.domain.world.Neighborhood
+import com.companion.cc.domain.world.NeighborhoodAlmanac
+import java.time.Clock
 import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -92,8 +99,8 @@ class CompanionTimelineTest {
         suspend fun prompt(id: String): String {
             whenever(inner.load("u", id)).thenReturn(state.copy(lastInteractionAt = last, scene = "在厨房",
                 lifeThread = "隐藏话题", caringAbout = "隐藏话题", lastInteractionMeaning = "隐藏话题"))
-            whenever(messages.getLatestMessagesOnce("u", id, 6)).thenReturn(listOf(
-                Message("a", "u", id, MessageRole.ASSISTANT, "要说说吗？", last)))
+            whenever(messages.lastChatReply(eq("u"), eq(id), any())).thenReturn(
+                Message("a", "u", id, MessageRole.ASSISTANT, "要说说吗？", last))
             return assembler.assemble("角色", "u", id, "好", local = true)
         }
         val muse = prompt("muse")
@@ -105,6 +112,73 @@ class CompanionTimelineTest {
             assertTrue("在厨房" in text && "不再提问" in text)
             assertFalse("隐藏话题" in text || "作息倾向" in text)
         }
+    }
+
+    @Test fun `evening preview answers tomorrow once and still distinguishes yesterday`() {
+        val now = noon.withHour(21)
+        val summary = CompanionTimeline.project("muse", life, now, null, Long.MAX_VALUE)
+        val board = Neighborhood.at(now)
+        val tomorrow = "明天街区有什么活动？"
+        assertTrue(board.schedule in requireNotNull(NeighborhoodAlmanac.lookup(now, tomorrow)))
+        assertEquals(NeighborhoodAlmanac.lookup(now, tomorrow), summary.neighborhoodGuidance(now, tomorrow))
+        val yesterday = "昨天街区有什么活动？"
+        val earlier = requireNotNull(NeighborhoodAlmanac.lookup(now, yesterday))
+        val answer = summary.neighborhoodGuidance(now, yesterday)
+        assertEquals(earlier, answer)
+        assertFalse(board.schedule in answer)
+        assertTrue(answer.length <= 300)
+    }
+
+    @Test fun `a specific walking question uses the map rather than a possibly unrelated show`() {
+        val summary = CompanionTimeline.project("muse", life, noon, null, Long.MAX_VALUE)
+        val answer = summary.neighborhoodGuidance(noon, "从桥西阅览室到河岸长廊走路要多久？")
+        assertTrue("桥西阅览室 → 河岸长廊" in answer && "约 3 分钟" in answer)
+        assertFalse(Neighborhood.at(noon).schedule in answer)
+    }
+
+    @Test fun `private prompts use the local calendar not the wake day and preserve active scenes`() = runTest {
+        val now = LocalDateTime.of(2027, 1, 1, 0, 30)
+        val zone = ZoneId.of("Asia/Shanghai")
+        val clock = Clock.fixed(now.atZone(zone).toInstant(), zone)
+        val inner = mock<InnerStateRepository>()
+        whenever(inner.load("u", "muse")).thenReturn(state.copy(lastInteractionAt = clock.millis() - 500, scene = "在厨房"))
+        val cards = mock<CustomCharacterRepository>()
+        val assembler = CharacterReplyAssembler(mock(), EmotionalEngine(), cards, CharacterBookEngine(),
+            mock(), mock(), inner, mock(), mock(), clock)
+        val current = Neighborhood.at(now).prompt("推理小说", true)
+        val query = "明天街区有什么活动？"
+        val tomorrow = requireNotNull(NeighborhoodAlmanac.lookup(now, query))
+        for (local in listOf(true, false)) {
+            val ordinary = assembler.assemble("角色", "u", "muse", "好", local = local)
+            assertTrue("在厨房" in ordinary && current.isNotBlank() && ordinary.split(current).size == 2)
+            assertFalse(tomorrow in ordinary)
+            val personal = assembler.assemble("角色", "u", "muse", "你昨天去了桥西阅览室吗？", local = local)
+            assertTrue("私聊中的到访问题" in personal && "在厨房" in personal)
+            assertFalse(current in personal || Neighborhood.at(now).schedule in personal)
+            val answer = assembler.assemble("角色", "u", "muse", query, local = local)
+            assertEquals(2, answer.split(tomorrow).size)
+            assertFalse(current in answer)
+        }
+        fun assertNoNotice(text: String) = assertFalse(Neighborhood.at(now).place in text || tomorrow in text)
+        val plan = requireNotNull(RecentActivity.fromReply("我准备去吃饭啦！", clock.millis() - 21_000))
+        val busy = assembler.assemble("角色", "u", "muse", query, groupActivity = plan)
+        assertTrue(tomorrow in busy && plan.guidance(clock.millis()) in busy && current !in busy)
+        assertNoNotice(assembler.assemble("角色", "u", "muse", "继续吃饭吧", groupActivity = plan))
+        for (activity in listOf(null, plan)) {
+            val check = assembler.assemble("角色", "u", "muse", "我们在桥西阅览室见面的约定还算数吗？", groupActivity = activity)
+            assertTrue("私聊中的约定核对" in check && "没有明确的新日期" in check)
+            assertFalse("私聊中的到访问题" in check || Neighborhood.at(now).schedule in check)
+            if (activity != null) assertTrue(activity.guidance(clock.millis()) in check)
+        }
+        val pastVisit = assembler.assemble("角色", "u", "muse", "你昨天去了桥西阅览室吗？", groupActivity = plan)
+        assertTrue("私聊中的到访问题" in pastVisit && plan.guidance(clock.millis()) in pastVisit)
+        assertNoNotice(assembler.assemble("角色", "u", "muse", query, includeTemperament = false))
+        // Even a colliding identifier cannot opt a custom world into the shared setting.
+        val card = CustomCharacter("muse", "u", "阿月", null, "", PersonalityTraits.default(), "", "",
+            emptyList(), null, null, scenario = "只生活在月球基地")
+        whenever(cards.getCharacterByIdForUser("muse", "u")).thenReturn(card).thenThrow(IllegalStateException())
+        assertNoNotice(assembler.assemble(card.scenario, "u", "muse", query))
+        assertNoNotice(assembler.assemble("角色", "u", "muse", query))
     }
 
     @Test fun `summary drops a result when the account changes during loading`() = runTest {

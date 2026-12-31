@@ -14,6 +14,8 @@ import com.companion.cc.domain.model.Prompts
 import com.companion.cc.domain.model.Relationship
 import com.companion.cc.domain.model.SpeakingStyle
 import com.companion.cc.domain.character.HumanLikeCharacterGuidance
+import com.companion.cc.domain.character.CharacterNuanceKeys
+import com.companion.cc.domain.model.PersonalityTraits
 
 object CustomCharacterPromptMapper {
     fun toCompanionConfig(character: CustomCharacter): CompanionConfig = CompanionConfig(
@@ -24,7 +26,8 @@ object CustomCharacterPromptMapper {
         enabled = true,
         prompts = Prompts(
             system = buildSystemPrompt(character),
-            greeting = (listOf(character.greetingMessage) + character.alternateGreetings).distinct(),
+            greeting = (listOf(character.greetingMessage) + character.alternateGreetings).map(String::trim)
+                .filter(String::isNotEmpty).distinct().ifEmpty { listOf("你好，我是${character.name}。") },
             farewell = listOf("再见"),
             fallback = listOf("我不太明白你的意思，能再说一遍吗？"),
         ),
@@ -89,7 +92,8 @@ object CustomCharacterPromptMapper {
             values = character.personality.customTraits.values.toList(),
             relationship = Relationship(
                 role = "陪伴者",
-                distance = "适度",
+                distance = character.personality.customTraits[com.companion.cc.domain.character.CharacterNuanceKeys.RELATIONSHIP_DISTANCE]
+                    ?.takeIf(String::isNotBlank) ?: "适度",
                 interactionStyle = rules.responseStyle.displayName,
                 addressUser = "你",
             ),
@@ -108,7 +112,7 @@ object CustomCharacterPromptMapper {
         appendLine(character.backstory)
         if (character.scenario.isNotBlank()) {
             appendLine()
-            appendLine("## 当前场景")
+            appendLine("## 开场设定（保留世界背景；时间、地点和手头的事以最近明确的变化为准）")
             appendLine(character.scenario)
         }
         if (character.creatorNotes.isNotBlank()) {
@@ -122,15 +126,30 @@ object CustomCharacterPromptMapper {
             appendLine(character.tags.joinToString("、"))
         }
         appendLine()
-        appendLine("## 人格特质")
+        // Reorder the existing card, including arbitrary imported traits, without copying any value twice.
+        val traits = character.personality.customTraits.toMutableMap()
+        fun section(title: String, vararg names: String) {
+            val lines = names.mapNotNull { name -> traits.remove(name)?.takeIf { it.isNotBlank() }?.let { "- $name：$it" } }
+            if (lines.isNotEmpty()) {
+                appendLine("## $title")
+                lines.forEach { appendLine(it) }
+            }
+        }
+        with(CharacterNuanceKeys) {
+            section("你在意什么", PersonalityTraits.NATURAL_DESCRIPTION_KEY, PREFERENCE, CONTRADICTION, LIMITS)
+            section("你平时惦记的事（不是已经发生的事）", DAILY_LIFE, LONG_GOAL, OFF_DUTY)
+            section("你怎样和人相处", RELATIONSHIP_DISTANCE, EXPRESSION_BOUNDARIES, CONFLICT_STYLE, LANGUAGE_HABITS, PROACTIVE_HABITS)
+        }
+        section("其他个人细节", *traits.keys.toTypedArray())
+        appendLine("## 人格特质（倾向，具体描写优先）")
         appendLine("- 开放性：${(character.personality.openness * 100).toInt()}%")
         appendLine("- 尽责性：${(character.personality.conscientiousness * 100).toInt()}%")
         appendLine("- 外向性：${(character.personality.extraversion * 100).toInt()}%")
         appendLine("- 宜人性：${(character.personality.agreeableness * 100).toInt()}%")
         appendLine("- 神经质：${(character.personality.neuroticism * 100).toInt()}%")
-        character.personality.customTraits.forEach { (name, value) ->
-            appendLine("- $name：$value")
-        }
+        appendLine("看重的两件事可能碰到一起。你会先注意到什么、舍不得什么，比报出性格更能说明你是谁。没有碰到在意的事，平常说话就好。")
+        appendLine("新情况可以改变这次的选择，不必改掉一贯的偏好。随口一提不是双方的约定，迟回也不等于疏远。")
+        appendLine("问候和场景是起点，不要每轮重演。只知道对方告诉你的事，不假装能看到屏幕外的对方。")
         character.behaviorRules?.let { rules ->
             appendLine()
             appendLine("## 行为规则")

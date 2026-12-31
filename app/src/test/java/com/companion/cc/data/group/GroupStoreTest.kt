@@ -310,6 +310,50 @@ class GroupStoreTest {
     }
 
     @Test
+    fun `asking who went retrieves the named place not someone else's unrelated visit`() = runTest {
+        val id = store.create("u1", "街区", listOf("a", "b"), GroupMode.CHAT)
+        val plan = store.append("u1", id, "a", "甲", "明天打算去桥西阅览室。")
+        val canceled = store.append("u1", id, "a", "甲", "桥西阅览室的约取消了，我要加班。")
+        store.update("u1", id, "街区", listOf("a", "b", "c"), GroupMode.CHAT)
+        repeat(30) { store.append("u1", id, "b", "乙", "昨天去过别处，去了没？第$it 回") }
+        store.append("u1", id, null, "我", "你们昨天去过桥西阅览室吗？")
+        for (pin in listOf(false, true)) {
+            if (pin) store.remember("u1", id, plan.id, true)
+            val view = store.context("u1", id, "b")
+            val expected = listOf(plan.id, canceled.id)
+            assertEquals(expected, view.lines.map { it.id }.filter { it in expected })
+            assertEquals(if (pin) setOf(canceled.id) else expected.toSet(), view.recalledIds)
+        }
+        assertTrue(store.context("u1", id, "c").recalledIds.isEmpty())
+    }
+
+    @Test
+    fun `a venue plan and its immediate correction stay together after a long absence`() = runTest {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val first = Instant.parse("2026-12-27T08:00:00Z")
+        val then = GroupStore(database, Clock.fixed(first, zone))
+        val id = then.create("u1", "周日碰面", listOf("a", "b"), GroupMode.CHAT)
+        val plan = then.append("u1", id, "a", "甲", "我想去桥西阅览室。")
+        val revision = then.append("u1", id, "a", "甲", "临时有事，我去不了了。")
+        then.update("u1", id, "周日碰面", listOf("a", "b", "c"), GroupMode.CHAT)
+        val second = then.append("u1", id, "b", "乙", "我也想去桥西阅览室。")
+        then.append("u1", id, "a", "甲", "改天吧。") // Not the author of the second plan.
+        repeat(24) { then.append("u1", id, "b", "乙", "其它话题$it") }
+        val later = GroupStore(database, Clock.fixed(first.plusSeconds(3 * 86400L), zone))
+        later.append("u1", id, null, "我", "你们后来去了桥西阅览室吗？")
+        assertEquals(setOf(plan.id, revision.id, second.id), later.context("u1", id, "b").recalledIds)
+        assertEquals(setOf(second.id), later.context("u1", id, "c").recalledIds)
+        assertTrue(later.context("u2", id, "b").lines.isEmpty())
+        later.remember("u1", id, plan.id, true)
+        val pinned = later.context("u1", id, "b")
+        assertEquals(setOf(revision.id, second.id), pinned.recalledIds)
+        assertEquals(listOf(plan.id, revision.id, second.id), pinned.lines.take(3).map { it.id })
+        assertEquals(setOf(second.id), later.context("u1", id, "c").recalledIds)
+        later.update("u1", id, "周日碰面", listOf("b", "c"), GroupMode.CHAT)
+        assertFalse(revision.id in later.context("u1", id, "b").recalledIds)
+    }
+
+    @Test
     fun `topic matches are bounded and never displace marked messages or cross into fiction`() = runTest {
         for (mode in GroupMode.entries) {
             val id = store.create("u1", "夜谈", listOf("a", "b"), mode)
@@ -376,6 +420,45 @@ class GroupStoreTest {
     }
 
     @Test
+    fun `marked group plans keep their source date and future rows do not crowd them out`() = runTest {
+        val first = Instant.parse("2026-12-31T16:30:00Z") // Jan 1 locally
+        val zone = ZoneId.of("Asia/Shanghai")
+        val original = GroupStore(database, Clock.fixed(first, zone))
+        val room = original.create("u1", "约书", listOf("a", "b"), GroupMode.CHAT)
+        val plan = original.append("u1", room, "a", "甲", "明天想去阅览室。")
+        original.remember("u1", room, plan.id, true)
+        val future = GroupStore(database, Clock.fixed(first.plusSeconds(7 * 86400L), zone))
+        repeat(GroupRules.PRIVATE_MEMORY_LINE_LIMIT) {
+            val line = future.append("u1", room, "b", "乙", "未来的记录$it")
+            future.remember("u1", room, line.id, true)
+        }
+        val later = GroupStore(database, Clock.fixed(first.plusSeconds(3 * 86400L), zone))
+        assertEquals("[2027-01-01] 群聊「约书」· 甲：明天想去阅览室。", later.privateMemories("u1", "b"))
+    }
+
+    @Test
+    fun `rolled back daily clock sees neither future plans nor pins until their time`() = runTest {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val day = Instant.parse("2027-01-01T13:00:00Z")
+        val first = GroupStore(database, Clock.fixed(day, zone))
+        val next = GroupStore(database, Clock.fixed(day.plusSeconds(86400), zone))
+        val room = first.create("u1", "过年", listOf("a", "b"), GroupMode.CHAT)
+        val plan = first.append("u1", room, "a", "甲", "明天想去阅览室。")
+        first.remember("u1", room, plan.id, true)
+        val question = first.append("u1", room, null, "我", "什么时候出发？")
+        repeat(GroupRules.CONTEXT_RECENT_LIMIT + 1) {
+            val future = next.append("u1", room, "b", "乙", "次日的新消息$it")
+            next.remember("u1", room, future.id, true)
+        }
+        assertEquals(listOf(plan.id, question.id), first.context("u1", room, "a").lines.map { it.id })
+        assertTrue(next.context("u1", room, "a").lines.any { it.text.startsWith("次日的新消息") })
+        // Fiction's evidence is ordered by turn, not by a real-world simulated clock.
+        val story = first.create("u1", "虚构场景", listOf("a", "b"), GroupMode.STORY)
+        val scene = next.append("u1", story, "b", "乙", "第二幕。")
+        assertEquals(scene.id, first.context("u1", story, "a").lines.single().id)
+    }
+
+    @Test
     fun `private memories only expose marked lines from chat groups and revoke on delete`() = runTest {
         val chat = store.create("u1", "日常群", listOf("a", "b"), GroupMode.CHAT)
         store.append("u1", chat, null, "我", "没有标记的话")
@@ -437,12 +520,14 @@ class GroupStoreTest {
         assertTrue(memories.contains("我"))
         assertFalse(memories.contains("普通私聊内容"))
         // Newest whole entries fit first; older ones are dropped instead of cutting a line mid-way.
-        assertTrue(memories.contains("私有记忆20-"))
-        assertTrue(memories.contains("私有记忆10-"))
-        assertFalse(memories.contains("私有记忆9-"))
-        assertTrue(memories.lines().first().contains("私有记忆10-"))
-        assertTrue(memories.lines().last().contains("私有记忆20-"))
-        assertTrue(memories.lines().all { it.startsWith("群聊「很长很长的群」· ") })
+        val lines = memories.lines()
+        val indices = lines.map { it.substringAfter("私有记忆").substringBefore('-').toInt() }
+        assertTrue(indices.size in 2..19)
+        assertEquals((21 - indices.size..20).toList(), indices)
+        val first = lines.first()
+        val preceding = first.replace("私有记忆${indices.first()}-", "私有记忆${indices.first() - 1}-")
+        assertTrue(memories.length + 1 + preceding.length > GroupRules.PRIVATE_MEMORY_MAX_CHARS)
+        assertTrue(lines.all { it.matches(Regex("\\[\\d{4}-\\d{2}-\\d{2}] 群聊「很长很长的群」· .+")) })
         assertTrue(memories.lines().all { it.contains("：") })
         assertTrue(memories.lines().all { it.endsWith("内容") })
 

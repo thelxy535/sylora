@@ -294,6 +294,8 @@ class GroupPrivateRoundTripTest {
     )
 
     private fun planOnlyGroup(privateMeal: Boolean): List<PublicTurn> {
+        val clock = java.time.Clock.fixed(java.time.Instant.parse("2026-09-01T04:00:00Z"),
+            java.time.ZoneId.of("Asia/Shanghai"))
         val declaration = "我准备去食堂吃饭。"
         val meal = "我刚拿到饭。袖口的纸鹤扣只告诉你。"
         val natural = "谢谢你惦记，等会儿再聊。"
@@ -306,7 +308,7 @@ class GroupPrivateRoundTripTest {
             add(listOf(natural))
             add(listOf(peerAnswer))
         }
-        return withScene(replies) {
+        return withScene(replies, clock = clock) {
             val observations = mutableListOf<PublicTurn>()
             suspend fun record() {
                 val call = wire.calls.last()
@@ -334,7 +336,7 @@ class GroupPrivateRoundTripTest {
             // not replace the 20-second-old public anchor, even in the clock fields compared below.
             db.openHelper.writableDatabase.execSQL(
                 "UPDATE group_lines SET createdAt = ? + seq * 1000 WHERE roomId = ?",
-                arrayOf(System.currentTimeMillis() - 22_000L, id)
+                arrayOf(clock.millis() - 22_000L, id)
             )
             reopenGroup()
 

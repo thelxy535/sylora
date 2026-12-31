@@ -3,6 +3,7 @@ package com.companion.cc.domain.character
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
+import com.companion.cc.domain.commitment.CommitmentRepository.CommitmentView
 
 /**
  * 时间感注入（V9PM 深度③）。
@@ -11,6 +12,13 @@ import java.time.ZoneId
  * Prompt 区块，让所有回复入口共享同一份时间上下文。首轮也提供本地时间。
  */
 object TimeAwarenessBuilder {
+
+    /** A deleted and later recreated memory must not inherit its old reminder. */
+    internal fun nextFollowUp(rows: List<CommitmentView>, recalled: Map<String, Long>, now: Long): CommitmentView? =
+        rows.asSequence().filter { row ->
+            val memoryAt = recalled[row.promise]
+            memoryAt != null && row.createdAt in memoryAt..now && row.status == "ACTIVE" && row.dueAt > now
+        }.minWithOrNull(compareBy({ it.dueAt }, { it.id }))
 
     fun build(
         nowMs: Long,
@@ -46,7 +54,7 @@ object TimeAwarenessBuilder {
         }
         if (!commitment.isNullOrBlank() && commitmentDueAtMs != null && commitmentDueAtMs > nowMs) {
             val due = Instant.ofEpochMilli(commitmentDueAtMs).atZone(zone)
-            lines.add("有个未完成的约定：${commitment.trim()}（约定在${due.monthValue}月${due.dayOfMonth}日）")
+            lines.add("相关约定：${commitment.trim()}。提醒安排在${due.monthValue}月${due.dayOfMonth}日，仅是回访时间，不代表约好的日期或事情的结果。")
         }
         return "\n\n## 时间感知\n" + lines.joinToString("\n") { "- $it" }
     }

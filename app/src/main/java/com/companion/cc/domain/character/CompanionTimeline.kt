@@ -1,6 +1,9 @@
 package com.companion.cc.domain.character
 
 import com.companion.cc.domain.model.CustomCharacter
+import com.companion.cc.domain.world.Neighborhood
+import com.companion.cc.domain.world.NeighborhoodAlmanac
+import com.companion.cc.domain.world.NeighborhoodRoutes
 import java.time.LocalDateTime
 
 /** Character-only projection. No user text, room details or memory content belongs in this card. */
@@ -24,6 +27,13 @@ data class CompanionLifeSummary(
         if (recollection.isNotBlank()) append("个人往事（不是现在，也不代表向别人讲过）：$recollection。")
         append("这些不是用户经历或共同记忆，不改变当前场景；和明确说过的近况冲突时以近况为准。只有被问起或恰好相关时才带出一点。")
     }
+}
+
+// Public context only: use the sampled wall time, not the character's wake day or archived events.
+internal fun CompanionLifeSummary.neighborhoodGuidance(now: LocalDateTime, question: String?): String {
+    question?.let { NeighborhoodRoutes.lookup(it, now) }?.let { return it }
+    // An explicit date is a lookup, not an opportunity to introduce today's unrelated activity.
+    return question?.let { NeighborhoodAlmanac.lookup(now, it) } ?: Neighborhood.at(now).prompt(interest, resting)
 }
 
 internal fun CustomCharacter.lifeInterests(): List<String> {

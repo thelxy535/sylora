@@ -12,7 +12,8 @@ internal fun ScheduleEntity.afterDelivery(delivery: ScheduleDelivery, now: Long)
     val status = when {
         recurrence == "DAILY" -> "ACTIVE"
         delivery == ScheduleDelivery.MISSED -> "MISSED"
-        prompt.startsWith("【承诺】") -> "FULFILLED"
+        // Sending the reminder is observable; carrying out the promise is not.
+        prompt.startsWith("【承诺】") -> "REMINDED"
         else -> "COMPLETED"
     }
     val next = if (recurrence == "DAILY") maxOf(nextRunAt, now) + 86_400_000L else nextRunAt

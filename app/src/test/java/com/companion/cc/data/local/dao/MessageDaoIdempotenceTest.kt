@@ -49,6 +49,21 @@ class MessageDaoIdempotenceTest {
         assertEquals(false, stored.single().isFavorited)
     }
 
+    @Test fun lastChatReplyIgnoresOtherSpeakersBranchesFutureAndBusyTail() = runTest {
+        val dao = database.messageDao()
+        val row = message("a", "earlier", false).copy(role = "assistant", origin = "chat", timestamp = 100)
+        val winner = row.copy(id = "b")
+        dao.insertMessagesIgnoringExisting(listOf(row, winner, row.copy(id = "clock", timestamp = 300),
+            row.copy(id = "other", userId = "another", timestamp = 102),
+            row.copy(id = "char", companionId = "other", timestamp = 102),
+            row.copy(id = "fork", origin = "branch:old", timestamp = 102),
+            row.copy(id = "user", role = "user", timestamp = 102)) +
+            (1..12).map { row.copy(id = "ping$it", origin = "proactive", timestamp = 102L + it) })
+        assertEquals(null, dao.lastChatReply(row.userId, row.companionId, 99))
+        assertEquals(winner, dao.lastChatReply(row.userId, row.companionId, 100))
+        assertEquals(winner, dao.lastChatReply(row.userId, row.companionId, 299))
+    }
+
     @Test fun nestedBranchesRetainMetadataAndHideInactiveSuffixes() = runTest {
         val dao = database.messageDao()
         val root = message("original:*", "old", true)

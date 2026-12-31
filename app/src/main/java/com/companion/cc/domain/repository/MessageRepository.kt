@@ -30,6 +30,8 @@ interface MessageRepository {
         limit: Int = 100
     ): List<Message> = getLatestMessages(userId, companionId, limit).first()
 
+    suspend fun lastChatReply(userId: String, companionId: String, nowMs: Long): Message?
+
     suspend fun getProactiveMessagesOnce(
         userId: String,
         companionId: String,

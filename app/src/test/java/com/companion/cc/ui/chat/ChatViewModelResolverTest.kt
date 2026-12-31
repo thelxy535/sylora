@@ -174,7 +174,7 @@ class ChatViewModelResolverTest {
             typingStateManager = typingStateManager,
             characterReplyAssembler = mock<CharacterReplyAssembler> {
                 // 保持旧语义：透传角色 system prompt；若有 onTrace 则回调，模拟真实召回后上报
-                onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any(), anyOrNull()) } doAnswer { invocation ->
+                onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any(), anyOrNull(), anyOrNull()) } doAnswer { invocation ->
                     val base = invocation.getArgument<String>(0)
                     val onTrace = invocation.getArgument<(String) -> Unit>(5)
                     onTrace("trace-1")
@@ -193,7 +193,7 @@ class ChatViewModelResolverTest {
     /** 供"召回失败"场景使用：让 mock 组装器触发 onRetrievalError。 */
     private fun installFailingRetrievalAssembler() {
         val failingAssembler = mock<com.companion.cc.domain.character.CharacterReplyAssembler> {
-            onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any(), anyOrNull()) } doAnswer { invocation ->
+            onBlocking { assemble(any(), any(), any(), any(), any(), any(), any(), any(), anyOrNull(), anyOrNull()) } doAnswer { invocation ->
                 val base = invocation.getArgument<String>(0)
                 val onRetrievalError = invocation.getArgument<(Throwable) -> Unit>(6)
                 onRetrievalError(IllegalStateException("retrieval unavailable"))
@@ -819,7 +819,7 @@ class ChatViewModelResolverTest {
         advanceUntilIdle()
 
         val projection = argumentCaptor<RecentActivity>()
-        verify(replyAssembler).assemble(any(), any(), any(), any(), any(), any(), any(), any(), projection.capture())
+        verify(replyAssembler).assemble(any(), any(), any(), any(), any(), any(), any(), any(), projection.capture(), org.mockito.kotlin.isNull())
         val state = projection.firstValue
         assertEquals(at, state.at)
         assertEquals(queue.timestamp, state.updatedAt)

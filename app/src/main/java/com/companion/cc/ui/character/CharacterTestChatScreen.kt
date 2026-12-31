@@ -31,7 +31,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,13 +67,14 @@ fun CharacterTestChatScreen(
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val isSending by viewModel.isSending.collectAsStateWithLifecycle()
     val attitude by viewModel.attitude.collectAsStateWithLifecycle()
-    val characterName by viewModel.characterName.collectAsStateWithLifecycle()
+    val failed by viewModel.failed.collectAsStateWithLifecycle()
     val draft by CharacterPreviewStore.draft.collectAsStateWithLifecycle()
+    val characterName = draft?.name ?: "草稿已失效"
 
     val tokens = LocalVisualTheme.current.tokens
     val largeText = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() > 36.dp }
     val listState = rememberLazyListState()
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable(draft?.id) { mutableStateOf("") }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content) {
         if (messages.isNotEmpty()) listState.scrollToItem(messages.size - 1)
@@ -107,7 +109,7 @@ fun CharacterTestChatScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    "感受 TA 的脾气，返回可继续调整",
+                    "试聊不写入正式记忆，返回可继续调整",
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -165,6 +167,17 @@ fun CharacterTestChatScreen(
             }
         }
 
+        if (draft == null) {
+            TextButton(onClick = onNavigateBack, modifier = Modifier.fillMaxWidth()) { Text("返回角色编辑") }
+            return@Column
+        }
+        failed?.let { text ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("未发出：$text", Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { viewModel.send(text) }, enabled = !isSending) { Text("重试") }
+            }
+        }
         GlassBottomDock(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
@@ -185,8 +198,7 @@ fun CharacterTestChatScreen(
                     icon = Icons.Default.Send,
                     contentDescription = "发送",
                     onClick = {
-                        viewModel.send(input)
-                        input = ""
+                        if (viewModel.send(input)) input = ""
                     },
                     enabled = input.isNotBlank() && !isSending,
                     size = 48.dp,

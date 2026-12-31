@@ -103,6 +103,7 @@ interface GroupDao {
         INNER JOIN group_rooms AS r ON r.id = l.roomId AND r.userId = l.userId
         WHERE l.userId = :userId AND l.roomId = :roomId
           AND l.seq > :afterSeq AND l.remembered = 1
+          AND (:asOf IS NULL OR l.createdAt BETWEEN 0 AND :asOf)
         ORDER BY l.seq DESC
         LIMIT :limit
         """
@@ -111,7 +112,8 @@ interface GroupDao {
         userId: String,
         roomId: String,
         afterSeq: Long,
-        limit: Int
+        limit: Int,
+        asOf: Long?
     ): List<GroupLineEntity>
 
     @Query(
@@ -120,6 +122,7 @@ interface GroupDao {
         INNER JOIN group_rooms AS r ON r.id = l.roomId AND r.userId = l.userId
         WHERE l.userId = :userId AND l.roomId = :roomId
           AND l.seq > :afterSeq
+          AND (:asOf IS NULL OR l.createdAt BETWEEN 0 AND :asOf)
         ORDER BY l.seq DESC
         LIMIT :limit
         """
@@ -128,7 +131,8 @@ interface GroupDao {
         userId: String,
         roomId: String,
         afterSeq: Long,
-        limit: Int
+        limit: Int,
+        asOf: Long? = null
     ): List<GroupLineEntity>
 
     @Query("""
@@ -151,6 +155,14 @@ interface GroupDao {
 
     @RawQuery
     suspend fun topicMatches(query: SupportSQLiteQuery): List<GroupLineEntity>
+
+    // Only immediate neighbours of the bounded anchor/match set, from current speakers.
+    @Query("SELECT * FROM group_lines WHERE userId = :owner AND roomId = :room AND seq IN (:seqs) " +
+        "AND seq > :afterSeq AND seq < :beforeSeq AND createdAt BETWEEN 1 AND :now AND remembered = 0 " +
+        "AND (senderId IS NULL OR EXISTS (SELECT 1 FROM group_members m WHERE m.userId = :owner " +
+        "AND m.roomId = :room AND m.characterId = group_lines.senderId))")
+    suspend fun recallNeighbours(owner: String, room: String, seqs: List<Long>, afterSeq: Long,
+                                 beforeSeq: Long, now: Long): List<GroupLineEntity>
 
     @Query("""
         SELECT EXISTS(SELECT 1 FROM group_lines l JOIN group_members m
@@ -213,8 +225,8 @@ interface GroupDao {
         INNER JOIN group_members AS m
             ON m.roomId = r.id AND m.userId = r.userId AND m.characterId = :characterId
         WHERE r.userId = :userId AND r.mode = :mode AND l.remembered = 1
-          AND l.seq > m.joinedAfterSeq
-        ORDER BY l.createdAt DESC, l.seq DESC
+          AND l.seq > m.joinedAfterSeq AND l.createdAt BETWEEN 0 AND :now
+        ORDER BY l.createdAt DESC, l.seq DESC, l.id DESC
         LIMIT :limit
         """
     )
@@ -222,6 +234,7 @@ interface GroupDao {
         userId: String,
         characterId: String,
         mode: String,
+        now: Long,
         limit: Int
     ): List<GroupPrivateMemoryRow>
 }

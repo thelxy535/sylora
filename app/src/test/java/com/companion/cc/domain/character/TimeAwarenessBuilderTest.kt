@@ -10,6 +10,7 @@ import org.junit.Test
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import com.companion.cc.domain.commitment.CommitmentRepository.CommitmentView
 
 class TimeAwarenessBuilderTest {
     @Test fun `holiday follows local calendar without a previous conversation`() {
@@ -58,12 +59,12 @@ class TimeAwarenessBuilderTest {
         assertTrue("仍是同一段聊天" in block(RecentActivity.WINDOW_MS - 1))
         val later = block(RecentActivity.WINDOW_MS)
         assertTrue("旧动作" in later && "仍是同一段聊天" !in later)
-        assertTrue("圣诞节" in later && "00:01:00" in later && "约定在12月25日" in later)
+        assertTrue("圣诞节" in later && "00:01:00" in later && "提醒安排在12月25日" in later)
         assertFalse("圣诞节" in TimeAwarenessBuilder.build(now, null, null, null, ZoneId.of("UTC")))
     }
 
     @Test
-    fun `open commitment is included with due date`() {
+    fun `follow up date is not the date agreed by the characters`() {
         val now = msOf(2026, 9, 5, 12, 0)
         val block = TimeAwarenessBuilder.build(
             nowMs = now,
@@ -72,7 +73,18 @@ class TimeAwarenessBuilderTest {
             commitmentDueAtMs = now + 86_400_000L
         )
         assertTrue(block.contains("提醒用户早点睡"))
-        assertTrue(block.contains("9月6日"))
+        assertTrue(block.contains("提醒安排在9月6日"))
+        assertFalse("约定在9月6日" in block || "未完成的约定" in block)
+    }
+
+    @Test fun `a follow up requires the current confirmation and is not repeated after delivery`() {
+        val valid = CommitmentView("b", "u", "c", "周末看展", 140, "ACTIVE", 90)
+        val recalled = mapOf(valid.promise to 80L)
+        val invalid = listOf(valid.copy(createdAt = 79), valid.copy(status = "REMINDED"),
+            valid.copy(status = "FULFILLED"), valid.copy(createdAt = 101), valid.copy(dueAt = 100),
+            valid.copy(promise = "另一件事"))
+        assertEquals(null, TimeAwarenessBuilder.nextFollowUp(invalid, recalled, 100))
+        assertEquals(valid, TimeAwarenessBuilder.nextFollowUp(invalid + valid.copy(dueAt = 160) + valid, recalled, 100))
     }
 
     @Test

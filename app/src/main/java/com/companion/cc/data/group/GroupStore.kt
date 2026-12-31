@@ -10,6 +10,7 @@ import com.companion.cc.domain.group.GroupRoom
 import com.companion.cc.domain.group.GroupTurnContext
 import com.companion.cc.domain.group.GroupRules
 import com.companion.cc.domain.memory.RecallTopics
+import com.companion.cc.domain.world.VenueRecollection
 import com.companion.cc.domain.model.ExportGroup
 import com.companion.cc.domain.model.ExportGroupLine
 import com.companion.cc.domain.model.ExportGroupMember
@@ -276,24 +277,19 @@ class GroupStore @Inject constructor(
     /** Resolve follow-ups from recent user turns only. No indexing, copying or re-saving old text. */
     private suspend fun recallEarlier(
         owner: String, room: String, afterSeq: Long, recent: List<GroupLineEntity>, now: Long, slots: Int,
-        memberNames: List<String>
+        memberNames: List<String>, remembered: List<GroupLineEntity>
     ): List<GroupLineEntity> {
         if (slots <= 0 || recent.size < GroupRules.CONTEXT_RECENT_LIMIT) return emptyList()
         // DAO returns newest first. Never let an old match become the query for the next round.
         // A leading address isn't the subject. Preserve the stored text and handle “＠青柚后来呢？”
         // without swallowing the question or guessing where an unknown name ends.
-        val names = memberNames.map { it.trim() }.filter { it.isNotEmpty() }.sortedByDescending { it.length }
-        fun subject(text: String): String {
-            var rest = text.trimStart()
-            while (rest.startsWith('@') || rest.startsWith('＠')) {
-                val name = names.firstOrNull { rest.startsWith(it, 1, ignoreCase = true) } ?: break
-                rest = rest.drop(1 + name.length).trimStart { it.isWhitespace() || it in "，,、：:" }
-            }
-            return rest
-        }
-        val turns = recent.asSequence().filter { it.senderId == null }.take(2).map { subject(it.text) }.toList()
+        val turns = recent.asSequence().filter { it.senderId == null }.take(2)
+            .map { GroupRules.questionSubject(it.text, memberNames) }.toList()
         val query = turns.firstOrNull() ?: return emptyList()
-        val terms = RecallTopics.terms(RecallTopics.resolve(query, turns.getOrNull(1).orEmpty()))
+        val subject = RecallTopics.resolve(query, turns.getOrNull(1).orEmpty())
+        // For attendance questions retrieve the place itself, not unrelated remarks like “去过”.
+        val venue = VenueRecollection.subject(subject)
+        val terms = venue?.let { listOf(it) } ?: RecallTopics.terms(subject)
         if (terms.isEmpty()) return emptyList()
         // Only the number of terms changes the SQL. Treat the terms as literals, not LIKE patterns.
         val score = terms.joinToString(" + ") { "(instr(lower(l.text), ?) > 0)" }
@@ -306,8 +302,30 @@ class GroupStore @Inject constructor(
               AND hits > 0
             ORDER BY hits DESC, l.seq DESC LIMIT ?
         """.trimIndent()
-        return dao.topicMatches(SimpleSQLiteQuery(sql, arrayOf(*terms.toTypedArray(), owner, room,
-            afterSeq, recent.last().seq, now, minOf(slots, GroupRules.CONTEXT_RECALL_LIMIT))))
+        val limit = minOf(slots, GroupRules.CONTEXT_RECALL_LIMIT)
+        val matches = dao.topicMatches(SimpleSQLiteQuery(sql, arrayOf(*terms.toTypedArray(), owner, room,
+            afterSeq, recent.last().seq, now, limit)))
+        if (venue == null) return matches
+        val cutoff = recent.last().seq
+        val anchors = remembered.filter { venue in it.text && it.seq < cutoff && it.createdAt in 1..now }
+        val neighbours = (anchors + matches).map { it.seq + 1 }.distinct()
+        if (neighbours.isEmpty()) return matches
+        val next = dao.recallNeighbours(owner, room, neighbours, afterSeq, cutoff, now)
+            .associateBy { it.seq }
+        fun correctionFor(line: GroupLineEntity) = next[line.seq + 1]?.takeIf {
+            line.senderId == it.senderId && it.createdAt - line.createdAt in 0L..30L * 60_000 &&
+                VenueRecollection.isImmediateRevision(it.text)
+        }
+        val selected = linkedMapOf<String, GroupLineEntity>()
+            // A pinned plan is already in the transcript. Its unpinned cancellation still matters.
+        anchors.mapNotNull(::correctionFor).distinctBy { it.id }.take(limit).associateByTo(selected) { it.id }
+        for (line in matches) {
+            if (selected.size == limit) break
+            // An update naming the venue may itself have ranked above the plan in SQL.
+            val missing = listOfNotNull(line, correctionFor(line)).filterNot { it.id in selected }
+            if (selected.size + missing.size <= limit) missing.associateByTo(selected) { it.id }
+        }
+        return selected.values.toList()
     }
 
     /** Visible shared memories, relevant earlier remarks and recent lines, ordered old to new. */
@@ -321,23 +339,26 @@ class GroupStore @Inject constructor(
         return database.withTransaction {
             val currentRoom = dao.findRoom(owner, room) ?: return@withTransaction GroupTurnContext()
             val membership = dao.member(owner, room, member) ?: return@withTransaction GroupTurnContext()
+            // A clock rollback or restored backup can contain later turns. Filter before LIMIT so
+            // they cannot displace what this daily character actually knows as of this turn.
+            val now = if (currentRoom.mode == GroupMode.CHAT.name) clock.millis() else null
             val remembered = dao.visibleRememberedLines(
-                owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_REMEMBERED_LIMIT
+                owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_REMEMBERED_LIMIT, now
             )
             val recent = dao.visibleRecentLines(
-                owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_RECENT_LIMIT
+                owner, room, membership.joinedAfterSeq, GroupRules.CONTEXT_RECENT_LIMIT, now
             )
             val base = (remembered + recent).distinctBy { it.id }
-            if (currentRoom.mode != GroupMode.CHAT.name || base.isEmpty()) {
+            if (now == null || base.isEmpty()) {
                 return@withTransaction GroupTurnContext(base.sortedBy { it.seq }.map { it.toDomain() })
             }
-            val now = clock.millis()
             val progress = recentProgress(owner, member, now, room)
             // A long absence changes the clock, not the lifetime of an activity.
             val lastSpokeAt = progress.lastSpokeAt
                 ?: dao.lastVisibleSpeech(owner, room, member, membership.joinedAfterSeq, now)
             val slots = GroupRules.CONTEXT_RECENT_LIMIT + GroupRules.CONTEXT_REMEMBERED_LIMIT - base.size
-            val recalled = recallEarlier(owner, room, membership.joinedAfterSeq, recent, now, slots, memberNames.values.toList())
+            val recalled = recallEarlier(owner, room, membership.joinedAfterSeq, recent, now, slots,
+                memberNames.values.toList(), remembered)
             val lines = (base + recalled).sortedBy { it.seq }.map { it.toDomain() }
             val ties = if (memberNames.isEmpty()) emptyMap() else GroupPeerHistory.replay(
                 member, memberNames, dao.members(owner, room).associate { it.characterId to it.joinedAfterSeq }, now
@@ -356,20 +377,24 @@ class GroupStore @Inject constructor(
         val member = characterId.trim()
         if (owner.isEmpty() || member.isEmpty()) return ""
         val rows = dao.privateMemoryRows(
-            owner, member, GroupMode.CHAT.name, GroupRules.PRIVATE_MEMORY_LINE_LIMIT
+            owner, member, GroupMode.CHAT.name, clock.millis(), GroupRules.PRIVATE_MEMORY_LINE_LIMIT
         )
         if (rows.isEmpty()) return ""
         val seen = HashSet<String>()
         // Rows arrive newest first: keep the newest whole entries that fit, drop older ones.
         val kept = ArrayList<String>()
         val max = GroupRules.PRIVATE_MEMORY_MAX_CHARS
+        val zone = clock.zone
         var used = 0
         for (row in rows) {
             if (row.text.isBlank() || !seen.add(row.lineId)) continue
             val speaker = row.senderName.trim().ifBlank {
                 if (row.senderId == null) "用户" else "成员"
             }
-            val entry = "群聊「${row.roomName.trim()}」· $speaker：${row.text.trim()}"
+            // Backups store instants, not the speaker's original time zone.
+            val day = if (row.createdAt == 0L) "日期未知" else
+                java.time.Instant.ofEpochMilli(row.createdAt).atZone(zone).toLocalDate().toString()
+            val entry = "[$day] 群聊「${row.roomName.trim()}」· $speaker：${row.text.trim()}"
             if (kept.isEmpty() && entry.length > max) {
                 kept += truncate(entry, max)
                 break

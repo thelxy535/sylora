@@ -54,6 +54,11 @@ interface MessageDao {
         limit: Int
     ): List<MessageEntity>
 
+    @Query("""SELECT * FROM messages WHERE user_id = :userId AND companion_id = :companionId
+        AND role = 'assistant' AND origin = 'chat' AND timestamp BETWEEN 1 AND :nowMs
+        ORDER BY timestamp DESC, id DESC LIMIT 1""")
+    suspend fun lastChatReply(userId: String, companionId: String, nowMs: Long): MessageEntity?
+
     /** Bounded recent proactive messages; older ones stay reachable through search. */
     @Query("""
         SELECT * FROM messages

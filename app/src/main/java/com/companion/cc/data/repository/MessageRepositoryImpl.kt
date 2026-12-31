@@ -43,6 +43,9 @@ class MessageRepositoryImpl @Inject constructor(
         .map { it.toDomain() }
         .reversed()
 
+    override suspend fun lastChatReply(userId: String, companionId: String, nowMs: Long): Message? =
+        messageDao.lastChatReply(userId, companionId, nowMs)?.toDomain()
+
     override suspend fun getProactiveMessagesOnce(
         userId: String,
         companionId: String,
@@ -182,4 +185,3 @@ internal fun Message.toEntity() = MessageEntity(
         isFavorited = isFavorited,
         origin = origin
     )
-

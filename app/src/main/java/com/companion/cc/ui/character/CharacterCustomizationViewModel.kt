@@ -141,29 +141,45 @@ class CharacterCustomizationViewModel @Inject constructor(
         _behaviorRules.value = fields.rules
         _rhythm.value = fields.rhythm
     }
-    /** V9PM：组装试聊草稿（不入库；userId 用占位，试聊屏自行管理会话） */
+    /** Both preview and save take one immutable form snapshot before suspending. */
     fun buildDraft(): CustomCharacter? {
+        val existing = _currentCharacter.value
         val name = _name.value.trim()
-        if (name.isEmpty()) return null
+        if (name.isEmpty() || !canSaveCharacter(editingCharacterId, existing)) return null
+        val now = System.currentTimeMillis()
         return CustomCharacter(
-            id = editingCharacterId ?: "preview_${System.currentTimeMillis()}",
+            id = existing?.id ?: "preview",
             userId = "draft",
             name = name,
-            avatar = null,
+            avatar = existing?.avatar,
             description = _description.value.trim(),
-            personality = _personality.value,
+            personality = _personality.value.withNaturalDescription(_personality.value.naturalDescription()),
             backstory = _backstory.value.trim(),
-            greetingMessage = _greetingMessage.value,
+            greetingMessage = _greetingMessage.value.trim(),
             exampleDialogues = _exampleDialogues.value,
             voiceConfig = _voiceConfig.value,
             behaviorRules = _behaviorRules.value,
             rhythm = _rhythm.value,
+            scenario = _scenario.value,
+            alternateGreetings = _alternateGreetings.value,
+            creatorNotes = _creatorNotes.value,
+            creator = _creator.value,
+            characterVersion = _characterVersion.value,
+            tags = _tags.value,
+            systemPromptOverride = _systemPromptOverride.value,
+            postHistoryInstructions = _postHistoryInstructions.value,
+            characterBook = _characterBook.value,
+            isCustom = existing?.isCustom ?: true,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
         )
     }
 
     fun loadCharacterForEdit(characterId: String) {
         if (editingCharacterId == characterId && _currentCharacter.value != null) return
         editingCharacterId = characterId
+        resetForm()
+        _saveState.value = CharacterSaveState.Idle
         viewModelScope.launch {
             try {
                 val userId = currentUserProvider.requireUserId()
@@ -180,20 +196,22 @@ class CharacterCustomizationViewModel @Inject constructor(
                     _behaviorRules.value = character.behaviorRules ?: BehaviorRules.default()
                     _voiceConfig.value = character.voiceConfig ?: VoiceConfig.default()
                     _exampleDialogues.value = character.exampleDialogues
-            _scenario.value = character.scenario
-            _alternateGreetings.value = character.alternateGreetings
-            _creatorNotes.value = character.creatorNotes
-            _creator.value = character.creator
-            _characterVersion.value = character.characterVersion
-            _tags.value = character.tags
-            _systemPromptOverride.value = character.systemPromptOverride
-            _postHistoryInstructions.value = character.postHistoryInstructions
-            _characterBook.value = character.characterBook
+                    _scenario.value = character.scenario
+                    _alternateGreetings.value = character.alternateGreetings
+                    _creatorNotes.value = character.creatorNotes
+                    _creator.value = character.creator
+                    _characterVersion.value = character.characterVersion
+                    _tags.value = character.tags
+                    _systemPromptOverride.value = character.systemPromptOverride
+                    _postHistoryInstructions.value = character.postHistoryInstructions
+                    _characterBook.value = character.characterBook
                 } else {
                     _saveState.value = CharacterSaveState.Failure("找不到要编辑的角色")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _saveState.value = CharacterSaveState.Failure("加载角色失败: ${e.message}")
+                if (editingCharacterId == characterId) _saveState.value = CharacterSaveState.Failure("加载角色失败: ${e.message}")
             }
         }
     }
@@ -219,6 +237,8 @@ class CharacterCustomizationViewModel @Inject constructor(
             _saveState.value = CharacterSaveState.Failure("请填写名称、简短描述和背景故事")
             return
         }
+        val draft = buildDraft() ?: return
+        val existing = _currentCharacter.value
         if (!saveGate.tryAcquire()) {
             return // 防止重复保存
         }
@@ -231,51 +251,20 @@ class CharacterCustomizationViewModel @Inject constructor(
                 check(userId == expectedOwner && owner == userId && (_currentCharacter.value?.userId ?: userId) == userId) {
                     "账号已切换，请重新打开角色"
                 }
-                val saved = _currentCharacter.value?.let { existing ->
-                    characterManager.updateCharacter(
-                        existing.copy(
-                            name = _name.value,
-                            description = _description.value,
-                            personality = _personality.value,
-                            backstory = _backstory.value,
-                            greetingMessage = _greetingMessage.value,
-                            behaviorRules = _behaviorRules.value,
-                            voiceConfig = _voiceConfig.value,
-                            exampleDialogues = _exampleDialogues.value,
-                            scenario = _scenario.value,
-                            alternateGreetings = _alternateGreetings.value,
-                            creatorNotes = _creatorNotes.value,
-                            creator = _creator.value,
-                            characterVersion = _characterVersion.value,
-                            tags = _tags.value,
-                            systemPromptOverride = _systemPromptOverride.value,
-                            postHistoryInstructions = _postHistoryInstructions.value,
-                            characterBook = _characterBook.value,
-                            rhythm = _rhythm.value,
-                        )
-                    )
-                } ?: characterManager.createCharacter(
-                    userId = userId,
-                    name = _name.value,
-                    description = _description.value,
-                    personality = _personality.value,
-                    backstory = _backstory.value,
-                    greetingMessage = _greetingMessage.value,
-                    exampleDialogues = _exampleDialogues.value,
-                    voiceConfig = _voiceConfig.value,
-                    behaviorRules = _behaviorRules.value,
-                    scenario = _scenario.value,
-                    alternateGreetings = _alternateGreetings.value,
-                    creatorNotes = _creatorNotes.value,
-                    creator = _creator.value,
-                    characterVersion = _characterVersion.value,
-                    tags = _tags.value,
-                    systemPromptOverride = _systemPromptOverride.value,
-                    postHistoryInstructions = _postHistoryInstructions.value,
-                    characterBook = _characterBook.value,
-                    rhythm = _rhythm.value,
+                check(existing === _currentCharacter.value && editingCharacterId == existing?.id)
+                val saved = if (existing != null) characterManager.updateCharacter(draft.copy(userId = userId))
+                else characterManager.createCharacter(
+                    userId = userId, name = draft.name, description = draft.description,
+                    personality = draft.personality, backstory = draft.backstory,
+                    greetingMessage = draft.greetingMessage, exampleDialogues = draft.exampleDialogues,
+                    voiceConfig = draft.voiceConfig, behaviorRules = draft.behaviorRules,
+                    scenario = draft.scenario, alternateGreetings = draft.alternateGreetings,
+                    creatorNotes = draft.creatorNotes, creator = draft.creator, characterVersion = draft.characterVersion,
+                    tags = draft.tags, systemPromptOverride = draft.systemPromptOverride,
+                    postHistoryInstructions = draft.postHistoryInstructions, characterBook = draft.characterBook,
+                    rhythm = draft.rhythm
                 )
-                if (currentUserProvider.requireUserId() != userId) return@launch
+                if (currentUserProvider.requireUserId() != userId || owner != userId || editingCharacterId != existing?.id) return@launch
                 // Keep subsequent saves on the same row instead of creating a second UUID.
                 _currentCharacter.value = saved
                 editingCharacterId = saved.id
@@ -426,7 +415,7 @@ class CharacterCustomizationViewModel @Inject constructor(
     }
 
     fun updateNaturalPersonalityDescription(value: String) {
-        _personality.value = _personality.value.withNaturalDescription(value)
+        updateCustomPersonalityTrait(PersonalityTraits.NATURAL_DESCRIPTION_KEY, value)
     }
 
     fun updateCustomPersonalityTrait(key: String, value: String) {

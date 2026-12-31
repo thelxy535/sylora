@@ -1,12 +1,18 @@
 package com.companion.cc.ui.group
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -14,47 +20,54 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.companion.cc.domain.group.GroupLine
 import com.companion.cc.domain.group.GroupMode
 import com.companion.cc.domain.group.GroupRoom
 import com.companion.cc.domain.message.MessageContentParser
 import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.domain.world.Neighborhood
+import com.companion.cc.domain.world.NeighborhoodRoutes
+import com.companion.cc.domain.world.NeighborhoodSnapshot
 import com.companion.cc.ui.components.ActionCaption
 import com.companion.cc.ui.components.V9PMIconButton
 import com.companion.cc.ui.components.auraColorFor
 import com.companion.cc.ui.theme.GlassSurface
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.time.Duration
+import java.time.LocalDateTime
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+/** Suggested text is optional. Recheck the live, room-scoped composer before a synchronous write. */
+internal fun GroupState.suggestionHandler(current: () -> GroupState, draft: (String) -> Unit): ((String) -> Unit)? {
+    val expectedRoom = room ?: return null
+    val expectedOwner = owner
+    fun accepts(state: GroupState) = state.ready && !state.editing && !state.saving && !state.generating &&
+        state.draft.isEmpty() && state.owner == expectedOwner && state.selected == expectedRoom.id &&
+        state.room?.mode == expectedRoom.mode
+    if (!accepts(this)) return null
+    return { text -> if (accepts(current())) draft(text) }
+}
+
 @Composable
 internal fun ColumnScope.GroupConversation(state: GroupState, room: GroupRoom, vm: GroupViewModel, openPrivate: (ChatCharacter) -> Unit) {
     val members = remember(state.characters, room.memberIds) {
         room.memberIds.mapNotNull { id -> state.characters.find { it.id == id } }
     }
-    val list = rememberLazyListState()
     var memberId by remember { mutableStateOf<String?>(null) }
     var marked by remember { mutableStateOf<GroupLine?>(null) }
     val target = members.find { it.id == state.target }
-    val compact = LocalConfiguration.current.screenHeightDp < 440
     val busy = state.generating || state.saving
     val primary = MaterialTheme.colorScheme.primary
-    val ime = WindowInsets.isImeVisible
-    if (!ime || !compact) {
-        LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(members, key = { it.id }) { person ->
-                FilterChip(selected = person.id == state.target, onClick = { memberId = person.id },
-                    label = { Text(person.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 156.dp)) },
-                    leadingIcon = { Icon(Icons.Outlined.AlternateEmail, null, Modifier.size(16.dp)) })
-            }
-        }
-    }
-    LaunchedEffect(state.lines.lastOrNull()?.id, state.speaker) {
-        if (list.firstVisibleItemIndex < 2 || state.lines.lastOrNull()?.senderId == null) list.scrollToItem(0)
-    }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, reverseLayout = true,
-        contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
+    val suggest = state.suggestionHandler({ vm.ui.value }, vm::draft)
+    GroupTimeline(state, room.mode, members, { memberId = it }, suggest = suggest) {
         if (state.generating) item("stream") {
             val speaker = members.firstOrNull { it.id == state.speaker }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
@@ -101,7 +114,7 @@ internal fun ColumnScope.GroupConversation(state: GroupState, room: GroupRoom, v
                         GroupMode.STORY -> "给我讲个睡前故事吧，从一家只在雨天出现的书店开始。"
                         GroupMode.ROLEPLAY -> "我们在停运的车站等车，我是失去记忆的旅客。远处传来了汽笛声。"
                     }
-                    OutlinedButton(onClick = { vm.draft(example) }, enabled = state.draft.isBlank()) { Text(example) }
+                    OutlinedButton(onClick = { suggest?.invoke(example) }, enabled = suggest != null) { Text(example) }
                 }
             }
         }
@@ -136,6 +149,165 @@ internal fun ColumnScope.GroupConversation(state: GroupState, room: GroupRoom, v
                 Text(if (line.remembered) "停止引用" else "确认记住")
             } }, dismissButton = { TextButton(onClick = { marked = null }) { Text("返回") } })
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ColumnScope.GroupTimeline(
+    state: GroupState,
+    mode: GroupMode,
+    members: List<ChatCharacter>,
+    select: (String) -> Unit,
+    now: () -> LocalDateTime = { LocalDateTime.now() },
+    suggest: ((String) -> Unit)? = null,
+    messages: LazyListScope.() -> Unit,
+) {
+    val list = rememberLazyListState()
+    LaunchedEffect(state.lines.lastOrNull()?.id, state.speaker) {
+        if (list.firstVisibleItemIndex < 2 || state.lines.lastOrNull()?.senderId == null) list.scrollToItem(0)
+    }
+    val compact = LocalConfiguration.current.screenHeightDp < 440
+    // Measure the composer and target controls first, even with the board expanded and the IME up.
+    Column(Modifier.weight(1f)) {
+        if (!WindowInsets.isImeVisible || !compact) {
+            key(state.owner, state.selected) {
+                GroupHeader(mode, members, state.target, select, now, suggest)
+            }
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, reverseLayout = true,
+            contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+            content = messages)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GroupHeader(
+    mode: GroupMode,
+    members: List<ChatCharacter>,
+    target: String?,
+    select: (String) -> Unit,
+    now: () -> LocalDateTime,
+    suggest: ((String) -> Unit)?,
+) {
+    var expanded by remember(mode) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(members, key = { it.id }) { person ->
+                FilterChip(selected = person.id == target, onClick = { select(person.id) },
+                    label = { Text(person.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 156.dp)) },
+                    leadingIcon = { Icon(Icons.Outlined.AlternateEmail, null, Modifier.size(16.dp)) })
+            }
+        }
+        if (mode == GroupMode.CHAT) {
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp).semantics {
+                stateDescription = if (expanded) "已展开" else "已收起"
+            }) {
+                Text("街区公告", maxLines = 1)
+                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
+            }
+        }
+    }
+    if (mode == GroupMode.CHAT && expanded) {
+        NeighborhoodNotice(now, suggest)
+    }
+}
+
+@Composable
+private fun NeighborhoodNotice(now: () -> LocalDateTime, suggest: ((String) -> Unit)?) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentTime by rememberUpdatedState(now)
+    var refresh by remember { mutableIntStateOf(0) }
+    var notice by remember(lifecycle, refresh) { mutableStateOf<NeighborhoodSnapshot?>(null) }
+    LaunchedEffect(lifecycle, refresh) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                while (isActive) {
+                    val time = currentTime()
+                    val snapshot = Neighborhood.at(time)
+                    notice = snapshot
+                    // Wake at the next phase, or sooner to catch manual time and time-zone changes.
+                    delay(Duration.between(time, snapshot.nextChange).toMillis().coerceIn(1L, 60_000L))
+                }
+            } finally {
+                notice = null
+            }
+        }
+    }
+    notice?.let { board ->
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            GlassSurface(Modifier.fillMaxWidth().heightIn(max = maxHeight * .45f), useStrongFill = true) {
+                key(board.nextChange) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("虚拟${board.place} · 公告不代表有人到场", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(board.headline, style = MaterialTheme.typography.titleMedium)
+                        Text(board.detail, style = MaterialTheme.typography.bodyMedium)
+                        Text("只填入空的输入框，不会自动发送", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(enabled = suggest != null, modifier = Modifier.heightIn(min = 48.dp), onClick = {
+                            if (lifecycle.currentState == Lifecycle.State.RESUMED && notice == board) {
+                                // Never turn a stale invitation tap into a different activity or discussion.
+                                if (Neighborhood.at(currentTime()) == board) suggest?.invoke(board.draftText())
+                                else refresh++
+                            }
+                        }) {
+                            Text(if (board.phase == Neighborhood.Phase.CLOSED) "聊聊这场活动" else "拟一条邀请")
+                        }
+                        NeighborhoodMap()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeighborhoodMap() {
+    var expanded by remember { mutableStateOf(false) }
+    MapDisclosure("街区地图", expanded) { expanded = !expanded }
+    if (!expanded) return
+
+    val places = NeighborhoodRoutes.places
+    var selected by remember { mutableIntStateOf(-1) }
+    MapCaption("栖桥街区 · 顺时针步行环线，点选一站查看详情")
+    places.forEachIndexed { index, place ->
+        val open = selected == index
+        MapDisclosure(place.name, open) { selected = if (open) -1 else index }
+        if (open) {
+            val next = places[(index + 1) % places.size]
+            val previous = places[(index + places.lastIndex) % places.size]
+            MapCaption("地标：${place.landmark}")
+            Text("顺时针到${next.name}，步行约 ${place.clockwiseMinutes} 分钟", style = MaterialTheme.typography.bodyMedium)
+            Text("逆时针到${previous.name}，步行约 ${previous.clockwiseMinutes} 分钟", style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun MapDisclosure(label: String, expanded: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+        stateDescription = if (expanded) "已展开" else "已收起"
+    }) {
+        Text(label, Modifier.weight(1f))
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MapCaption(text: String) {
+    // A disclosure can be the last visible row in the bounded notice. Reveal its first line.
+    val requester = remember { BringIntoViewRequester() }
+    Text(text, Modifier.bringIntoViewRequester(requester), style = MaterialTheme.typography.bodyMedium)
+    LaunchedEffect(Unit) { requester.bringIntoView() }
+}
+
+private fun NeighborhoodSnapshot.draftText(): String = "$schedule。" + when (phase) {
+    Neighborhood.Phase.PREVIEW -> "等活动开始了，有人想一起去看看吗？"
+    Neighborhood.Phase.OPEN -> "活动正在进行，有人想现在一起去看看吗？"
+    Neighborhood.Phase.CLOSED -> "这场活动已经结束了，看到这个主题，你们会想到什么？"
 }
 
 @Composable

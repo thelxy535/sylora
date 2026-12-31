@@ -16,6 +16,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.companion.cc.domain.model.CharacterBookEntry
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Star
@@ -105,41 +108,12 @@ fun BehaviorStep(viewModel: CharacterCustomizationViewModel) {
 
         Divider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        V9PMTextField(
-            value = behaviorRules.topicPreferences.joinToString(", "),
-            onValueChange = { value ->
-                viewModel.updateBehaviorRules(
-                    behaviorRules.copy(
-                        topicPreferences = value.split(",", "，")
-                            .map(String::trim)
-                            .filter(String::isNotBlank)
-                            .distinct()
-                            .take(20)
-                    )
-                )
-            },
-            label = "偏好话题（可选）",
-            placeholder = "例如：音乐、旅行、电影",
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        V9PMTextField(
-            value = behaviorRules.avoidTopics.joinToString(", "),
-            onValueChange = { value ->
-                viewModel.updateBehaviorRules(
-                    behaviorRules.copy(
-                        avoidTopics = value.split(",", "，")
-                            .map(String::trim)
-                            .filter(String::isNotBlank)
-                            .distinct()
-                            .take(20)
-                    )
-                )
-            },
-            label = "避免话题（可选）",
-            placeholder = "例如：不想讨论的内容",
-            modifier = Modifier.fillMaxWidth()
-        )
+        CharacterListField(behaviorRules.topicPreferences, "偏好话题（可选）", "例如：音乐、旅行、电影", 20) {
+            viewModel.updateBehaviorRules(viewModel.behaviorRules.value.copy(topicPreferences = it))
+        }
+        CharacterListField(behaviorRules.avoidTopics, "避免话题（可选）", "例如：不想讨论的内容", 20) {
+            viewModel.updateBehaviorRules(viewModel.behaviorRules.value.copy(avoidTopics = it))
+        }
 
         Divider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -195,7 +169,7 @@ fun BehaviorStep(viewModel: CharacterCustomizationViewModel) {
                 value = creatorNotes,
                 onValueChange = viewModel::updateCreatorNotes,
                 label = "创作者备注",
-                placeholder = "记录设计意图或使用提示，不会暴露给角色",
+                placeholder = "会提供给模型作为角色设定，请勿填写隐私信息",
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = false,
                 maxLines = 4
@@ -263,8 +237,8 @@ private fun <T> BehaviorChoiceGroup(
 @Composable
 fun ExamplesStep(viewModel: CharacterCustomizationViewModel) {
     val exampleDialogues by viewModel.exampleDialogues.collectAsState()
-    var showAddDialog by remember { mutableStateOf(false) }
-    val openAddDialog = rememberTactileAction { showAddDialog = true }
+    var editIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    val openAddDialog = rememberTactileAction { editIndex = -1 }
 
     Column(
         modifier = Modifier
@@ -280,7 +254,7 @@ fun ExamplesStep(viewModel: CharacterCustomizationViewModel) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "提供一些示例对话，帮助 AI 理解角色的说话风格",
+                "前 5 组用于示范语气，不是共同回忆。可以写 TA 怎么拒绝、道歉，或接住一句玩笑。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -321,6 +295,7 @@ fun ExamplesStep(viewModel: CharacterCustomizationViewModel) {
                 exampleDialogues.forEachIndexed { index, dialogue ->
                     ExampleDialogueRow(
                         dialogue = dialogue,
+                        onEdit = { editIndex = index },
                         onDelete = { viewModel.removeExampleDialogue(index) }
                     )
                 }
@@ -335,14 +310,17 @@ fun ExamplesStep(viewModel: CharacterCustomizationViewModel) {
         )
     }
 
-    if (showAddDialog) {
+    editIndex?.let { index ->
+        val original = exampleDialogues.getOrNull(index)
         AddExampleDialogueDialog(
-            onDismiss = { showAddDialog = false },
+            initial = original,
+            onDismiss = { editIndex = null },
             onConfirm = { user, assistant ->
-                viewModel.addExampleDialogue(
-                    ExampleDialogue(user = user, assistant = assistant)
-                )
-                showAddDialog = false
+                if (index < 0) viewModel.addExampleDialogue(ExampleDialogue(user = user, assistant = assistant))
+                else if (original != null) viewModel.updateExampleDialogues(exampleDialogues.toMutableList().apply {
+                    this[index] = original.copy(user = user, assistant = assistant)
+                })
+                editIndex = null
             }
         )
     }
@@ -359,6 +337,7 @@ fun ExampleDialogueCard(
 @Composable
 private fun ExampleDialogueRow(
     dialogue: ExampleDialogue,
+    onEdit: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -382,7 +361,9 @@ private fun ExampleDialogueRow(
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold
             )
-            V9PMIconButton(Icons.Default.Delete, "删除", openDeleteDialog, size = 42.dp, iconSize = 18.dp, tint = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.weight(1f))
+            if (onEdit != null) V9PMIconButton(Icons.Default.Edit, "编辑示例对话", onEdit, size = 48.dp)
+            V9PMIconButton(Icons.Default.Delete, "删除", openDeleteDialog, size = 48.dp, iconSize = 18.dp, tint = MaterialTheme.colorScheme.error)
         }
 
         DialogueLine(
@@ -461,19 +442,20 @@ private fun DialogueLine(
 
 @Composable
 fun AddExampleDialogueDialog(
+    initial: ExampleDialogue? = null,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit
 ) {
-    var userMessage by remember { mutableStateOf("") }
-    var assistantMessage by remember { mutableStateOf("") }
+    var userMessage by rememberSaveable(initial) { mutableStateOf(initial?.user.orEmpty()) }
+    var assistantMessage by rememberSaveable(initial) { mutableStateOf(initial?.assistant.orEmpty()) }
     val canConfirm = userMessage.isNotBlank() && assistantMessage.isNotBlank()
     val confirmAdd = rememberTactileAction(enabled = canConfirm) {
-        onConfirm(userMessage, assistantMessage)
+        onConfirm(userMessage.trim(), assistantMessage.trim())
     }
 
     V9PMDialogSurface(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("添加示例对话", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (initial == null) "添加示例对话" else "编辑示例对话", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             V9PMTextField(
                 value = userMessage,
                 onValueChange = { userMessage = it },
@@ -493,8 +475,8 @@ fun AddExampleDialogueDialog(
                 maxLines = 3
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                V9PMActionButton(label = "取消", onClick = onDismiss, modifier = Modifier.weight(1f), height = 40.dp)
-                V9PMActionButton(label = "添加", onClick = confirmAdd, enabled = canConfirm, modifier = Modifier.weight(1f), height = 40.dp)
+                V9PMActionButton(label = "取消", onClick = onDismiss, modifier = Modifier.weight(1f), height = 48.dp)
+                V9PMActionButton(label = "保存", onClick = confirmAdd, enabled = canConfirm, modifier = Modifier.weight(1f), height = 48.dp)
             }
         }
     }
@@ -506,7 +488,8 @@ private fun CharacterBookEditor(
     entries: List<com.companion.cc.domain.model.CharacterBookEntry>,
     onAdd: (List<com.companion.cc.domain.model.CharacterBookEntry>) -> Unit
 ) {
-    var showAddDialog by remember { mutableStateOf(false) }
+    var editIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var deleting by remember { mutableStateOf<Int?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -515,19 +498,19 @@ private fun CharacterBookEditor(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "角色知识库（Character Book）",
+                "角色知识库", modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
             V9PMActionButton(
                 label = "添加条目",
                 icon = Icons.Default.Add,
-                onClick = { showAddDialog = true },
-                height = 36.dp
+                onClick = { editIndex = -1 },
+                height = 48.dp
             )
         }
         Text(
-            "常驻条目始终生效；关键词条目在用户提到关键词时自动注入角色设定。",
+            "常驻适合核心设定。地点、熟人或旧物可按关键词出现，例如提到「老车站」才想起那家面馆。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -547,7 +530,11 @@ private fun CharacterBookEditor(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "关键词：${entry.keys.joinToString("、").ifBlank { "（常驻）" }}",
+                            text = when {
+                                !entry.enabled -> "已停用"
+                                entry.constant -> "常驻"
+                                else -> "关键词：${entry.keys.joinToString("、").ifBlank { "未设置" }}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (entry.constant) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold
@@ -559,13 +546,12 @@ private fun CharacterBookEditor(
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
+                    V9PMIconButton(Icons.Default.Edit, "编辑知识库条目", { editIndex = index }, size = 48.dp)
                     V9PMIconButton(
                         icon = Icons.Default.Delete,
                         contentDescription = "删除知识库条目",
-                        onClick = {
-                            onAdd(entries.filterIndexed { i, _ -> i != index })
-                        },
-                        size = 42.dp,
+                        onClick = { deleting = index },
+                        size = 48.dp,
                         iconSize = 18.dp,
                         tint = MaterialTheme.colorScheme.error
                     )
@@ -574,12 +560,22 @@ private fun CharacterBookEditor(
         }
     }
 
-    if (showAddDialog) {
+    deleting?.let { index ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除知识库条目？") },
+            text = { Text(entries.getOrNull(index)?.content.orEmpty(), maxLines = 3) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                onAdd(entries.filterIndexed { i, _ -> i != index }); deleting = null
+            }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { deleting = null }) { Text("取消") } })
+    }
+    editIndex?.let { index ->
         AddCharacterBookEntryDialog(
-            onDismiss = { showAddDialog = false },
+            initial = entries.getOrNull(index),
+            onDismiss = { editIndex = null },
             onConfirm = { entry ->
-                onAdd(entries + entry)
-                showAddDialog = false
+                if (index < 0) onAdd(entries + entry)
+                else if (index in entries.indices) onAdd(entries.toMutableList().apply { this[index] = entry })
+                editIndex = null
             }
         )
     }
@@ -587,29 +583,33 @@ private fun CharacterBookEditor(
 
 @Composable
 private fun AddCharacterBookEntryDialog(
+    initial: CharacterBookEntry?,
     onDismiss: () -> Unit,
     onConfirm: (com.companion.cc.domain.model.CharacterBookEntry) -> Unit
 ) {
-    var keys by remember { mutableStateOf("") }
-    var content by remember { mutableStateOf("") }
-    var constant by remember { mutableStateOf(false) }
-    val canConfirm = content.isNotBlank()
+    val original = initial ?: CharacterBookEntry(emptyList(), "")
+    val sourceKeys = original.keys.joinToString("、")
+    var keys by rememberSaveable(initial) { mutableStateOf(sourceKeys) }
+    var content by rememberSaveable(initial) { mutableStateOf(original.content) }
+    var constant by rememberSaveable(initial) { mutableStateOf(original.constant) }
+    var enabled by rememberSaveable(initial) { mutableStateOf(original.enabled) }
+    val parsed = if (keys == sourceKeys) original.keys else parseCharacterList(keys, false)
+    val invalid = (!constant && parsed.none(String::isNotBlank)) || (keys != sourceKeys && parsed.size > 10)
+    val canConfirm = content.isNotBlank() && !invalid
     val confirmAdd = rememberTactileAction(enabled = canConfirm) {
         onConfirm(
-            com.companion.cc.domain.model.CharacterBookEntry(
-                keys = keys.split(",", "，").map(String::trim).filter(String::isNotBlank).distinct().take(10),
+            original.copy(
+                keys = parsed,
                 content = content.trim(),
-                enabled = true,
-                constant = constant,
-                priority = 0,
-                insertionOrder = 0
+                enabled = enabled,
+                constant = constant
             )
         )
     }
 
     V9PMDialogSurface(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("添加知识库条目", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (initial == null) "添加知识库条目" else "编辑知识库条目", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Text(
                 "常驻条目始终注入；关键词条目在用户提到关键词时触发。",
                 style = MaterialTheme.typography.bodySmall,
@@ -618,7 +618,9 @@ private fun AddCharacterBookEntryDialog(
             V9PMTextField(
                 value = keys,
                 onValueChange = { keys = it },
-                label = "关键词（可选）",
+                label = if (constant) "关键词（可选）" else "关键词 *",
+                isError = invalid && keys.isNotEmpty(),
+                supportingText = if (invalid) "最多 10 个关键词；不设置关键词请开启常驻" else null,
                 placeholder = "逗号分隔，例如：音乐、猫、上海",
                 modifier = Modifier.fillMaxWidth()
             )
@@ -636,15 +638,19 @@ private fun AddCharacterBookEntryDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("常驻条目（始终生效）", style = MaterialTheme.typography.bodyMedium)
+                Text("常驻条目", style = MaterialTheme.typography.bodyMedium)
                 com.companion.cc.ui.components.V9PMSwitch(
                     checked = constant,
                     onCheckedChange = { constant = it }
                 )
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("启用条目")
+                com.companion.cc.ui.components.V9PMSwitch(checked = enabled, onCheckedChange = { enabled = it })
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                V9PMActionButton(label = "取消", onClick = onDismiss, modifier = Modifier.weight(1f), height = 40.dp)
-                V9PMActionButton(label = "添加", onClick = confirmAdd, enabled = canConfirm, modifier = Modifier.weight(1f), height = 40.dp)
+                V9PMActionButton(label = "取消", onClick = onDismiss, modifier = Modifier.weight(1f), height = 48.dp)
+                V9PMActionButton(label = "保存", onClick = confirmAdd, enabled = canConfirm, modifier = Modifier.weight(1f), height = 48.dp)
             }
         }
     }

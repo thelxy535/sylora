@@ -46,7 +46,6 @@ class CompanionLifeTest {
         whenever(inner.load("u", "c")).thenReturn(InnerState(lastInteractionAt = now - 3 * 3_600_000L,
             currentActivity = "整理衣柜", scene = "卧室"))
         val messages = mock<MessageRepository>()
-        whenever(messages.getLatestMessagesOnce("u", "c", 6)).thenReturn(emptyList())
         val assembler = CharacterReplyAssembler(mock(), EmotionalEngine(), mock(), CharacterBookEngine(), messages, mock(), inner, mock(), mock())
         val plan = requireNotNull(RecentActivity.fromReply("我准备去吃饭啦！口令是蓝鸟", now - 21_000))
         for (local in listOf(true, false)) {
@@ -61,10 +60,7 @@ class CompanionLifeTest {
         val now = System.currentTimeMillis()
         val last = Message("1", "u", "c", MessageRole.ASSISTANT, "晚安", now - 3 * 3_600_000L)
         val messages = mock<MessageRepository>()
-        whenever(messages.getLatestMessagesOnce(eq("u"), eq("c"), any())).thenReturn(listOf(
-            last, last.copy(id = "2", origin = "proactive", timestamp = now - 60_000),
-            last.copy(id = "3", role = MessageRole.USER, timestamp = now)
-        ))
+        whenever(messages.lastChatReply(eq("u"), eq("c"), any())).thenReturn(last)
         val inner = mock<InnerStateRepository>()
         whenever(inner.load("u", "c")).thenReturn(InnerState(relationshipStage = "亲近", recentAction = "捧着热茶"))
         val assembler = CharacterReplyAssembler(mock(), EmotionalEngine(), mock(), CharacterBookEngine(), messages, mock(), inner, mock(), mock())
@@ -77,6 +73,11 @@ class CompanionLifeTest {
         val current = assembler.assemble("角色", "u", "c", local = true)
         assertTrue(current.contains("捧着热茶"))
         assertFalse(current.contains("3 小时"))
+        whenever(inner.load("u", "c")).thenReturn(InnerState(lastInteractionAt = now + 3_600_000L,
+            recentAction = "捧着热茶", scene = "未来房间"))
+        val rollback = assembler.assemble("角色", "u", "c", local = true)
+        assertTrue("3 小时" in rollback)
+        assertFalse("未来房间" in rollback || "捧着热茶" in rollback)
         verify(inner, never()).save(any(), any(), any())
     }
 }

@@ -20,7 +20,7 @@ import javax.inject.Singleton
  *
  * 承诺 = 角色对用户作出的、可在未来执行的约定（"明天提醒你""我帮你查天气"）。
  * 复用现有 schedules 表承载（recurrence=ONCE），避免新表；创建时精确排队到期的
- * ScheduleWorker，执行后标记 fulfilled，形成复盘闭环。
+ * ScheduleWorker；送达只标为 REMINDED，不由时间流逝推定兑现。
  */
 @Singleton
 class CommitmentRepository @Inject constructor(
@@ -94,11 +94,11 @@ class CommitmentRepository @Inject constructor(
             .filter { it.prompt.startsWith(PROMPT_PREFIX) }
             .map { it.toView() }
 
-    /** 标记承诺已兑现（到期提醒已发出/用户确认完成）。 */
+    /** 明确确认已兑现；仅有送达记录不调用此方法。 */
     suspend fun markFulfilled(userId: String, characterId: String, id: String, now: Long = System.currentTimeMillis()) {
         val current = scheduleRepository.observe(userId, characterId)
             .first()
-            .firstOrNull { it.id == id } ?: return
+            .firstOrNull { it.id == id && it.prompt.startsWith(PROMPT_PREFIX) } ?: return
         scheduleRepository.update(
             current.copy(status = "FULFILLED", nextRunAt = current.nextRunAt, updatedAt = now)
         )
@@ -108,7 +108,7 @@ class CommitmentRepository @Inject constructor(
     suspend fun markMissed(userId: String, characterId: String, id: String, now: Long = System.currentTimeMillis()) {
         val current = scheduleRepository.observe(userId, characterId)
             .first()
-            .firstOrNull { it.id == id } ?: return
+            .firstOrNull { it.id == id && it.prompt.startsWith(PROMPT_PREFIX) } ?: return
         scheduleRepository.update(
             current.copy(status = "MISSED", nextRunAt = current.nextRunAt, updatedAt = now)
         )

@@ -13,11 +13,11 @@ import org.junit.Test
 class SpeechMannerGuidanceTest {
 
     @Test
-    fun `reserved character speaks with measured language and fewer decorations`() {
+    fun `authored voice overrides generic cadence but preserves explicit emoji boundary`() {
         val guidance = SpeechMannerGuidance.build(
             personality = PersonalityTraits.default().copy(
                 extraversion = 0.2f,
-                customTraits = mapOf("人格底色" to "慢热，安静，不喜欢把心事说得太满")
+                customTraits = mapOf("人格底色" to "并不是慢热，只是不抢话；聊到木工就停不下来")
             ),
             rules = BehaviorRules.default().copy(
                 responseStyle = ResponseStyle.SERIOUS,
@@ -27,8 +27,8 @@ class SpeechMannerGuidanceTest {
             examples = emptyList()
         )
 
-        assertTrue(guidance.contains("克制"))
-        assertTrue(guidance.contains("少用表情"))
+        assertFalse(guidance.contains("克制"))
+        assertTrue(guidance.contains("不用表情符号"))
         assertFalse(guidance.contains("必须"))
     }
 
@@ -44,8 +44,17 @@ class SpeechMannerGuidanceTest {
             examples = listOf(ExampleDialogue("我累了", "那先靠一会儿嘛～"))
         )
 
-        assertTrue(guidance.contains("活泼"))
+        assertFalse(guidance.contains("那先靠一会儿嘛"))
         assertTrue(guidance.contains("示例对白的语感"))
         assertTrue(guidance.contains("不要照抄"))
+    }
+
+    @Test fun `sparse cards keep a soft style without a prescribed conversational sequence`() {
+        val p = PersonalityTraits.default().copy(extraversion = .2f)
+        val rules = BehaviorRules.default().copy(responseStyle = ResponseStyle.PLAYFUL)
+        val fallback = SpeechMannerGuidance.build(p, rules, emptyList())
+        assertTrue("克制" in fallback && "活泼" in fallback)
+        val friendly = SpeechMannerGuidance.build(p, rules.copy(responseStyle = ResponseStyle.FRIENDLY), emptyList())
+        assertFalse("先接住一个具体细节" in friendly)
     }
 }

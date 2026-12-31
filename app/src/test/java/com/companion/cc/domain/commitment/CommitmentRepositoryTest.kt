@@ -2,6 +2,8 @@ package com.companion.cc.domain.commitment
 
 import com.companion.cc.data.local.entity.ScheduleEntity
 import com.companion.cc.domain.schedule.ScheduleRepository
+import com.companion.cc.domain.schedule.ScheduleDelivery
+import com.companion.cc.domain.schedule.afterDelivery
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -68,6 +70,24 @@ class CommitmentRepositoryTest {
         val due = repo.due(scopeUserId, scopeCharacter, later)
         assertEquals(1, due.size)
         assertEquals("到点的承诺", due.single().promise)
+    }
+
+    @Test
+    fun `reminder persists without fulfillment or a second delivery and can be explicitly confirmed`() = runTest {
+        val schedules = FakeScheduleRepository()
+        val repo = CommitmentRepository(schedules)
+        val id = repo.create(scopeUserId, scopeCharacter, "周末去看展", 200L, now = 100L)
+        val pending = schedules.store.value.single()
+        schedules.update(requireNotNull(pending.afterDelivery(ScheduleDelivery.SENT, 205L)))
+        val reopened = CommitmentRepository(schedules)
+        assertEquals("REMINDED", reopened.forCharacter(scopeUserId, scopeCharacter).single().status)
+        assertTrue(reopened.due(scopeUserId, scopeCharacter, 300L).isEmpty())
+        reopened.markFulfilled(scopeUserId, scopeCharacter, id, 310L)
+        assertEquals("FULFILLED", reopened.forCharacter(scopeUserId, scopeCharacter).single().status)
+        schedules.create(pending.copy(id = "other", prompt = "普通定时提醒"))
+        reopened.markFulfilled(scopeUserId, scopeCharacter, "other", 320L)
+        reopened.markMissed(scopeUserId, scopeCharacter, "other", 321L)
+        assertEquals("ACTIVE", schedules.store.value.single { it.id == "other" }.status)
     }
 
     @Test

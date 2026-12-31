@@ -58,10 +58,13 @@ internal class GroupViewModel @Inject constructor(
     private var mutation: Job? = null
     private var history: Job? = null
     private var limit = PAGE
+    // A -> B -> A is still a different visit. A suspended confirmation belongs to its original visit.
+    private var visit = 0L
 
     init {
         viewModelScope.launch {
             users.userId.collectLatest { owner ->
+                visit++
                 stop()
                 mutation?.cancel()
                 history?.cancel()
@@ -82,6 +85,7 @@ internal class GroupViewModel @Inject constructor(
     }
 
     fun select(id: String?) {
+        visit++
         stop()
         history?.cancel()
         limit = PAGE
@@ -112,6 +116,7 @@ internal class GroupViewModel @Inject constructor(
     }
 
     fun edit(open: Boolean) {
+        if (open != state.value.editing) visit++
         stop()
         state.update { it.copy(editing = open, error = null) }
     }
@@ -122,20 +127,22 @@ internal class GroupViewModel @Inject constructor(
 
     private fun change(
         failure: String = "未能保存，请检查角色是否仍可用后重试",
-        action: suspend (String) -> Unit
+        action: suspend (GroupState, () -> Boolean) -> Unit
     ) {
         val entry = state.value
         if (!entry.ready || entry.saving || entry.generating) return
+        val originalVisit = visit
+        fun stillHere() = visit == originalVisit && state.value.owner == entry.owner && state.value.selected == entry.selected
         state.update { it.copy(saving = true, error = null) }
         mutation = viewModelScope.launch {
             try {
-                if (users.requireUserId() == entry.owner) action(entry.owner)
+                if (users.requireUserId() == entry.owner && stillHere()) action(entry, ::stillHere)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 state.update {
-                    if (it.owner == entry.owner && it.selected == entry.selected) it.copy(error = failure) else it
+                    if (stillHere()) it.copy(error = failure) else it
                 }
             } finally {
                 if (state.value.owner == entry.owner) state.update { it.copy(saving = false) }
@@ -143,23 +150,27 @@ internal class GroupViewModel @Inject constructor(
         }
     }
 
-    fun save(name: String, ids: List<String>, mode: GroupMode) = change { owner ->
-        val current = state.value.room
+    fun save(name: String, ids: List<String>, mode: GroupMode) = change { entry, stillHere ->
+        val owner = entry.owner
+        val current = entry.room
         if (current == null) {
+            if (entry.selected != null) return@change
             val id = store.create(owner, name.trim(), ids, mode)
+            if (!stillHere()) return@change
             val rooms = store.rooms(owner).first()
             currentCoroutineContext().ensureActive()
+            if (!stillHere()) return@change
             state.update { it.copy(rooms = rooms) }
             select(id)
         } else {
             store.update(owner, current.id, name.trim(), ids, current.mode)
-            state.update { it.copy(editing = false, target = it.target?.takeIf(ids::contains)) }
+            if (stillHere()) state.update { it.copy(editing = false, target = it.target?.takeIf(ids::contains)) }
         }
     }
 
-    fun delete() = change { owner ->
-        store.delete(owner, requireNotNull(state.value.selected))
-        select(null)
+    fun delete() = change { entry, stillHere ->
+        store.delete(entry.owner, entry.room?.id ?: return@change)
+        if (stillHere()) select(null)
     }
 
     fun setAutonomous(expectedOwner: String, roomId: String, enabled: Boolean) {
@@ -167,7 +178,8 @@ internal class GroupViewModel @Inject constructor(
         val room = entry.room ?: return
         if (!entry.editing || entry.owner != expectedOwner || room.id != roomId ||
             room.mode != GroupMode.CHAT || room.autonomous == enabled) return
-        change("未能保存本群的自主交流设置，请重试") { owner ->
+        change("未能保存本群的自主交流设置，请重试") { snapshot, _ ->
+            val owner = snapshot.owner
             // The account lookup may suspend. Never redirect a confirmation to a different room.
             val current = state.value
             if (current.editing && current.owner == owner && current.room?.id == roomId) {
@@ -176,8 +188,8 @@ internal class GroupViewModel @Inject constructor(
         }
     }
 
-    fun remember(line: GroupLine) = change { owner ->
-        store.remember(owner, requireNotNull(state.value.selected), line.id, !line.remembered)
+    fun remember(line: GroupLine) = change { entry, _ ->
+        store.remember(entry.owner, entry.room?.id ?: return@change, line.id, !line.remembered)
     }
 
     fun stop() {

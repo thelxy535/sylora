@@ -27,7 +27,8 @@ class ScheduleWorkRunnerTest {
         assertEquals(null, due.afterDelivery(ScheduleDelivery.DEFER, 2))
         assertEquals(null, due.afterDelivery(ScheduleDelivery.INVALIDATED, 2))
         assertEquals("MISSED", due.afterDelivery(ScheduleDelivery.MISSED, 2)?.status)
-        assertEquals("FULFILLED", due.afterDelivery(ScheduleDelivery.SENT, 2)?.status)
+        assertEquals("REMINDED", due.afterDelivery(ScheduleDelivery.SENT, 2)?.status)
+        assertEquals("COMPLETED", due.copy(prompt = "普通提醒").afterDelivery(ScheduleDelivery.SENT, 2)?.status)
     }
 
     @Test

@@ -3,12 +3,15 @@ package com.companion.cc.domain.group
 import com.companion.cc.data.character.PhysiologyHistory
 import com.companion.cc.domain.character.CharacterCatalog
 import com.companion.cc.domain.character.CharacterPromptResolver
+import com.companion.cc.domain.character.CharacterPromptSource
 import com.companion.cc.domain.character.RecentActivity
 import com.companion.cc.domain.character.TimeAwarenessBuilder
+import com.companion.cc.domain.world.VenueRecollection
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.SpeechMannerGuidance
 import com.companion.cc.domain.character.UnknownCharacterException
 import com.companion.cc.domain.character.localBase
+import com.companion.cc.domain.character.neighborhoodGuidance
 import com.companion.cc.domain.character.publicLife
 import com.companion.cc.domain.character.publicRoutine
 import com.companion.cc.domain.character.LifeArchive
@@ -168,6 +171,25 @@ class GroupResponder @Inject constructor(
             appendLine()
             appendLine(modeGuidance(room.mode, speakerName))
             if (room.mode == GroupMode.CHAT) {
+                val questionLine = selected.lastOrNull()?.takeIf {
+                    !context.spontaneous && it.isUser && !it.recalled && !it.remembered && it.index == context.lines.lastIndex
+                }?.let { context.lines[it.index] }?.takeIf { it.createdAt in 1..now && now - it.createdAt < RecentActivity.WINDOW_MS }
+                val sharesNeighborhood = cataloged is ChatCharacter.BuiltIn && resolved.source == CharacterPromptSource.BuiltIn
+                // Only the immediately preceding displayed turn may supply a pronoun's referent.
+                // Never consult older anchors, skipped lines, another room or private history.
+                val publicQuestion = questionLine?.let { question ->
+                    val prior = selected.getOrNull(selected.lastIndex - 1)?.takeIf {
+                        sharesNeighborhood && it.index == context.lines.lastIndex - 1 && !it.remembered && !it.recalled &&
+                            context.lines[it.index].createdAt in (question.createdAt - 300_000L).coerceAtLeast(1L)..question.createdAt
+                    }
+                    val subject = GroupRules.questionSubject(question.text, displayNames.values)
+                    prior?.let { com.companion.cc.domain.world.VenueFollowUp.resolve(subject, it.visibleText) } ?: subject
+                }
+                val visitVenue = if (sharesNeighborhood) publicQuestion?.let(VenueRecollection::subject) else null
+                if (publicQuestion != null && visitVenue != null) {
+                    val mentioned = selected.dropLast(1).any { visitVenue in it.visibleText }
+                    appendLine(VenueRecollection.guidance(mentioned, VenueRecollection.isPlanCheck(publicQuestion)))
+                }
                 val peers = context.peerTies.filterKeys { it != speakerId && it in displayNames }
                 if (peers.isNotEmpty()) {
                     appendLine("【你和群友的相处】只影响语气，不是亲密程度或群外关系，不必逐一点名。")
@@ -182,12 +204,20 @@ class GroupResponder @Inject constructor(
                 appendLine("以每条记录的实际间隔为准，不按对话轮数推进时间。区别计划、途中、正在做和已完成；不能把刚说要做的事当成已经结束。")
                 if (activity != null) {
                     appendLine(activity.guidance(now))
+                    if (sharesNeighborhood && publicQuestion != null) {
+                        val localTime = java.time.Instant.ofEpochMilli(now).atZone(clock.zone).toLocalDateTime()
+                        com.companion.cc.domain.world.NeighborhoodAlmanac.whileBusy(localTime, publicQuestion)?.let { appendLine(it) }
+                    }
                 } else {
                     val continuing = lastSpokeAt != null && now - lastSpokeAt in 0 until RecentActivity.WINDOW_MS
                     val localTime = java.time.Instant.ofEpochMilli(now).atZone(clock.zone).toLocalDateTime()
                     val summary = archive?.summary(userId, speakerId, resolved.publicRoutine(), localTime,
                         query = context.lines.lastOrNull()?.text.orEmpty()) ?: resolved.publicLife(localTime)
                     appendLine(summary.guidance(continuing))
+                    if (sharesNeighborhood && visitVenue == null) {
+                        // Never reinterpret a previous turn, a recalled anchor or a peer's text as a request.
+                        appendLine(summary.neighborhoodGuidance(localTime, publicQuestion))
+                    }
                 }
                 if (context.spontaneous) {
                     appendLine("【自主交流】此时没有用户催你发言。只在自己确实想分享一点新进展、或有话想接某位群友时发一句短消息。可以不同意，可以继续忙，不追问用户去了哪。")
@@ -437,6 +467,7 @@ class GroupResponder @Inject constructor(
     private data class TranscriptEntry(
         val index: Int,
         val rendered: String,
+        val visibleText: String,
         val isUser: Boolean,
         val remembered: Boolean,
         val recalled: Boolean
@@ -493,7 +524,7 @@ class GroupResponder @Inject constructor(
                     else -> ""
                 }
                 val rendered = "${timestamp(line.createdAt, now)} $continuity$label：$text"
-                add(TranscriptEntry(index, rendered, sender == null, line.remembered, recalled))
+                add(TranscriptEntry(index, rendered, text, sender == null, line.remembered, recalled))
             }
         }
     }

@@ -1,12 +1,18 @@
 package com.companion.cc.ui.voice
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import android.speech.SpeechRecognizer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -106,7 +112,10 @@ fun VoiceServiceStatus() {
 /** Embedded below the editor's pitch and speed sliders. Only the caller persists changes. */
 @Composable
 fun CharacterVoicePicker(config: VoiceConfig, onChange: (VoiceConfig) -> Unit) {
-    val engine = rememberPreviewEngine()
+    val context = LocalContext.current
+    var revision by remember { mutableIntStateOf(0) }
+    // A ready TTS instance caches both the service and its voice list. Rebind after settings changes.
+    val engine = key(revision) { rememberPreviewEngine() }
     val voices by engine.voices.collectAsStateWithLifecycle()
     val playback by engine.playback.collectAsStateWithLifecycle()
     val problem by engine.error.collectAsStateWithLifecycle()
@@ -136,8 +145,20 @@ fun CharacterVoicePicker(config: VoiceConfig, onChange: (VoiceConfig) -> Unit) {
         }
         problem?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            if (voices.isEmpty()) TextButton(onClick = engine::initialize) { Text("重新检测") }
         }
+        Text("在系统中选好朗读引擎、安装离线中文语音后，返回这里重新检测。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = {
+                if (!context.tryOpen(Intent("com.android.settings.TTS_SETTINGS")) &&
+                    !context.tryOpen(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))) {
+                    Toast.makeText(context, "请在系统设置中搜索“文字转语音”", Toast.LENGTH_LONG).show()
+                }
+            }, modifier = Modifier.weight(1f)) { Text("系统朗读设置") }
+            TextButton(onClick = { revision++ }, modifier = Modifier.weight(1f)) { Text("重新检测") }
+        }
+        CharacterResourceLinks("语音资源", voiceResources,
+            "只有系统报告为离线中文的声音可选。云端和桌面服务仅供站外选音，不能直接导入。")
     }
     if (expanded) V9PMDialogSurface(onDismissRequest = { expanded = false }) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -154,6 +175,47 @@ fun CharacterVoicePicker(config: VoiceConfig, onChange: (VoiceConfig) -> Unit) {
                     onClick = { choose(voice.name) }, selected = selection == voice.name)
             }
             TextButton(onClick = { expanded = false }) { Text("取消") }
+        }
+    }
+}
+
+private val voiceResources = listOf(
+    "sherpa-onnx · Android 朗读引擎" to "https://k2-fsa.github.io/sherpa/onnx/tts/apk-engine-cn.html",
+    "腾讯云 · 中文在线合成" to "https://cloud.tencent.com/product/tts",
+    "讯飞开放平台 · 中文在线合成" to "https://www.xfyun.cn/services/online_tts",
+    "VOICEVOX · 日语桌面配音" to "https://voicevox.hiroshiba.jp/",
+    "AivisSpeech · 日语桌面配音" to "https://aivis-project.com/"
+)
+
+private fun Context.tryOpen(intent: Intent): Boolean = try {
+    startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    true
+} catch (_: android.content.ActivityNotFoundException) {
+    false
+} catch (_: SecurityException) {
+    false
+}
+
+/** Only fixed website addresses are opened. No character data or conversation text is attached. */
+@Composable
+internal fun CharacterResourceLinks(title: String, links: List<Pair<String, String>>, hint: String, enabled: Boolean = true) {
+    val context = LocalContext.current
+    var open by rememberSaveable(title) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        TextButton(onClick = { open = !open }, enabled = enabled) {
+            Text(if (open) "收起$title" else "展开$title（${links.size}）")
+        }
+        if (open) {
+            Text("$hint 点击下方链接会打开外部网站。", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            links.forEach { (name, url) ->
+                TextButton(enabled = enabled, onClick = {
+                    val uri = Uri.parse(url)
+                    if (uri.scheme != "https" || !context.tryOpen(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))) {
+                        Toast.makeText(context, "未能打开网站，请检查浏览器设置", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text(name) }
+            }
         }
     }
 }

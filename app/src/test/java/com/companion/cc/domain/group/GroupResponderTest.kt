@@ -10,6 +10,7 @@ import com.companion.cc.domain.character.CharacterPromptResolver
 import com.companion.cc.domain.character.CharacterPromptSource
 import com.companion.cc.domain.character.CompanionLife
 import com.companion.cc.domain.character.CompanionTimeline
+import com.companion.cc.domain.character.RecentActivity
 import com.companion.cc.domain.character.ResolvedCharacterPrompt
 import com.companion.cc.domain.character.UnknownCharacterException
 import com.companion.cc.domain.inference.InferenceMessage
@@ -29,6 +30,8 @@ import com.companion.cc.domain.model.Prompts
 import com.companion.cc.domain.model.Relationship
 import com.companion.cc.domain.model.SpeakingStyle
 import com.companion.cc.domain.repository.LocalModelRepository
+import com.companion.cc.domain.world.Neighborhood
+import com.companion.cc.domain.world.NeighborhoodAlmanac
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -343,6 +346,89 @@ class GroupResponderTest {
         assertTrue(first != prompt(noon.plusSeconds(3 * 86400L), "first", returning = true))
         assertTrue("隔了一段时间" in captured.last().first().content)
         assertTrue("[相关旧话] 你（小暖）：我准备去银杏巷。" in captured.last().last().content)
+    }
+
+    @Test fun `only a live daily user question adds a dated notice to the shared backdrop`() = runTest {
+        whenever(models.getModel("local")).thenReturn(localModel)
+        val systems = mutableListOf<String>()
+        whenever(engine.stream(eq(localModel.filePath), any(), any())).thenAnswer { call ->
+            systems += call.getArgument<List<InferenceMessage>>(1).first { it.role == "system" }.content
+            flowOf("好")
+        }
+        val now = LocalDateTime.of(2027, 1, 1, 0, 30)
+        val zone = ZoneId.of("Asia/Shanghai")
+        val clock = Clock.fixed(now.atZone(zone).toInstant(), zone)
+        val fixed = responderAt(clock)
+        val muse = ChatCharacter.BuiltIn("muse", "缪斯", null, "理性")
+        val mine = ChatCharacter.Custom("mine", "阿月", null, "描述", "人格", "owner")
+        register(muse, listOf("理性"), "你是缪斯。", CharacterPromptSource.BuiltIn)
+        register(mine, listOf("安静"), "你只生活在月球基地。", CharacterPromptSource.Custom)
+        val question = userLine("明天街区有什么活动？", createdAt = clock.millis())
+        val turn = GroupTurnContext(listOf(question))
+        val current = Neighborhood.at(now).prompt("推理小说", true)
+        val tomorrow = requireNotNull(NeighborhoodAlmanac.lookup(now, question.text))
+        suspend fun prompt(context: GroupTurnContext, mode: GroupMode = GroupMode.CHAT, who: ChatCharacter = muse): String {
+            val daily = room.copy(mode = mode, memberIds = listOf(muse.id, mine.id))
+            fixed.reply("owner", daily, listOf(muse, mine), who, context).toList()
+            return systems.last()
+        }
+        val answer = prompt(turn)
+        assertEquals(2, answer.split(tomorrow).size)
+        assertFalse(question.text in answer)
+        val visits = turn.copy(lines = listOf(question.copy(text = "你们昨天去过桥西阅览室吗？")))
+        val unanswered = prompt(visits)
+        assertTrue("不能断言没人去过" in unanswered)
+        assertFalse(Neighborhood.at(now).schedule in unanswered)
+        val maybe = memberLine(mine, "我本来想去桥西阅览室，后来取消了。", createdAt = clock.millis() - 4_000)
+        val follow = question.copy(text = "那里有什么地标？")
+        val pair = turn.copy(lines = listOf(maybe, follow))
+        val landmark = "蓝色窄门"
+        assertTrue(landmark in prompt(pair))
+        assertTrue(landmark in prompt(pair.copy(lines = listOf(maybe, follow.copy(text = "＠${mine.name}：${follow.text}")))))
+        assertTrue(landmark !in prompt(pair.copy(lines = listOf(maybe, follow.copy(text = "＠陌生人：${follow.text}")))))
+        assertTrue(landmark !in prompt(pair.copy(lines = listOf(maybe.copy(text = "街角邮亭和桥西阅览室"), follow))))
+        assertTrue(landmark !in prompt(pair.copy(lines = listOf(maybe.copy(createdAt = clock.millis() - 300_001L), follow))))
+        assertTrue(landmark !in prompt(pair.copy(lines = listOf(maybe.copy(remembered = true), follow))))
+        assertTrue(landmark !in prompt(pair.copy(lines = listOf(maybe, maybe.copy(id = "gap", text = "我说的是别处"), follow))))
+        assertTrue(landmark !in prompt(pair.copy(spontaneous = true)))
+        assertTrue(landmark !in prompt(pair, GroupMode.STORY))
+        assertTrue(landmark !in prompt(pair, who = mine))
+        val agreementTurn = turn.copy(lines = listOf(question.copy(text = "我们明天去桥西阅览室的约还算数吗？")))
+        val noAgreement = prompt(agreementTurn)
+        assertTrue("不足以确认这个约定" in noAgreement && Neighborhood.at(now).schedule !in noAgreement)
+        val addressed = question.copy(text = "@${mine.name}，${agreementTurn.lines.single().text}")
+        assertTrue("不足以确认这个约定" in prompt(turn.copy(lines = listOf(addressed))))
+        val revised = prompt(agreementTurn.copy(lines = listOf(maybe) + agreementTurn.lines))
+        assertTrue("一个人的变动不代表全群取消" in revised && "没确认的新日期不要补" in revised)
+        assertFalse(maybe.text in revised)
+        val visibleVisit = visits.copy(lines = listOf(maybe) + visits.lines)
+        val discussed = prompt(visibleVisit)
+        assertTrue("谁转述" in discussed && Neighborhood.at(now).schedule !in discussed)
+        suspend fun mentionIn(text: String) = prompt(visits.copy(lines = listOf(maybe.copy(text = text)) + visits.lines))
+        assertTrue("不能断言没人去过" in mentionIn("甲".repeat(430) + "桥西阅览室" + "乙".repeat(450)))
+        assertTrue("谁转述" in mentionIn("甲".repeat(800) + "我没去桥西阅览室。"))
+        assertFalse(maybe.text in prompt(visibleVisit)) // literal remarks stay on the user side
+        assertFalse("【群中提及的地点】" in prompt(visibleVisit.copy(spontaneous = true)))
+        assertFalse("【群中提及的地点】" in prompt(visibleVisit, GroupMode.STORY))
+        assertFalse("【群中提及的地点】" in prompt(visibleVisit, who = mine))
+        for (context in listOf(
+            turn.copy(spontaneous = true), turn.copy(recalledIds = setOf(question.id)),
+            turn.copy(lines = listOf(question.copy(remembered = true))),
+            turn.copy(lines = listOf(question.copy(createdAt = clock.millis() - RecentActivity.WINDOW_MS))),
+            turn.copy(lines = listOf(question, memberLine(mine, question.text, createdAt = clock.millis()))),
+            turn.copy(lines = listOf(question, userLine("换个话题", createdAt = clock.millis())))
+        )) {
+            val system = prompt(context)
+            assertEquals(2, system.split(current).size)
+            assertFalse(tomorrow in system)
+        }
+        val plan = requireNotNull(RecentActivity.fromReply("我准备去吃饭啦！", clock.millis() - 21_000))
+        val busy = prompt(turn.copy(activity = plan))
+        assertTrue(tomorrow in busy && plan.guidance(clock.millis()) in busy && current !in busy)
+        for (system in listOf(prompt(turn, GroupMode.STORY), prompt(turn, GroupMode.ROLEPLAY),
+            prompt(turn, who = mine), prompt(turn.copy(activity = plan, spontaneous = true)))) {
+            assertFalse(Neighborhood.at(now).place in system || tomorrow in system)
+        }
     }
 
     @Test fun `daily clock follows each speaker not the newest turn and never drives fiction`() = runTest {

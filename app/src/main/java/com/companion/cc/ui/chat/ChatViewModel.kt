@@ -8,6 +8,7 @@ import com.companion.cc.data.group.PublicActivityWindow
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.repository.ChatHistoryRepository
 import com.companion.cc.domain.chat.ChatTurn
+import com.companion.cc.domain.chat.privatePlaceQuestion
 import com.companion.cc.domain.chat.requestHistory
 import com.companion.cc.domain.model.CompleteMemoryContext
 import java.util.UUID
@@ -997,6 +998,7 @@ class ChatViewModel @Inject constructor(
         }
         val prompt = if (isolated) base else characterReplyAssembler.assemble(
             baseSystem = base, userId = user, companionId = character, query = query, local = local, groupActivity = groupActivity,
+            publicPlaceQuery = privatePlaceQuestion(privateHistory, inputs, now),
             onTrace = { id -> if (turn === request && request.size == inputs.size) {
                 _latestMemoryRetrievalTrace.value = MemoryRetrievalTraceReference(user, character, id)
             } },
@@ -1462,7 +1464,8 @@ class ChatViewModel @Inject constructor(
             val rhythm = character?.rhythm ?: CompanionRhythmDefaults.forCharacter(companionId)
             val emotion = emotionalEngine.getEmotionalState(userId, companionId)
             val elapsed = if (previous.lastInteractionAt > 0L) nowMs - previous.lastInteractionAt else 0L
-            val advanced = CompanionMindEngine.advance(previous, emotion, rhythm, now.hour + now.minute / 60.0, elapsed)
+            val initial = com.companion.cc.domain.character.PersonalLife.initial(previous, character)
+            val advanced = CompanionMindEngine.advance(initial, emotion, rhythm, now.hour + now.minute / 60.0, elapsed)
             val transitioned = InnerStateTransition.afterInteraction(
                 previous = advanced.state.copy(caringAbout = caringAbout, unfinishedThought = unfinished, lifeThread = lifeThread),
                 temperament = emotionalEngine.temperamentFor(companionId),
@@ -1470,17 +1473,10 @@ class ChatViewModel @Inject constructor(
                 userMessage = cleanUser,
                 now = nowMs
             )
-            innerStateRepository.save(
-                userId,
-                companionId,
-                SceneContinuityPolicy.update(
-                    transitioned,
-                    cleanAssistant,
-                    action,
-                    nowMs,
-                    declaredScene
-                )
-            )
+            val scene = SceneContinuityPolicy.update(transitioned, cleanAssistant, action, nowMs, declaredScene)
+            val remembered = if (character == null) scene else
+                com.companion.cc.domain.character.PersonalLife.remember(character, previous, scene, cleanUser, assistantText, nowMs)
+            innerStateRepository.save(userId, companionId, remembered)
             if (_currentCompanionId.value == companionId && userIdFlow.value == userId) {
                 _life.value = _life.value?.copy(stage = transitioned.relationshipStage, rhythm = rhythm)
             }

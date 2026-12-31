@@ -119,6 +119,47 @@ class GroupViewModelTest {
         assertNull(vm.ui.value.room)
     }
 
+    @Test fun `queued changes do not follow a room switch or a round trip`() = runTest(dispatcher) {
+        rooms.value = listOf(room, room.copy(id = "other"))
+        runCurrent()
+        vm.edit(true)
+        vm.delete()
+        vm.select("other")
+        runCurrent()
+        vm.edit(true)
+        vm.save("新名字", room.memberIds, GroupMode.CHAT)
+        vm.select("r")
+        runCurrent()
+        vm.remember(GroupLine("note", "a", "A", "周末去阅览室", 1L))
+        vm.select("other")
+        vm.select("r")
+        advanceUntilIdle()
+        verify(store, never()).delete(any(), any())
+        verify(store, never()).update(any(), any(), any(), any(), any())
+        verify(store, never()).remember(any(), any(), any(), any())
+        assertFalse(vm.ui.value.saving)
+        assertEquals("r", vm.ui.value.selected)
+    }
+
+    @Test fun `an already started deletion does not close the newly opened room`() = runTest(dispatcher) {
+        rooms.value = listOf(room, room.copy(id = "other"))
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        whenever(store.delete("one", "r")).doSuspendableAnswer { gate.await() }
+        vm.edit(true)
+        vm.delete()
+        runCurrent()
+        verify(store).delete("one", "r")
+        vm.select("other")
+        vm.draft("另一群的草稿")
+        gate.complete(Unit)
+        advanceUntilIdle()
+        verify(store, never()).delete("one", "other")
+        assertEquals("other", vm.ui.value.selected)
+        assertEquals("另一群的草稿", vm.ui.value.draft)
+        assertFalse(vm.ui.value.saving)
+    }
+
     @Test fun `failed disable keeps the switch on and allows another try`() = runTest(dispatcher) {
         rooms.value = listOf(room.copy(autonomous = true))
         runCurrent()

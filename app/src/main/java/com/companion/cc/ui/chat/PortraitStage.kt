@@ -311,6 +311,12 @@ private fun PortraitDialog(
                     Text("移除", color = colors.error)
                 }
             }
+            com.companion.cc.ui.voice.CharacterResourceLinks("Live2D 资源", listOf(
+                "Live2D 官方 · 示例模型" to "https://www.live2d.com/zh-CHS/learn/sample/",
+                "Live2D 官方 · 示例使用条款" to "https://www.live2d.com/en/learn/sample/model-terms/",
+                "nizima · 模型与委托" to "https://nizima.com/",
+                "BOOTH · Live2D 商品" to "https://booth.pm/en/search/live2d"
+            ), "先确认授权和运行时文件。仅有 .cmo3 工程、PSD 或立绘不能直接导入，打包时保留相对路径。", enabled = !busy)
             Text("静态立绘", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
             Text(
                 "PNG、WebP 或 JPEG，每张最多 12 MiB。" + if (hasNeutral) "表情随心情和回复状态切换，未设置时沿用日常。"

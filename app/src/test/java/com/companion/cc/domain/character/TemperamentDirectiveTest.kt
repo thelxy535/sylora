@@ -22,7 +22,7 @@ class TemperamentDirectiveTest {
         )
 
         assertNotEquals(reserved, expressive)
-        assertTrue(reserved.contains("不太主动") || reserved.contains("慢热"))
+        assertTrue(reserved.contains("只陪着对方"))
         assertTrue(expressive.contains("分享") || expressive.contains("展开"))
     }
 }

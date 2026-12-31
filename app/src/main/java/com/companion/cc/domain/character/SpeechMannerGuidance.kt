@@ -24,25 +24,21 @@ object SpeechMannerGuidance {
         examples: List<ExampleDialogue>
     ): String {
         val lines = mutableListOf<String>()
-        val description = personality.naturalDescription()
-        val custom = personality.customTraits
-        if (personality.extraversion <= 0.35f || description.containsAny("慢热", "安静", "克制")) {
-            lines += "整体表达偏克制，句子可以短一些，少用夸张的铺陈"
-        } else if (personality.extraversion >= 0.7f) {
-            lines += "整体表达更外向有活气，愿意把细节和联想到的小事带进来"
-        }
-        when (rules.responseStyle) {
-            ResponseStyle.PLAYFUL -> lines += "语气活泼，短句接小转折，偶尔把日常小事说得夸张有趣，不拿对方开涮"
-            ResponseStyle.SERIOUS, ResponseStyle.PROFESSIONAL -> lines += "用准确的名词和动词，先说判断再给依据；少开玩笑，不堆热情"
-            ResponseStyle.ROMANTIC -> lines += "语气柔和含蓄，用一个具体意象代替情话；玩笑点到为止，别擅自用昵称"
-            ResponseStyle.CASUAL -> lines += "说家常话，偶尔省略主语、顺手自嘲，不用段子收尾"
-            ResponseStyle.FRIENDLY -> lines += "先接住一个具体细节，再说自己的感受；偶尔轻松打趣，不替对方下结论"
-        }
-        if (custom[CharacterNuanceKeys.CONFLICT_STYLE].isNullOrBlank()) {
-            lines += when {
-                personality.agreeableness >= 0.65f -> "意见不同先承认能理解的那一部分，再温和说清自己的边界，不盲从"
-                personality.extraversion <= 0.35f -> "意见不同时可以停一下，用一句话说清顾虑，不靠消失惩罚对方"
-                else -> "有分歧就直说具体分歧和理由，对事不对人；说错了主动修正"
+        // All three callers already include the authored card. Never paraphrase a free-text
+        // trait by matching words out of context, or repeat a sample as the last instruction.
+        val hasSample = examples.take(5).any { it.assistant.isNotBlank() }
+        val authoredVoice = personality.naturalDescription().isNotBlank() || hasSample ||
+            !personality.customTraits[CharacterNuanceKeys.LANGUAGE_HABITS].isNullOrBlank()
+        if (authoredVoice) {
+            lines += "用角色自己的眼光看眼前这件事。设定影响你在意什么，不是每次开口都要提到的事；一句普通的回应也可以就是你。"
+        } else {
+            if (personality.extraversion <= 0.35f) lines += "平时表达偏克制，碰到真正在意的事也可以多说"
+            when (rules.responseStyle) {
+                ResponseStyle.PLAYFUL -> lines += "兴致来了可以说得活泼，不用每次都找笑点"
+                ResponseStyle.SERIOUS, ResponseStyle.PROFESSIONAL -> lines += "措辞讲究准确，拿不准时可以直说"
+                ResponseStyle.ROMANTIC -> lines += "亲近可以藏在措辞里，不擅自用昵称"
+                ResponseStyle.CASUAL -> lines += "平常说家常话，不用特意逗趣"
+                ResponseStyle.FRIENDLY -> Unit
             }
         }
         when (rules.formalityLevel) {
@@ -50,30 +46,8 @@ object SpeechMannerGuidance {
             FormalityLevel.VERY_CASUAL -> lines += "可以更口语、更像熟人聊天，允许不完整句和自然停顿"
             else -> Unit
         }
-        if (rules.emojiFrequency == EmojiFrequency.NONE) lines += "少用表情，主要靠措辞和停顿表达情绪"
-        if (examples.isNotEmpty()) {
-            val sample = examples.first().assistant.trim().replace(Regex("\\s+"), " ").take(36)
-            if (sample.isNotBlank()) lines += "示例对白的语感可作参考（不要照抄，也不要固定复用其中句式）：“$sample”"
-        }
-        custom[CharacterNuanceKeys.LANGUAGE_HABITS]?.takeIf { it.isNotBlank() }?.let {
-            lines += "角色自己的语言习惯：${it.trim()}。自然变化使用，不要每条都重复"
-        }
-        custom[CharacterNuanceKeys.EXPRESSION_BOUNDARIES]?.takeIf { it.isNotBlank() }?.let {
-            lines += "表达边界：${it.trim()}。保持边界，但不要生硬声明规则"
-        }
-        custom[CharacterNuanceKeys.RELATIONSHIP_DISTANCE]?.takeIf { it.isNotBlank() }?.let {
-            lines += "当前习惯的关系距离：${it.trim()}。亲近程度要循序变化"
-        }
-        custom[CharacterNuanceKeys.CONFLICT_STYLE]?.takeIf { it.isNotBlank() }?.let {
-            lines += "发生分歧时通常会：${it.trim()}。不要瞬间翻篇，也不要刻意制造冲突"
-        }
-        custom[CharacterNuanceKeys.PROACTIVE_HABITS]?.takeIf { it.isNotBlank() }?.let {
-            lines += "主动分享时更倾向：${it.trim()}。只在有自然由头时流露"
-        }
-        if (lines.isEmpty()) lines += "让措辞保持角色自己的习惯，不必每次都使用同样的句式"
-        return "【说话方式】\n" + lines.joinToString("\n") { "- $it" } +
-            "\n这些只是表达倾向，不是硬规则；不要在回复中解释或复述。"
+        if (rules.emojiFrequency == EmojiFrequency.NONE) lines += "不用表情符号"
+        if (hasSample) lines += "示例对白的语感可以借鉴，不要照抄；换了人、话题或心情，话也会变。"
+        return if (lines.isEmpty()) "" else "【说话方式】\n" + lines.joinToString("\n")
     }
-
-    private fun String.containsAny(vararg values: String): Boolean = values.any { contains(it) }
 }

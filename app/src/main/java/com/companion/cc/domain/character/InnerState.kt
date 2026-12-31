@@ -36,8 +36,16 @@ data class InnerState(
     val lastInteractionAt: Long = 0L,
     val stageBeforeConflict: String? = null,
     val conflictTurns: Int = 0,
-    val contactPaused: Boolean = false
+    val contactPaused: Boolean = false,
+    val project: PersonalProject? = null,
+    /** Remaining follow-up replies in listening mode. Zero for pre-existing saves. */
+    val listeningTurns: Int = 0,
+    /** Local conversation preference only; never retain the rejected name. */
+    val avoidNicknames: Boolean = false
 )
+
+/** One bounded checkpoint, not a transcript. Old saves have no checkpoint. */
+data class PersonalProject(val cardKey: Long, val phase: String, val reportedAt: Long)
 
 data class SceneState(
     val location: String = "",

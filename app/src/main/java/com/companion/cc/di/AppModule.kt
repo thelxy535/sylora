@@ -38,7 +38,7 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object AppModule {
     @Provides
-    fun provideWallClock(): java.time.Clock = java.time.Clock.systemDefaultZone()
+    fun provideWallClock(): java.time.Clock = com.companion.cc.util.DeviceWallClock()
 
     @Provides
     @Singleton
