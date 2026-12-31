@@ -4,7 +4,7 @@ package com.companion.cc.domain.story
  * 开箱即用的故事模板：新手不必先想世界设定，点一下就能开写。
  * 模板只包含虚构文本，不读取已有角色，也不含任何用户数据。
  */
-internal data class StoryTemplate(
+data class StoryTemplate(
     val id: String,
     val label: String,
     val title: String,
@@ -13,9 +13,9 @@ internal data class StoryTemplate(
     val cast: List<StoryCastSeed>
 )
 
-internal data class StoryCastSeed(val name: String, val description: String)
+data class StoryCastSeed(val name: String, val description: String)
 
-internal object StoryTemplates {
+object StoryTemplates {
     private val templates = listOf(
         StoryTemplate(
             id = "rain-cafe",

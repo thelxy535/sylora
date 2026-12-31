@@ -6,21 +6,24 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-@Serializable
-internal data class StoryActor(val id: String, val name: String, val description: String, val sourceCharacterId: String? = null)
+/** 前情提要之外仍按原文发送的最近回合数。 */
+private const val RECENT_WINDOW = 4
 
 @Serializable
-internal data class StoryAction(val id: String, val actorId: String, val text: String)
+data class StoryActor(val id: String, val name: String, val description: String, val sourceCharacterId: String? = null)
 
 @Serializable
-internal data class StoryBeat(val actorId: String?, val text: String)
+data class StoryAction(val id: String, val actorId: String, val text: String)
 
 @Serializable
-internal data class StoryTurn(val action: StoryAction, val beats: List<StoryBeat>)
+data class StoryBeat(val actorId: String?, val text: String)
+
+@Serializable
+data class StoryTurn(val action: StoryAction, val beats: List<StoryBeat>)
 
 /** 世界书条目：正文里的关键词出现时，把设定补进这一轮请求。 */
 @Serializable
-internal data class StoryLore(
+data class StoryLore(
     val id: String,
     val keys: List<String>,
     val text: String,
@@ -28,14 +31,14 @@ internal data class StoryLore(
 )
 
 @Serializable
-internal enum class StoryPov { SECOND, FIRST, THIRD }
+enum class StoryPov { SECOND, FIRST, THIRD }
 
 @Serializable
-internal enum class StoryPace { BRIEF, STANDARD, RICH }
+enum class StoryPace { BRIEF, STANDARD, RICH }
 
 /** 写作设置：视角、节奏、额外文风要求、内容尺度。 */
 @Serializable
-internal data class StoryDirective(
+data class StoryDirective(
     val pov: StoryPov = StoryPov.SECOND,
     val pace: StoryPace = StoryPace.STANDARD,
     val tone: String = "",
@@ -45,7 +48,7 @@ internal data class StoryDirective(
 }
 
 @Serializable
-internal data class StoryWorld(
+data class StoryWorld(
     val id: String,
     val title: String,
     val setting: String,
@@ -198,12 +201,9 @@ internal data class StoryWorld(
         return cut.take(60)
     }
 
-    private companion object {
-        const val RECENT_WINDOW = 4
-    }
 }
 
-internal object StoryLimits {
+object StoryLimits {
     const val WORLDS = 12
     const val CAST = 8
     const val NAME = 30
@@ -225,10 +225,10 @@ internal object StoryLimits {
     const val RECAP_OPENING = 200
 }
 
-internal data class StoryNarrationResult(val beats: List<StoryBeat>, val suggestions: List<String>)
+data class StoryNarrationResult(val beats: List<StoryBeat>, val suggestions: List<String>)
 
 /** No private/group messages, memory, or real-world state enter this request. */
-internal object StoryNarration {
+object StoryNarration {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Serializable

@@ -19,7 +19,7 @@ import javax.inject.Singleton
 private val Context.storyWorldData by preferencesDataStore(name = "story_worlds")
 
 @Singleton
-internal class StoryWorldStore(private val data: DataStore<Preferences>) {
+class StoryWorldStore(private val data: DataStore<Preferences>) {
     @Inject constructor(@ApplicationContext context: Context) : this(context.storyWorldData)
     private val json = Json { ignoreUnknownKeys = true }
     private fun key(owner: String) = stringPreferencesKey("worlds:$owner")
