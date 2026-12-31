@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,6 +35,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Place
+import com.companion.cc.domain.story.StoryAction
+import com.companion.cc.domain.story.StoryIntent
 import com.companion.cc.domain.story.StoryLimits
 import com.companion.cc.domain.story.StoryTemplate
 import com.companion.cc.domain.story.StoryWorld
@@ -356,6 +360,9 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
     var directiveOpen by rememberSaveable { mutableStateOf(false) }
     var loreOpen by rememberSaveable { mutableStateOf(false) }
     var branchOpen by rememberSaveable { mutableStateOf(false) }
+    var intent by rememberSaveable { mutableStateOf(StoryIntent.ACT) }
+    var targetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sceneOpen by rememberSaveable { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val pending = world.pending
     var editPending by rememberSaveable(pending?.id) { mutableStateOf(false) }
@@ -449,6 +456,32 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
             }
         }
     }
+    if (sceneOpen) {
+        var place by remember(world.id) { mutableStateOf(world.scene.location) }
+        var whenText by remember(world.id) { mutableStateOf(world.scene.time) }
+        AlertDialog(onDismissRequest = { sceneOpen = false }, title = { Text("场面") }, text = {
+            LazyColumn(Modifier.heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item { OutlinedTextField(place, { place = it.take(StoryLimits.LOCATION) }, Modifier.fillMaxWidth(),
+                    label = { Text("地点") }, placeholder = { Text("例如：灯塔底层") }, singleLine = true) }
+                item { OutlinedTextField(whenText, { whenText = it.take(StoryLimits.TIME) }, Modifier.fillMaxWidth(),
+                    label = { Text("时间") }, placeholder = { Text("例如：落潮后的第二夜") }, singleLine = true) }
+                item { Text("在场角色", style = MaterialTheme.typography.labelLarge) }
+                items(world.cast, key = { it.id }) { actor ->
+                    val onStage = world.presentActors().any { it.id == actor.id }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(actor.name + if (actor.id == world.playerId) "（你）" else "", Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium)
+                        if (actor.id != world.playerId) {
+                            TextButton(onClick = { if (onStage) vm.exitScene(actor.id) else vm.enterScene(actor.id) },
+                                enabled = !state.busy && world.pending == null) { Text(if (onStage) "离场" else "入场") }
+                        } else Text("在场", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { vm.saveScene(place, whenText); sceneOpen = false }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { sceneOpen = false }) { Text("取消") } })
+    }
     if (directiveOpen) StoryDirectiveDialog(world, vm::saveDirective) { directiveOpen = false }
     if (loreOpen) StoryLoreDialog(world, vm::addLore, vm::removeLore, vm::toggleLore) { loreOpen = false }
     if (branchOpen) AlertDialog(onDismissRequest = { branchOpen = false }, title = { Text("分出新故事？") },
@@ -464,20 +497,23 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
         }, confirmButton = { TextButton(onClick = { showSetting = false }) { Text("关闭") } })
     }
     val recap = remember(world.turns) { world.recap() }
+    SceneBar(world) { sceneOpen = true }
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "opening") { OpeningCard(world.opening.ifBlank { "舞台已就绪。写下 $player 的第一句话或行动。" }, accent) }
         if (recap.isNotBlank()) item(key = "recap") { RecapCard(recap) }
-        items(world.turns, key = { it.action.id }) { turn ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlayerActionCard(roles[turn.action.actorId].orEmpty(), turn.action.text, accent) {
+        itemsIndexed(world.turns, key = { _, turn -> turn.action.id }) { index, turn ->
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TurnDivider(index)
+                PlayerActionBlock(roles[turn.action.actorId].orEmpty(), turn.action, accent) {
                     if (!state.busy && world.pending == null) {
                         TextButton(onClick = { rewindId = turn.action.id }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("从这回合重写") }
                     }
                 }
                 turn.beats.forEach { beat ->
-                    if (beat.actorId == null) NarratorRow(beat.text)
-                    else DialogueRow(roles[beat.actorId].orEmpty(), beat.text, accent)
+                    val speakerId = beat.actorId
+                    if (speakerId == null) NarratorRow(beat.text)
+                    else SpeechBubble(roles[speakerId].orEmpty(), beat.text, beatColor(speakerId, accent))
                 }
             }
         }
@@ -515,12 +551,29 @@ private fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, vm: S
                 }
                 world.turns.size >= StoryLimits.TURNS -> Text("这部故事已达到存档上限，仍可阅读之前的剧情。",
                     Modifier.padding(vertical = 8.dp))
-                else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (world.suggestions.isNotEmpty()) SuggestionRow(world.suggestions) { line = it.take(StoryLimits.ACTION) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(StoryIntent.SPEAK to "说", StoryIntent.ACT to "做", StoryIntent.THINK to "想", StoryIntent.DIRECT to "导演")
+                            .forEach { (value, label) ->
+                                FilterChip(intent == value, { intent = value; if (value != StoryIntent.SPEAK) targetId = null }, { Text(label) })
+                            }
+                        AssistChip(onClick = { vm.letCharactersAct() }, enabled = !state.busy && world.pending == null,
+                            label = { Text("让他们演") })
+                    }
+                    if (intent == StoryIntent.SPEAK) {
+                        val others = world.presentActors().filter { it.id != world.playerId }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            others.take(4).forEach { actor ->
+                                FilterChip(targetId == actor.id, { targetId = if (targetId == actor.id) null else actor.id },
+                                    { Text("对 ${actor.name}") })
+                            }
+                        }
+                    }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(line, { line = it.take(StoryLimits.ACTION) }, Modifier.weight(1f),
-                            placeholder = { Text("$player 会怎么做？") }, maxLines = 4, shape = RoundedCornerShape(20.dp))
-                        FilledIconButton(onClick = { vm.submit(line) }, enabled = line.isNotBlank(),
+                            placeholder = { Text(composerHint(intent, player)) }, maxLines = 4, shape = RoundedCornerShape(20.dp))
+                        FilledIconButton(onClick = { vm.submit(intent, line, targetId) }, enabled = line.isNotBlank(),
                             modifier = Modifier.size(52.dp)) {
                             Icon(Icons.Outlined.Send, "继续故事")
                         }
@@ -599,4 +652,109 @@ private fun RecapCard(recap: String) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+@Composable
+private fun SceneBar(world: StoryWorld, onEdit: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val where = listOf(world.scene.location, world.scene.time).filter { it.isNotBlank() }.joinToString(" · ")
+    val present = world.presentActors()
+    Surface(color = scheme.surfaceVariant, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().clickable(onClick = onEdit).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.Place, null, tint = scheme.primary, modifier = Modifier.size(16.dp))
+                Text(where.ifBlank { "未写地点" }, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("在场 ${present.size}", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                present.take(5).forEach { actor ->
+                    Surface(color = scheme.primary.copy(alpha = .12f), shape = RoundedCornerShape(999.dp)) {
+                        Text(actor.name, Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall, color = scheme.primary)
+                    }
+                }
+                if (present.size > 5) Text("+${present.size - 5}", style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnDivider(index: Int) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("第 ${index + 1} 回", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+    }
+}
+
+@Composable
+private fun IntentBadge(intent: StoryIntent, accent: Color) {
+    val label = when (intent) {
+        StoryIntent.SPEAK -> "说"
+        StoryIntent.ACT -> "做"
+        StoryIntent.THINK -> "想"
+        StoryIntent.DIRECT -> "导演"
+        StoryIntent.PASS -> "旁观"
+    }
+    Surface(color = accent.copy(alpha = .16f), shape = RoundedCornerShape(6.dp)) {
+        Text(label, Modifier.padding(horizontal = 6.dp, vertical = 1.dp), style = MaterialTheme.typography.labelSmall, color = accent)
+    }
+}
+
+@Composable
+private fun ActorAvatar(name: String, color: Color, size: Int = 28) {
+    Box(Modifier.size(size.dp).clip(RoundedCornerShape(999.dp)).background(color.copy(alpha = .18f)),
+        contentAlignment = Alignment.Center) {
+        Text(name.take(1), style = MaterialTheme.typography.labelLarge, color = color)
+    }
+}
+
+@Composable
+private fun SpeechBubble(speaker: String, text: String, color: Color) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ActorAvatar(speaker, color)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(speaker, style = MaterialTheme.typography.labelMedium, color = color)
+            Surface(color = color.copy(alpha = .10f), shape = RoundedCornerShape(4.dp, 16.dp, 16.dp, 16.dp)) {
+                Text(text, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerActionBlock(speaker: String, action: StoryAction, accent: Color, trailing: (@Composable () -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Surface(color = accent.copy(alpha = .14f), shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
+            modifier = Modifier.widthIn(max = 330.dp)) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IntentBadge(action.intent, accent)
+                    Text(speaker, style = MaterialTheme.typography.labelMedium, color = accent)
+                }
+                Text(action.text, style = MaterialTheme.typography.bodyLarge)
+                trailing?.invoke()
+            }
+        }
+    }
+}
+
+private fun composerHint(intent: StoryIntent, player: String): String = when (intent) {
+    StoryIntent.SPEAK -> "$player 说什么？"
+    StoryIntent.ACT -> "$player 做了什么？"
+    StoryIntent.THINK -> "$player 心里在想什么？（别人听不到）"
+    StoryIntent.DIRECT -> "想让故事往哪走？（不算角色行动）"
+    StoryIntent.PASS -> "$player 先不动，让在场的人继续"
+}
+
+/** 每个角色一个稳定色相，读的时候一眼分清谁在说。 */
+@Composable
+private fun beatColor(actorId: String, fallback: Color): Color {
+    val scheme = MaterialTheme.colorScheme
+    val palette = listOf(scheme.primary, scheme.tertiary, scheme.secondary, scheme.error.copy(alpha = .85f))
+    return palette[Math.floorMod(actorId.hashCode(), palette.size)].takeIf { it != fallback } ?: scheme.primary
 }

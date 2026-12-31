@@ -22,7 +22,7 @@ class StoryWorldTest {
         assertThrows(IllegalStateException::class.java) { staged.stage(action, 2) }
         assertThrows(IllegalStateException::class.java) { staged.finish(action.copy(id = "stale"), listOf(StoryBeat(null, "起风了")), 2) }
         assertThrows(IllegalStateException::class.java) { staged.finish(action, listOf(StoryBeat("guest", "替玩家回答")), 2) }
-        val turn = StoryTurn(action, listOf(StoryBeat("guide", "从这里走。")))
+        val turn = StoryTurn(action, listOf(StoryBeat("guide", "从这里走。")), StoryScene())
         val next = staged.finish(action, turn.beats, 2).switchRole("guide", 3)
         assertNull(next.pending)
         assertEquals(listOf(turn), next.turns)
@@ -60,7 +60,7 @@ class StoryWorldTest {
         assertThrows(IllegalStateException::class.java) { revised.revisePending(pending, pending.copy(id = "stale"), 5) }
         assertThrows(IllegalStateException::class.java) { revised.finish(pending, listOf(StoryBeat(null, "门关上了")), 5) }
         val request = Json.parseToJsonElement(StoryNarration.messages(revised, edited).last().content).jsonObject
-        assertEquals(edited.text, request.getValue("newAction").jsonPrimitive.content)
+        assertEquals(edited.text, request.getValue("newAction").jsonObject.getValue("text").jsonPrimitive.content)
         val completed = revised.finish(edited, listOf(StoryBeat(null, "脚印通向楼梯")), 5)
         assertEquals(listOf(previous, edited), completed.turns.map(StoryTurn::action))
         assertNull(completed.pending)
@@ -78,7 +78,7 @@ class StoryWorldTest {
         val scene = Json.parseToJsonElement(data).jsonObject
         assertEquals("r2", scene.getValue("player").jsonPrimitive.content)
         assertEquals("r1", scene.getValue("protagonist").jsonPrimitive.content)
-        assertEquals(action.text, scene.getValue("newAction").jsonPrimitive.content)
+        assertEquals(action.text, scene.getValue("newAction").jsonObject.getValue("text").jsonPrimitive.content)
         assertEquals(4, scene.getValue("recent").jsonArray.size)
         assertFalse(data.contains("行动-2"))
         assertTrue(data.contains("行动-3"))

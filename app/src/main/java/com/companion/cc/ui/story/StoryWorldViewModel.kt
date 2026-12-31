@@ -12,6 +12,7 @@ import com.companion.cc.domain.model.ChatCharacter
 import com.companion.cc.domain.story.StoryAction
 import com.companion.cc.domain.story.StoryActor
 import com.companion.cc.domain.story.StoryDirective
+import com.companion.cc.domain.story.StoryIntent
 import com.companion.cc.domain.story.StoryLimits
 import com.companion.cc.domain.story.StoryLore
 import com.companion.cc.domain.story.StoryPace
@@ -235,10 +236,12 @@ internal class StoryWorldViewModel @Inject constructor(
 
     fun markExported() { state.update { it.copy(notice = "故事全文已复制到剪贴板") } }
 
-    fun submit(text: String): Boolean {
+    fun submit(intent: StoryIntent, text: String, targetId: String? = null): Boolean {
         val world = state.value.world ?: return false
-        val action = StoryAction(newId(), world.playerId, text.trim())
-        if (action.text.isEmpty() || action.text.length > StoryLimits.ACTION || world.pending != null) return false
+        val line = text.trim()
+        val action = StoryAction(newId(), world.playerId, line, intent,
+            if (intent == StoryIntent.SPEAK) targetId else null)
+        if (line.isEmpty() || line.length > StoryLimits.ACTION || world.pending != null) return false
         if (world.turns.size >= StoryLimits.TURNS) {
             state.update { it.copy(error = "这部故事已达到存档上限，无法继续添加新回合") }
             return false
@@ -318,6 +321,26 @@ internal class StoryWorldViewModel @Inject constructor(
         reflect(user, store.update(user, world.id) {
             it.withLore(it.lore.map { entry -> if (entry.id == id) entry.copy(enabled = !entry.enabled) else entry }, now())
         })
+    }
+
+
+    /** 不插手这一轮：让在场角色自己推进。 */
+    fun letCharactersAct(text: String = "（让在场的人自己继续）") {
+        val world = state.value.world ?: return
+        if (world.pending != null || state.value.busy) return
+        submit(StoryIntent.PASS, text)
+    }
+
+    fun enterScene(actorId: String) = withWorld { user, world ->
+        reflect(user, store.update(user, world.id) { it.enterScene(actorId, now()) })
+    }
+
+    fun exitScene(actorId: String) = withWorld { user, world ->
+        reflect(user, store.update(user, world.id) { it.exitScene(actorId, now()) })
+    }
+
+    fun saveScene(location: String, time: String) = withWorld { user, world ->
+        reflect(user, store.update(user, world.id) { it.withScene(location, time, now()) })
     }
 
     fun stop() { operation?.cancel() }
