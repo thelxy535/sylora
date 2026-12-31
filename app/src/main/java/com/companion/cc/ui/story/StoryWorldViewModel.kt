@@ -13,6 +13,8 @@ import com.companion.cc.domain.story.StoryAction
 import com.companion.cc.domain.story.StoryActor
 import com.companion.cc.domain.story.StoryLimits
 import com.companion.cc.domain.story.StoryNarration
+import com.companion.cc.domain.story.StoryTemplate
+import com.companion.cc.domain.story.StoryTemplates
 import com.companion.cc.domain.story.StoryWorld
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
@@ -32,7 +34,8 @@ import kotlinx.coroutines.launch
 
 internal data class StoryWorldDraft(
     val title: String = "", val setting: String = "", val opening: String = "",
-    val cast: List<StoryActor> = emptyList(), val protagonistId: String? = null, val playerId: String? = null
+    val cast: List<StoryActor> = emptyList(), val protagonistId: String? = null, val playerId: String? = null,
+    val fromTemplate: String? = null
 ) {
     fun withCast(next: List<StoryActor>) = copy(cast = next,
         protagonistId = protagonistId?.takeIf { id -> next.any { it.id == id } } ?: next.firstOrNull()?.id,
@@ -43,6 +46,7 @@ internal data class StoryWorldUi(
     val ready: Boolean = false, val worlds: List<StoryWorld> = emptyList(), val characters: List<ChatCharacter> = emptyList(),
     val selected: String? = null, val draft: StoryWorldDraft? = null, val busy: Boolean = false,
     val error: String? = null, val notice: String? = null, val draftAction: String? = null,
+    val templates: List<StoryTemplate> = StoryTemplates.all(),
     val usingLocal: Boolean = false, val visit: Long = 0
 ) {
     val world get() = worlds.firstOrNull { it.id == selected }
@@ -80,6 +84,36 @@ internal class StoryWorldViewModel @Inject constructor(
     fun begin() {
         if (state.value.ready && !state.value.busy) state.update { it.copy(draft = StoryWorldDraft(), error = null, notice = null) }
     }
+
+    /** 一键套用模板：世界、开场与两位角色都已写好，进来只需按「保存并进入」。 */
+    fun useTemplate(id: String) {
+        val template = StoryTemplates.byId(id) ?: return
+        if (state.value.busy) return
+        val cast = template.cast.map { StoryActor(newId(), it.name, it.description) }
+        if (cast.isEmpty()) return
+        state.update {
+            it.copy(draft = StoryWorldDraft(
+                title = template.title, setting = template.setting, opening = template.opening,
+                cast = cast, protagonistId = cast.first().id, playerId = cast.first().id, fromTemplate = template.id
+            ), error = null, notice = null)
+        }
+    }
+
+    /** 直接用模板开一部新故事，跳过编辑器，适合「只想先试试」。 */
+    fun quickStart() {
+        if (!state.value.ready || state.value.busy) return
+        val template = state.value.templates.randomOrNull() ?: return
+        val cast = template.cast.map { StoryActor(newId(), it.name, it.description) }
+        if (cast.isEmpty()) return
+        val world = StoryWorld(newId(), template.title, template.setting, template.opening, cast,
+            cast.first().id, cast.first().id, updatedAt = now())
+        perform { id ->
+            store.create(id, world)
+            ensureOwner(id)
+            state.update { it.copy(worlds = (listOf(world) + it.worlds).distinctBy(StoryWorld::id), selected = world.id, draft = null) }
+        }
+    }
+
     fun closeEditor() { if (!state.value.busy) state.update { it.copy(draft = null, error = null) } }
     fun clearError() { state.update { it.copy(error = null) } }
     fun clearNotice() { state.update { it.copy(notice = null) } }
@@ -121,10 +155,12 @@ internal class StoryWorldViewModel @Inject constructor(
 
     fun saveWorld() {
         val d = state.value.draft ?: return
-        val protagonist = d.protagonistId ?: return
-        val player = d.playerId ?: return
         if (d.title.isBlank() || d.setting.isBlank()) return
-        val world = StoryWorld(newId(), d.title.trim(), d.setting.trim(), d.opening.trim(), d.cast,
+        // 没有加角色也能开写：自动补一个「我」作为主角兼玩家，之后再改设定。
+        val cast = d.cast.ifEmpty { listOf(StoryActor(newId(), "我", "故事开始时只有你一个人在场。")) }
+        val protagonist = d.protagonistId?.takeIf { id -> cast.any { it.id == id } } ?: cast.first().id
+        val player = d.playerId?.takeIf { id -> cast.any { it.id == id } } ?: cast.first().id
+        val world = StoryWorld(newId(), d.title.trim(), d.setting.trim(), d.opening.trim(), cast,
             protagonist, player, updatedAt = now())
         perform { id ->
             store.create(id, world)
