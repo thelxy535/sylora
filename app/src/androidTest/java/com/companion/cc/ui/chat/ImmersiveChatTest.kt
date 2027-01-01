@@ -185,6 +185,25 @@ class ImmersiveChatTest {
         compose.runOnIdle { assertEquals(0, exits) }
     }
 
+    @Test fun readingThePreviousLongMessageDoesNotJumpToAnIncomingStream() {
+        val chapter = message("long", "前一条消息的内容。".repeat(110), MessageRole.ASSISTANT)
+        messages = listOf(chapter, question)
+        show(withPanel = false)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
+        compose.runOnIdle { stream = ActiveStreamState(reply.id, companion.id, "", 1) }
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
+        compose.runOnIdle { stream = ActiveStreamState(reply.id, companion.id, "已经到码头了", 2) }
+        compose.onNodeWithText("回到最新").performClick()
+        compose.onNodeWithText("已经到码头了").assertIsDisplayed()
+        compose.runOnIdle {
+            messages = messages + reply.copy(content = "已经到码头了", action = null)
+            stream = null
+        }
+        compose.onAllNodesWithText("已经到码头了").assertCountEquals(1)
+        compose.onNodeWithText("回到最新").assertDoesNotExist()
+    }
+
     @Test fun togglingPreservesHistoryPositionUntilANewTurnArrives() {
         messages = List(40) { message("m$it", "记录 $it") }
         show()

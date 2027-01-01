@@ -45,6 +45,24 @@ class BackupRestoreUseCaseTest {
         verify(imports).restoreStrict(argThat { userId == "old" }, eq("new"))
     }
 
+    @Test fun storyCountsFromARestoreReachTheUser() = runTest {
+        whenever(users.requireUserId()).thenReturn("owner")
+        whenever(exports.invoke()).thenReturn(legacy("owner"))
+        whenever(codec.canUseDeviceKey()).thenReturn(true)
+        whenever(codec.seal(any(), eq("owner"), isNull(), eq(true), any(), any())).thenReturn("encrypted")
+        whenever(trash.readArchive(any())).thenReturn("encrypted")
+        whenever(codec.open(eq("encrypted"), isNull())).thenReturn(
+            OpenedBackup("owner", 1, "", BackupFormat.PROTECTION_DEVICE, Json.parseToJsonElement(legacy("owner")))
+        )
+        whenever(imports.restoreStrict(any(), eq("owner")))
+            .thenReturn(ImportResult(1, 0, 0, 0, 0, false, 0, storiesImported = 2, storiesSkipped = 1))
+
+        val success = restore.restoreArchive(legacy("owner")) as RestoreOutcome.Success
+
+        assertEquals(2, success.storiesImported)
+        assertEquals(1, success.storiesSkipped)
+    }
+
     @Test fun unavailableDeviceProtectionDoesNotFallBackToPlaintext() = runTest {
         whenever(users.requireUserId()).thenReturn("owner")
         whenever(exports.invoke()).thenReturn(legacy("owner"))

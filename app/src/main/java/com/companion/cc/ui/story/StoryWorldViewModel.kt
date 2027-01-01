@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.story.StoryWorldStore
 import com.companion.cc.domain.character.CharacterCatalog
+import com.companion.cc.domain.chat.safePrefix
+import com.companion.cc.domain.story.StoryScene
 import com.companion.cc.domain.identity.CurrentUserProvider
 import com.companion.cc.domain.inference.TextGenerationRouter
 import com.companion.cc.domain.manager.ApiParameters
@@ -37,6 +39,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+internal fun storyLoreKeys(keys: String) = keys.split('，', ',', '、', ' ').map { it.trim() }
+    .filter { it.isNotEmpty() }.distinct().take(StoryLimits.LORE_KEYS)
+
 internal data class StoryWorldDraft(
     val title: String = "", val setting: String = "", val opening: String = "",
     val cast: List<StoryActor> = emptyList(), val protagonistId: String? = null, val playerId: String? = null,
@@ -50,11 +55,12 @@ internal data class StoryWorldDraft(
 internal data class StoryWorldUi(
     val ready: Boolean = false, val worlds: List<StoryWorld> = emptyList(), val characters: List<ChatCharacter> = emptyList(),
     val selected: String? = null, val draft: StoryWorldDraft? = null, val busy: Boolean = false,
-    val error: String? = null, val notice: String? = null, val draftAction: String? = null,
+    val error: String? = null, val notice: String? = null, val draftAction: StoryAction? = null,
     val templates: List<StoryTemplate> = StoryTemplates.all(),
     val usingLocal: Boolean = false, val visit: Long = 0
 ) {
     val world get() = worlds.firstOrNull { it.id == selected }
+    val canCreate get() = ready && !busy && worlds.size < StoryLimits.WORLDS
 }
 
 @HiltViewModel
@@ -87,13 +93,13 @@ internal class StoryWorldViewModel @Inject constructor(
     }
 
     fun begin() {
-        if (state.value.ready && !state.value.busy) state.update { it.copy(draft = StoryWorldDraft(), error = null, notice = null) }
+        if (state.value.canCreate) state.update { it.copy(draft = StoryWorldDraft(), error = null, notice = null) }
     }
 
     /** 一键套用模板：世界、开场与两位角色都已写好，进来只需按「保存并进入」。 */
     fun useTemplate(id: String) {
         val template = StoryTemplates.byId(id) ?: return
-        if (state.value.busy) return
+        if (!state.value.canCreate) return
         val cast = template.cast.map { StoryActor(newId(), it.name, it.description) }
         if (cast.isEmpty()) return
         state.update {
@@ -106,17 +112,12 @@ internal class StoryWorldViewModel @Inject constructor(
 
     /** 直接用模板开一部新故事，跳过编辑器，适合「只想先试试」。 */
     fun quickStart() {
-        if (!state.value.ready || state.value.busy) return
+        if (!state.value.canCreate) return
         val template = state.value.templates.randomOrNull() ?: return
         val cast = template.cast.map { StoryActor(newId(), it.name, it.description) }
         if (cast.isEmpty()) return
-        val world = StoryWorld(newId(), template.title, template.setting, template.opening, cast,
-            cast.first().id, cast.first().id, updatedAt = now())
-        perform { id ->
-            store.create(id, world)
-            ensureOwner(id)
-            state.update { it.copy(worlds = (listOf(world) + it.worlds).distinctBy(StoryWorld::id), selected = world.id, draft = null) }
-        }
+        createWorld(StoryWorld(newId(), template.title, template.setting, template.opening, cast,
+            cast.first().id, cast.first().id, updatedAt = now()))
     }
 
     fun closeEditor() { if (!state.value.busy) state.update { it.copy(draft = null, error = null) } }
@@ -126,9 +127,9 @@ internal class StoryWorldViewModel @Inject constructor(
     private fun draft(edit: (StoryWorldDraft) -> StoryWorldDraft) {
         state.update { current -> if (current.busy) current else current.copy(draft = current.draft?.let(edit), error = null) }
     }
-    fun setTitle(value: String) = draft { it.copy(title = value.take(StoryLimits.TITLE)) }
-    fun setSetting(value: String) = draft { it.copy(setting = value.take(StoryLimits.SETTING)) }
-    fun setOpening(value: String) = draft { it.copy(opening = value.take(StoryLimits.OPENING)) }
+    fun setTitle(value: String) = draft { it.copy(title = value.safePrefix(StoryLimits.TITLE)) }
+    fun setSetting(value: String) = draft { it.copy(setting = value.safePrefix(StoryLimits.SETTING)) }
+    fun setOpening(value: String) = draft { it.copy(opening = value.safePrefix(StoryLimits.OPENING)) }
     fun setDraftProtagonist(id: String) = draft { if (it.cast.any { actor -> actor.id == id }) it.copy(protagonistId = id) else it }
     fun setDraftPlayer(id: String) = draft { if (it.cast.any { actor -> actor.id == id }) it.copy(playerId = id) else it }
     fun removeActor(id: String) = draft { it.withCast(it.cast.filterNot { actor -> actor.id == id }) }
@@ -137,19 +138,24 @@ internal class StoryWorldViewModel @Inject constructor(
         val profile = state.value.characters.firstOrNull { it.id == character.id } ?: return
         val description = listOf(profile.description, (profile as? ChatCharacter.Custom)?.personality.orEmpty())
             .filter { it.isNotBlank() }.distinct().joinToString("；")
-        val actor = StoryActor(newId(), profile.name.trim().take(StoryLimits.NAME).ifBlank { "未命名角色" },
-            description.take(StoryLimits.ROLE), profile.id)
+        val actor = StoryActor(newId(), profile.name.trim().safePrefix(StoryLimits.NAME).ifBlank { "未命名角色" },
+            description.safePrefix(StoryLimits.ROLE), profile.id)
         addActor(actor)
     }
 
     fun addOriginal(name: String, description: String) {
         if (name.isBlank()) return
-        addActor(StoryActor(newId(), name.trim().take(StoryLimits.NAME), description.trim().take(StoryLimits.ROLE)))
+        addActor(StoryActor(newId(), name.trim().safePrefix(StoryLimits.NAME), description.trim().safePrefix(StoryLimits.ROLE)))
     }
 
-    private fun addActor(actor: StoryActor) = draft { d ->
-        if (d.cast.size >= StoryLimits.CAST || (actor.sourceCharacterId != null && d.cast.any { it.sourceCharacterId == actor.sourceCharacterId })) d
-        else d.withCast(d.cast + actor)
+    private fun addActor(actor: StoryActor) {
+        if (state.value.draft != null) draft { d ->
+            if (d.cast.size >= StoryLimits.CAST || (actor.sourceCharacterId != null && d.cast.any { it.sourceCharacterId == actor.sourceCharacterId })) d
+            else d.withCast(d.cast + actor)
+        } else withWorld { user, world ->
+            reflect(user, store.update(user, world.id) { it.addActor(actor, now()) })
+            state.update { it.copy(notice = "${actor.name} 已入场") }
+        }
     }
 
     fun openWorld(id: String?) {
@@ -160,18 +166,19 @@ internal class StoryWorldViewModel @Inject constructor(
 
     fun saveWorld() {
         val d = state.value.draft ?: return
-        if (d.title.isBlank() || d.setting.isBlank()) return
+        if (!state.value.canCreate || d.title.isBlank() || d.setting.isBlank()) return
         // 没有加角色也能开写：自动补一个「我」作为主角兼玩家，之后再改设定。
         val cast = d.cast.ifEmpty { listOf(StoryActor(newId(), "我", "故事开始时只有你一个人在场。")) }
         val protagonist = d.protagonistId?.takeIf { id -> cast.any { it.id == id } } ?: cast.first().id
         val player = d.playerId?.takeIf { id -> cast.any { it.id == id } } ?: cast.first().id
-        val world = StoryWorld(newId(), d.title.trim(), d.setting.trim(), d.opening.trim(), cast,
-            protagonist, player, updatedAt = now())
-        perform { id ->
-            store.create(id, world)
-            ensureOwner(id)
-            state.update { it.copy(worlds = (listOf(world) + it.worlds).distinctBy(StoryWorld::id), selected = world.id, draft = null) }
-        }
+        createWorld(StoryWorld(newId(), d.title.trim(), d.setting.trim(), d.opening.trim(), cast,
+            protagonist, player, updatedAt = now()))
+    }
+
+    private fun createWorld(world: StoryWorld) = perform { id ->
+        store.create(id, world)
+        reflect(id, world)
+        state.update { it.copy(selected = world.id, draft = null) }
     }
 
     fun deleteWorld(id: String) = perform { user ->
@@ -201,7 +208,7 @@ internal class StoryWorldViewModel @Inject constructor(
         }
         reflect(user, updated)
         state.update {
-            it.copy(draftAction = removed?.text,
+            it.copy(draftAction = removed,
                 notice = if (index == 0) "已回到开场，原来的行动留在输入框里" else "已回到第 $index 回之后，原来的行动留在输入框里")
         }
     }
@@ -238,10 +245,14 @@ internal class StoryWorldViewModel @Inject constructor(
 
     fun submit(intent: StoryIntent, text: String, targetId: String? = null): Boolean {
         val world = state.value.world ?: return false
-        val line = text.trim()
+        val line = text.trim().ifEmpty { if (intent == StoryIntent.PASS) "（旁观）" else return false }
+        if (intent == StoryIntent.SPEAK && targetId != null && !world.maySpeak(targetId)) {
+            state.update { it.copy(error = "说话对象已不在场，请重新选择") }
+            return false
+        }
         val action = StoryAction(newId(), world.playerId, line, intent,
             if (intent == StoryIntent.SPEAK) targetId else null)
-        if (line.isEmpty() || line.length > StoryLimits.ACTION || world.pending != null) return false
+        if (line.length > StoryLimits.ACTION || world.pending != null) return false
         if (world.turns.size >= StoryLimits.TURNS) {
             state.update { it.copy(error = "这部故事已达到存档上限，无法继续添加新回合") }
             return false
@@ -271,7 +282,7 @@ internal class StoryWorldViewModel @Inject constructor(
             generate(user, world, pending)
             return@withWorld
         }
-        val replacement = StoryAction(newId(), pending.actorId, line)
+        val replacement = pending.copy(id = newId(), text = line)
         val revised = store.update(user, world.id) { it.revisePending(pending, replacement, now()) }
         reflect(user, revised)
         generate(user, revised, replacement)
@@ -292,7 +303,8 @@ internal class StoryWorldViewModel @Inject constructor(
     }
 
     fun branchFrom(actionId: String?) = withWorld { user, world ->
-        val title = world.title + " · 分支"
+        val suffix = " · 分支"
+        val title = world.title.safePrefix(StoryLimits.TITLE - suffix.length) + suffix
         val copy = world.branch(actionId, newId(), title, now())
         store.create(user, copy)
         reflect(user, copy)
@@ -306,9 +318,9 @@ internal class StoryWorldViewModel @Inject constructor(
     }
 
     fun addLore(keys: String, text: String) = withWorld { user, world ->
-        val parsed = keys.split('，', ',', '、', ' ').map { it.trim() }.filter { it.isNotEmpty() }.take(StoryLimits.LORE_KEYS)
+        val parsed = storyLoreKeys(keys)
         if (parsed.isEmpty() || text.isBlank()) return@withWorld
-        val entry = StoryLore(newId(), parsed, text.trim().take(StoryLimits.LORE_TEXT))
+        val entry = StoryLore(newId(), parsed, text.trim().safePrefix(StoryLimits.LORE_TEXT))
         val updated = store.update(user, world.id) { it.withLore(it.lore + entry, now()) }
         reflect(user, updated)
     }
@@ -324,23 +336,8 @@ internal class StoryWorldViewModel @Inject constructor(
     }
 
 
-    /** 不插手这一轮：让在场角色自己推进。 */
-    fun letCharactersAct(text: String = "（让在场的人自己继续）") {
-        val world = state.value.world ?: return
-        if (world.pending != null || state.value.busy) return
-        submit(StoryIntent.PASS, text)
-    }
-
-    fun enterScene(actorId: String) = withWorld { user, world ->
-        reflect(user, store.update(user, world.id) { it.enterScene(actorId, now()) })
-    }
-
-    fun exitScene(actorId: String) = withWorld { user, world ->
-        reflect(user, store.update(user, world.id) { it.exitScene(actorId, now()) })
-    }
-
-    fun saveScene(location: String, time: String) = withWorld { user, world ->
-        reflect(user, store.update(user, world.id) { it.withScene(location, time, now()) })
+    fun saveScene(scene: StoryScene) = withWorld { user, world ->
+        reflect(user, store.update(user, world.id) { it.saveScene(scene, now()) })
     }
 
     fun stop() { operation?.cancel() }
@@ -351,7 +348,7 @@ internal class StoryWorldViewModel @Inject constructor(
             ApiParameters(temperature = 0.72, topP = 0.9, maxTokens = 720, frequencyPenalty = 0.0, presencePenalty = 0.0))
         ensureOwner(user)
         val parsed = try { StoryNarration.parseDetailed(world, output) }
-        catch (_: Exception) { error("模型的续写不符合故事格式或代替了你的角色，已保留行动，请重试") }
+        catch (_: IllegalArgumentException) { error("续写格式不正确，行动已保留，请重试") }
         reflect(user, store.update(user, world.id) { it.finish(action, parsed.beats, now(), parsed.suggestions) })
     }
 
@@ -363,7 +360,13 @@ internal class StoryWorldViewModel @Inject constructor(
 
     private suspend fun reflect(user: String, world: StoryWorld) {
         ensureOwner(user)
-        state.update { current -> current.copy(worlds = (listOf(world) + current.worlds).distinctBy(StoryWorld::id)) }
+        state.update { current ->
+            if (current.worlds.firstOrNull() == world) current
+            else current.copy(worlds = buildList {
+                add(world)
+                current.worlds.filterTo(this) { it.id != world.id }
+            })
+        }
     }
 
     private fun withWorld(block: suspend (String, StoryWorld) -> Unit) {

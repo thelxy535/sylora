@@ -1,6 +1,7 @@
 package com.companion.cc.domain.usecase
 
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.story.StoryWorldStore
 import com.companion.cc.domain.model.ExportData
 import com.companion.cc.domain.repository.MessageRepository
 import kotlinx.coroutines.flow.flowOf
@@ -20,9 +21,12 @@ class ExportDataUseCaseTest {
     private val settings = mock<SettingsManager>()
     private val characters = mock<com.companion.cc.domain.repository.CustomCharacterRepository>()
     private val memoryCapsules = mock<com.companion.cc.data.local.repository.MemoryCapsuleV2Builder>()
+    private val storyStore = mock<StoryWorldStore> {
+        onBlocking { stories(any()) } doReturn emptyList()
+    }
     private val useCase = ExportDataUseCase(repository, settings, characters, memoryCapsules, mock {
         onBlocking { export(any()) } doReturn emptyList()
-    })
+    }, storyStore)
 
     @Test
     fun exportIncludesFormalMemoryForEveryMessageCompanion() = runTest {
@@ -62,6 +66,33 @@ class ExportDataUseCaseTest {
         )
         assertEquals("", payload.settings.baseURL)
         assertEquals("", payload.settings.model)
+    }
+
+    @Test
+    fun exportCarriesEveryStoryFieldForTheCurrentOwner() = runTest {
+        val story = com.companion.cc.domain.story.StoryWorld(
+            id = "world",
+            title = "潮下城",
+            setting = "城只在落潮时显现",
+            opening = "灯塔亮起",
+            cast = listOf(com.companion.cc.domain.story.StoryActor("guide", "阿棠", "守灯人")),
+            protagonistId = "guide",
+            playerId = "guide",
+            pending = com.companion.cc.domain.story.StoryAction("p1", "guide", "我点亮灯"),
+            updatedAt = 12,
+            lore = listOf(com.companion.cc.domain.story.StoryLore("l1", listOf("灯"), "灯亮时退潮")),
+            scene = com.companion.cc.domain.story.StoryScene("灯塔", "夜", listOf("guide")),
+            suggestions = listOf("先看台阶")
+        )
+        whenever(settings.userIdFlow).thenReturn(flowOf("user-1"))
+        whenever(memoryCapsules.scopesForUser("user-1")).thenReturn(emptyList())
+        whenever(repository.backupMessages("user-1")).thenReturn(emptyList())
+        whenever(characters.getCharactersByUser("user-1")).thenReturn(flowOf(emptyList()))
+        whenever(storyStore.stories("user-1")).thenReturn(listOf(story))
+
+        val payload = Json.decodeFromString(ExportData.serializer(), useCase())
+
+        assertEquals(listOf(story), payload.stories)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.companion.cc.domain.model
 
 import com.companion.cc.domain.memory.MemoryCapsuleV2
+import com.companion.cc.domain.story.StoryWorld
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -15,7 +16,13 @@ data class ExportData(
     /** Formal Memory 2.0 graph per companion, including sources and audit history. */
     val memoryCapsules: List<MemoryCapsuleV2> = emptyList(),
     /** Multi-character group rooms with membership barriers and shared-memory flags. */
-    val groups: List<ExportGroup> = emptyList()
+    val groups: List<ExportGroup> = emptyList(),
+    /**
+     * Interactive-novel saves with every field the story UI writes (待续写行动、
+     * 场面、世界书, turns, directive). Absent in 1.0/2.0/2.1 backups, which
+     * simply restore no stories.
+     */
+    val stories: List<StoryWorld> = emptyList()
 )
 
 @Serializable

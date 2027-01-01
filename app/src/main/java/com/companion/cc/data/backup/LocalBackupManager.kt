@@ -145,7 +145,8 @@ class LocalBackupManager @Inject constructor(
             protection = BackupFormat.PROTECTION_DEVICE,
             messageCount = exportData.messages.size,
             characterCount = exportData.characters.size,
-            memoryCapsuleCount = exportData.memoryCapsules.size
+            memoryCapsuleCount = exportData.memoryCapsules.size,
+            storyCount = exportData.stories.size
         )
         val stored = store.write(name, archive, meta)
         try {

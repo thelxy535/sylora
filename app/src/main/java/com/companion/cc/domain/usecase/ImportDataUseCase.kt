@@ -6,11 +6,15 @@ import com.companion.cc.data.group.GroupStore
 import com.companion.cc.domain.group.GroupRules
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Importer
+import com.companion.cc.data.story.StoryRestoreReport
+import com.companion.cc.data.story.StoryWorldStore
 import com.companion.cc.domain.memory.MemoryCapsuleV2Validator
 import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.*
 import com.companion.cc.domain.repository.CustomCharacterRepository
 import com.companion.cc.domain.repository.MessageRepository
+import com.companion.cc.domain.story.StoryLimits
+import com.companion.cc.domain.story.StoryScene
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 
@@ -21,10 +25,14 @@ class ImportDataUseCase @Inject constructor(
     private val characterRepository: CustomCharacterRepository,
     private val memoryCapsuleImporter: MemoryCapsuleV2Importer,
     private val transaction: DatabaseTransaction,
-    private val groupStore: GroupStore
+    private val groupStore: GroupStore,
+    private val storyWorldStore: StoryWorldStore
 ) {
     suspend fun restoreStrict(exportData: ExportData, currentUserId: String): ImportResult {
         validateForRestore(exportData)
+        // Room is the only story store; drain the legacy DataStore blob first so the
+        // restore transaction never spans two different transactional stores.
+        storyWorldStore.ensureLegacyImported(currentUserId)
         return transaction.run {
             check(settingsManager.userIdFlow.first() == currentUserId) { "当前账户已更改" }
             val result = applyWrites(exportData, currentUserId)
@@ -67,6 +75,79 @@ class ImportDataUseCase @Inject constructor(
             }
         }
         validateGroups(exportData)
+        validateStories(exportData)
+    }
+
+    /** Story saves are optional in older backups, but complete when present. */
+    private fun validateStories(exportData: ExportData) {
+        val stories = exportData.stories
+        require(stories.size <= StoryLimits.WORLDS) { "备份中的故事数量超出上限" }
+        val ids = stories.map { it.id.trim() }
+        require(ids.all { it.isNotBlank() } && ids.size == ids.toSet().size) {
+            "备份中存在无效或重复的故事 ID"
+        }
+        val titles = stories.map { it.title }
+        require(titles.all { it.isNotBlank() && it.length <= StoryLimits.TITLE }) { "备份中存在无效的故事标题" }
+        stories.forEach { story ->
+            require(story.setting.isNotBlank() && story.setting.length <= StoryLimits.SETTING) {
+                "备份中存在无效的世界设定"
+            }
+            require(story.opening.length <= StoryLimits.OPENING) { "备份中的开场过长" }
+            require(story.cast.isNotEmpty() && story.cast.size <= StoryLimits.CAST) { "备份中的故事角色数量无效" }
+            val castIds = story.cast.map { it.id }
+            require(castIds.all { it.isNotBlank() && it == it.trim() } && castIds.size == castIds.toSet().size) {
+                "备份中存在无效或重复的故事角色 ID"
+            }
+            require(story.cast.all { it.name.isNotBlank() && it.name.length <= StoryLimits.NAME && it.description.length <= StoryLimits.ROLE }) {
+                "备份中存在无效的故事角色名"
+            }
+            require(story.protagonistId in castIds && story.playerId in castIds) {
+                "备份中的故事视角角色无效"
+            }
+            require(story.turns.size + (if (story.pending == null) 0 else 1) <= StoryLimits.TURNS) { "备份中的故事回合数超出上限" }
+            require(story.directive.tone.length <= StoryLimits.TONE) { "备份中的写作要求过长" }
+            val known = castIds.toSet()
+            val actionIds = story.turns.map { it.action.id.trim() }
+            require(actionIds.all { it.isNotEmpty() } && actionIds.size == actionIds.toSet().size) {
+                "备份中存在无效或重复的故事回合 ID"
+            }
+            require(story.turns.all { it.action.actorId in known }) { "故事的回合引用了不存在的角色" }
+            require(story.turns.all { it.action.text.isNotBlank() && it.action.text.length <= StoryLimits.ACTION }) {
+                "备份中的故事行动无效"
+            }
+            require(story.turns.all { turn ->
+                turn.beats.size in 1..StoryLimits.BEATS && turn.beats.all { beat ->
+                    beat.text.isNotBlank() && beat.text.length <= StoryLimits.BEAT &&
+                        (beat.actorId == null || beat.actorId in known)
+                }
+            }) { "备份中的故事续写引用了不存在的角色或无效内容" }
+            require(story.turns.all { turn ->
+                turn.action.targetId?.let { it in known && it != turn.action.actorId } ?: true
+            }) { "故事的回合引用了不存在的说话对象" }
+            fun valid(scene: StoryScene) = scene.location.length <= StoryLimits.LOCATION && scene.time.length <= StoryLimits.TIME &&
+                scene.present.size <= known.size && scene.present.distinct().size == scene.present.size && scene.present.all { it in known }
+            require(valid(story.scene) && story.turns.all { it.scene?.let(::valid) != false }) { "备份中的故事场面无效" }
+            story.pending?.let { pending ->
+                require(pending.id.isNotBlank() && pending.id.trim() !in actionIds && pending.actorId in known) { "故事的待续写行动无效" }
+                require(pending.text.isNotBlank() && pending.text.length <= StoryLimits.ACTION) {
+                    "备份中的待续写行动无效"
+                }
+                require(pending.targetId?.let { it in known && it != pending.actorId } ?: true) {
+                    "故事的待续写行动引用了不存在的说话对象"
+                }
+            }
+            val loreIds = story.lore.map { it.id.trim() }
+            require(loreIds.all { it.isNotEmpty() } && loreIds.size == loreIds.toSet().size) {
+                "备份中存在无效或重复的世界书条目 ID"
+            }
+            require(story.lore.all { it.text.isNotBlank() && it.text.length <= StoryLimits.LORE_TEXT &&
+                it.keys.size in 1..StoryLimits.LORE_KEYS && it.keys.all(String::isNotBlank) }) {
+                "备份中存在无效的世界书条目"
+            }
+            require(story.lore.size <= StoryLimits.LORE) { "备份中的世界书条目超出上限" }
+            require(story.suggestions.size <= StoryLimits.SUGGESTIONS &&
+                story.suggestions.all { it.length <= StoryLimits.SUGGESTION }) { "备份中的行动建议超出上限" }
+        }
     }
 
     private fun validateGroups(exportData: ExportData) {
@@ -152,6 +233,9 @@ class ImportDataUseCase @Inject constructor(
 
         val groupsImported = if (exportData.groups.isEmpty()) 0 else groupStore.import(currentUserId, exportData.groups)
 
+        val stories: StoryRestoreReport = if (exportData.stories.isEmpty()) StoryRestoreReport()
+        else storyWorldStore.restore(currentUserId, exportData.stories)
+
         var memoryCapsulesImported = 0
         var memoriesImported = 0
         exportData.memoryCapsules.forEach { capsule ->
@@ -173,7 +257,9 @@ class ImportDataUseCase @Inject constructor(
             memoriesImported = memoriesImported,
             ownerRebound = exportData.userId != currentUserId,
             charactersSkipped = charactersSkipped,
-            groupsImported = groupsImported
+            groupsImported = groupsImported,
+            storiesImported = stories.imported,
+            storiesSkipped = stories.skippedLocal
         )
     }
 
@@ -188,5 +274,7 @@ data class ImportResult(
     val memoriesImported: Int,
     val ownerRebound: Boolean,
     val charactersSkipped: Int,
-    val groupsImported: Int = 0
+    val groupsImported: Int = 0,
+    val storiesImported: Int = 0,
+    val storiesSkipped: Int = 0
 )

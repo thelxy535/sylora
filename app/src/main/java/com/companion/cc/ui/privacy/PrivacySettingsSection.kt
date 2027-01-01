@@ -579,6 +579,9 @@ private fun BackupRow(
                 append(formatTimestamp(meta.createdAt))
                 append(" · ").append(protectionLabel(meta.protection))
                 append(" · ").append(meta.messageCount).append(" 条消息")
+                if (meta.storyCount > 0) {
+                    append(" · ").append(meta.storyCount).append(" 部故事")
+                }
                 if (meta.memoryCapsuleCount > 0) {
                     append(" · ").append(meta.memoryCapsuleCount).append(" 个记忆胶囊")
                 }

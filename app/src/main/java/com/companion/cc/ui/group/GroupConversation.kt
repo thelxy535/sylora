@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +38,8 @@ import com.companion.cc.domain.world.Neighborhood
 import com.companion.cc.domain.world.NeighborhoodRoutes
 import com.companion.cc.domain.world.NeighborhoodSnapshot
 import com.companion.cc.ui.components.ActionCaption
+import com.companion.cc.ui.components.ReturnToLatest
+import com.companion.cc.ui.components.followConversation
 import com.companion.cc.ui.components.V9PMIconButton
 import com.companion.cc.ui.components.auraColorFor
 import com.companion.cc.ui.theme.GlassSurface
@@ -90,7 +93,7 @@ internal fun ColumnScope.GroupConversation(state: GroupState, room: GroupRoom, v
                 }
             }
         }
-        items(state.lines.asReversed(), key = { it.id }) { line ->
+        items(state.lines.asReversed(), key = { "line:${it.id}" }) { line ->
             val person = members.find { it.id == line.senderId }
             GroupBubble(line, person, room.mode, !busy, { memberId = line.senderId }, { marked = line })
         }
@@ -162,10 +165,10 @@ internal fun ColumnScope.GroupTimeline(
     suggest: ((String) -> Unit)? = null,
     messages: LazyListScope.() -> Unit,
 ) {
-    val list = rememberLazyListState()
-    LaunchedEffect(state.lines.lastOrNull()?.id, state.speaker) {
-        if (list.firstVisibleItemIndex < 2 || state.lines.lastOrNull()?.senderId == null) list.scrollToItem(0)
-    }
+    val list = key(state.owner, state.selected) { rememberLazyListState() }
+    val latest = state.lines.lastOrNull()
+    val history = list.followConversation(latest?.id, latest != null && latest.senderId == null,
+        if (state.generating) state.speaker ?: "stream" else null)
     val compact = LocalConfiguration.current.screenHeightDp < 440
     // Measure the composer and target controls first, even with the board expanded and the IME up.
     Column(Modifier.weight(1f)) {
@@ -174,6 +177,7 @@ internal fun ColumnScope.GroupTimeline(
                 GroupHeader(mode, members, state.target, select, now, suggest)
             }
         }
+        if (history && latest != null) ReturnToLatest(list)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, reverseLayout = true,
             contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
             content = messages)
@@ -346,7 +350,9 @@ internal fun GroupBubble(line: GroupLine, person: ChatCharacter?, mode: GroupMod
 internal fun GroupComposer(state: GroupState, draft: (String) -> Unit, send: () -> Unit, resume: () -> Unit, stop: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(state.draft, draft, Modifier.weight(1f), maxLines = 4, shape = RoundedCornerShape(22.dp),
+        val density = LocalDensity.current
+        val maxLines = if (WindowInsets.ime.getBottom(density) > 0 || density.fontScale > 1.3f) 2 else 4
+        OutlinedTextField(state.draft, draft, Modifier.weight(1f), maxLines = maxLines, shape = RoundedCornerShape(22.dp),
             enabled = !state.generating, placeholder = { Text("发到群里", maxLines = 1) })
         when {
             state.generating -> V9PMIconButton(Icons.Outlined.Stop, "停止回复", stop, selected = true)

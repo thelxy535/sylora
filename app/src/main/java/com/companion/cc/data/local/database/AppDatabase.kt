@@ -45,7 +45,7 @@ import com.companion.cc.domain.usecase.MoodStateDao
 import com.companion.cc.domain.usecase.MoodStateEntity
 
 /** Single source of truth for the exported Room schema and migration gates. */
-const val APP_DATABASE_VERSION = 23
+const val APP_DATABASE_VERSION = 24
 
 @Database(
     entities = [
@@ -76,7 +76,8 @@ const val APP_DATABASE_VERSION = 23
         GroupRoomEntity::class,
         GroupMemberEntity::class,
         GroupLineEntity::class,
-        LifeEntry::class
+        LifeEntry::class,
+        com.companion.cc.data.story.StoryWorldEntity::class
     ],
     version = APP_DATABASE_VERSION,
 )
@@ -108,6 +109,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun localModelDao(): com.companion.cc.data.local.dao.LocalModelDao
     abstract fun groupDao(): GroupDao
     abstract fun lifeDao(): LifeDao
+    abstract fun storyWorldDao(): com.companion.cc.data.story.StoryWorldDao
 
     companion object {
         @Volatile
@@ -142,7 +144,8 @@ abstract class AppDatabase : RoomDatabase() {
                         APP_MIGRATION_19_20,
                         APP_MIGRATION_20_21,
                         APP_MIGRATION_21_22,
-                        APP_MIGRATION_22_23
+                        APP_MIGRATION_22_23,
+                        APP_MIGRATION_23_24
                     )
                     .build()
                 INSTANCE = instance

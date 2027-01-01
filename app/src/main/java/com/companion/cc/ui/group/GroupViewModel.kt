@@ -58,6 +58,8 @@ internal class GroupViewModel @Inject constructor(
     private var mutation: Job? = null
     private var history: Job? = null
     private var limit = PAGE
+    private data class Draft(val text: String, val target: String?)
+    private val drafts = mutableMapOf<String, Draft>()
     // A -> B -> A is still a different visit. A suspended confirmation belongs to its original visit.
     private var visit = 0L
 
@@ -68,6 +70,7 @@ internal class GroupViewModel @Inject constructor(
                 stop()
                 mutation?.cancel()
                 history?.cancel()
+                drafts.clear()
                 state.value = GroupState(owner = owner)
                 combine(store.rooms(owner), catalog.observeCharacters(), settings.localModelIdFlow) { rooms, all, model ->
                     Triple(rooms, all.filter { it !is ChatCharacter.Custom || it.userId == owner }, model)
@@ -76,6 +79,7 @@ internal class GroupViewModel @Inject constructor(
                         val old = state.value
                         val active = rooms.find { it.id == old.selected }
                         if (old.selected != null && active == null && !old.saving) select(null)
+                        drafts.keys.removeAll { id -> rooms.none { it.id == id } }
                         if (old.generating && (model != old.model || active?.memberIds != old.room?.memberIds ||
                                 active?.memberIds?.any { id -> characters.none { it.id == id } } == true)) stop()
                         state.update { it.copy(rooms = rooms, characters = characters, model = model, ready = true) }
@@ -89,8 +93,14 @@ internal class GroupViewModel @Inject constructor(
         stop()
         history?.cancel()
         limit = PAGE
+        val current = state.value
+        if (current.selected != null && current.draft.isNotEmpty()) drafts[current.selected] = Draft(current.draft, current.target)
+        val saved = id?.let(drafts::remove)
+        val members = current.rooms.find { it.id == id }?.memberIds.orEmpty()
+        val target = saved?.target?.takeIf(members::contains)
         state.update { it.copy(selected = id, lines = emptyList(), hasOlder = false, editing = false,
-            draft = "", target = null, error = null) }
+            draft = saved?.text.orEmpty(), target = target,
+            error = if (saved?.target != target) "原来点名的角色已离群，请重新选择" else null) }
         if (id != null) observeLines(id)
     }
 
@@ -169,8 +179,10 @@ internal class GroupViewModel @Inject constructor(
     }
 
     fun delete() = change { entry, stillHere ->
-        store.delete(entry.owner, entry.room?.id ?: return@change)
+        val id = entry.room?.id ?: return@change
+        store.delete(entry.owner, id)
         if (stillHere()) select(null)
+        if (state.value.owner == entry.owner) drafts.remove(id)
     }
 
     fun setAutonomous(expectedOwner: String, roomId: String, enabled: Boolean) {

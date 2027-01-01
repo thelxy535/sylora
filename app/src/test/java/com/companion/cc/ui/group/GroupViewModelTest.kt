@@ -60,6 +60,34 @@ class GroupViewModelTest {
         vm.draft("去露营吗")
     }
 
+    @Test fun `drafts return only to their room and lose a departed addressee and previous account`() = runTest(dispatcher) {
+        val other = room.copy(id = "other")
+        rooms.value = listOf(room, other)
+        runCurrent()
+        vm.target("b")
+        vm.select(other.id)
+        assertTrue(vm.ui.value.draft.isEmpty())
+        vm.draft("另一群的消息")
+        vm.select(room.id)
+        assertEquals("去露营吗", vm.ui.value.draft)
+        assertEquals("b", vm.ui.value.target)
+        vm.select(other.id)
+        assertEquals("另一群的消息", vm.ui.value.draft)
+        rooms.value = listOf(room.copy(memberIds = listOf("a", "c")), other)
+        runCurrent()
+        vm.select(room.id)
+        assertNull(vm.ui.value.target)
+        assertEquals("去露营吗", vm.ui.value.draft)
+        assertNotNull(vm.ui.value.error)
+        vm.select(null)
+        owner.value = "two"
+        runCurrent()
+        owner.value = "one"
+        runCurrent()
+        vm.select(room.id)
+        assertTrue(vm.ui.value.draft.isEmpty())
+    }
+
     @After fun close() {
         vm.stop()
         Dispatchers.resetMain()

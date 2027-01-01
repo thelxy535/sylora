@@ -120,7 +120,10 @@ class PrivacyViewModel @Inject constructor(
     fun backupNow() {
         launchAction {
             val meta = localBackupManager.backupNow()
-            "本地备份完成：${meta.messageCount} 条消息、${meta.characterCount} 个角色"
+            buildString {
+                append("本地备份完成：${meta.messageCount} 条消息、${meta.characterCount} 个角色")
+                if (meta.storyCount > 0) append("、${meta.storyCount} 部故事")
+            }
         }
     }
 
@@ -230,11 +233,15 @@ class PrivacyViewModel @Inject constructor(
     private fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
         is RestoreOutcome.Success -> buildString {
             append("恢复完成：${outcome.messagesImported} 条消息、${outcome.charactersImported} 个角色")
+            if (outcome.storiesImported > 0) append("、${outcome.storiesImported} 部故事")
             if (outcome.groupsImported > 0) append("、${outcome.groupsImported} 个群聊")
             if (outcome.memoryCapsulesImported > 0) {
                 append("、${outcome.memoryCapsulesImported} 个记忆胶囊，新增 ${outcome.memoriesImported} 条记忆")
             }
             if (outcome.skipped > 0) append("；跳过已存在的消息或角色 ").append(outcome.skipped).append(" 条")
+            if (outcome.storiesSkipped > 0) {
+                append("；跳过本机已有的故事 ").append(outcome.storiesSkipped).append(" 部")
+            }
             if (outcome.rebound) append("；已迁移到当前本地身份")
             outcome.safetySnapshotId?.let { append("；恢复前数据已放入回收站") }
         }

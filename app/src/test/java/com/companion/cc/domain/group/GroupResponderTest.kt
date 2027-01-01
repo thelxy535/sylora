@@ -303,6 +303,37 @@ class GroupResponderTest {
         assertTrue(user.contains("只输出你要发到群里的消息正文"))
     }
 
+    @Test fun `a daily turn neither repeats its own question nor answers a peer with another one`() = runTest {
+        whenever(models.getModel("local")).thenReturn(localModel)
+        val captured = mutableListOf<List<InferenceMessage>>()
+        whenever(engine.stream(eq(localModel.filePath), any(), any())).thenAnswer { call ->
+            captured += call.getArgument<List<InferenceMessage>>(1)
+            flowOf("好")
+        }
+        suspend fun prompt(who: ChatCharacter, lines: List<GroupLine>, mode: GroupMode = GroupMode.CHAT): String {
+            responder.reply("owner", room.copy(mode = mode), listOf(warm, rational, playful), who,
+                GroupTurnContext(lines)).toList()
+            return captured.last().first().content
+        }
+
+        val asked = listOf(userLine("在吗", "u1", 1L), memberLine(warm, "你今天好像没休息好，要不要先说说？", "m1", 2L))
+        val waiting = prompt(warm, asked)
+        assertTrue(waiting.contains("还没得到回应"))
+        assertFalse(waiting.contains("已经接过"))
+        val answered = prompt(warm, asked + userLine("嗯，最近睡得少", "u2", 3L))
+        assertTrue(answered.contains("已经接过"))
+        assertFalse(answered.contains("还没得到回应"))
+        // The same transcript in fiction modes is narration, not a live question rhythm.
+        assertFalse(prompt(warm, asked, GroupMode.STORY).contains("【这一轮的分寸】"))
+        // A peer's question arrives one line earlier: do not answer it with another question.
+        val peerAsked = listOf(userLine("今天好累", "u3", 1L), memberLine(rational, "要不要我陪你走一段？", "m2", 2L))
+        val afterPeer = prompt(warm, peerAsked)
+        assertTrue(afterPeer.contains("刚才缪斯已经问过问题"))
+        assertTrue(afterPeer.contains("不要复述或改写缪斯刚说的话"))
+        // Nothing to hold back on an ordinary turn.
+        assertFalse(prompt(warm, listOf(userLine("今天天气不错", "u4", 1L))).contains("【这一轮的分寸】"))
+    }
+
     @Test fun `return to a daily room cannot stream a completed round trip within a minute`() = runTest {
         whenever(models.getModel("local")).thenReturn(localModel)
         whenever(engine.stream(eq(localModel.filePath), any(), any())).thenReturn(

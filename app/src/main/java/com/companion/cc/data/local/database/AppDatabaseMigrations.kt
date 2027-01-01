@@ -619,6 +619,30 @@ val APP_MIGRATION_21_22 = object : Migration(21, 22) {
     }
 }
 
+/**
+ * Story saves move from a per-account DataStore blob to one Room row per story so
+ * they share the restore transaction. Existing rows are untouched; the old blob is
+ * imported lazily by StoryWorldStore and never read back after that.
+ */
+val APP_MIGRATION_23_24 = object : Migration(23, 24) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS story_worlds (
+                userId TEXT NOT NULL,
+                id TEXT NOT NULL,
+                updatedAt INTEGER NOT NULL,
+                favorite INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY(userId, id)
+            )
+        """.trimIndent())
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_story_worlds_userId_updatedAt " +
+                "ON story_worlds(userId, updatedAt)"
+        )
+    }
+}
+
 val APP_MIGRATION_22_23 = object : Migration(22, 23) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL("ALTER TABLE group_rooms ADD COLUMN autonomous INTEGER NOT NULL DEFAULT 0")

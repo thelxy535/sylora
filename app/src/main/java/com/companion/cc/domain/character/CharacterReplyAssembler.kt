@@ -92,10 +92,15 @@ class CharacterReplyAssembler @Inject constructor(
         )
         val mind = if (continuing && activity == null) advanced.state
             else advanced.state.withoutScene().copy(lastInteractionMeaning = "")
+        // One reading of the user's own words decides recall, question permission and how the
+        // built-in characters answer; the card path derives its sharper focus from the same intent.
+        val intent = if (query.isBlank()) UserTurnIntent.Intent.OTHER else UserTurnIntent.of(query)
+        val listeningNow = UserTurnIntent.listeningNow(intent, continuing, mind.listeningTurns)
+        val shortTurn = continuing && UserTurnIntent.shortResponse(query)
 
         // 1) 已确认的长期记忆（相关性召回）
         var recalledPromises: Map<String, Long> = emptyMap()
-        if (query.isNotBlank()) {
+        if (query.isNotBlank() && !UserTurnIntent.holdsRecall(intent)) {
             runCatching {
                 val result = memoryRetrievalService.retrieve(query, scope, limit = if (local) 3 else 5,
                     previousUserText = if (continuing) previousState.lastInteractionMeaning else "")
@@ -204,6 +209,10 @@ class CharacterReplyAssembler @Inject constructor(
                     sb.append("上一轮已经问过，这轮接住答案或允许跳过，不再提问。")
                 }
             }
+            if (customCharacter == null) {
+                UserTurnIntent.guidance(if (listeningNow) UserTurnIntent.Intent.LISTEN else intent)
+                    .takeIf(String::isNotBlank)?.let { sb.append("\n").append(it) }
+            }
         }
         if (local) {
             sb.append("\n用中文直接回复，不复述提示，不虚构用户经历或换场。可在对白后另起一行写一个[动作: ...]，不重复。")
@@ -251,7 +260,10 @@ class CharacterReplyAssembler @Inject constructor(
             } else if (local) {
                 sb.append("\n按对方的语气自然接话，短问候只简短回应，不主动转题。")
             } else {
-                sb.append("\n\n").append(NaturalConversationGuidance.build(query, temperament, state))
+                sb.append("\n\n").append(NaturalConversationGuidance.build(
+                    query, temperament, state,
+                    holdQuestions = justAsked || UserTurnIntent.holdsQuestions(intent, continuing, shortTurn, listeningNow)
+                ))
             }
             RelationshipRepairContext.build(
                 emotionalState = state,

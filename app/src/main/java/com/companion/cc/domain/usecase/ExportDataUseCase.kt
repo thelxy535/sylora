@@ -3,6 +3,7 @@ package com.companion.cc.domain.usecase
 import com.companion.cc.data.group.GroupStore
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.repository.MemoryCapsuleV2Builder
+import com.companion.cc.data.story.StoryWorldStore
 import com.companion.cc.domain.memory.MemoryScopeKey
 import com.companion.cc.domain.model.*
 import com.companion.cc.domain.repository.MessageRepository
@@ -17,7 +18,8 @@ class ExportDataUseCase @Inject constructor(
     private val settingsManager: SettingsManager,
     private val characterRepository: com.companion.cc.domain.repository.CustomCharacterRepository,
     private val memoryCapsuleBuilder: MemoryCapsuleV2Builder,
-    private val groupStore: GroupStore
+    private val groupStore: GroupStore,
+    private val storyWorldStore: StoryWorldStore
 ) {
     private val json = Json {
         prettyPrint = true
@@ -50,6 +52,7 @@ class ExportDataUseCase @Inject constructor(
             characters = characters,
             memoryCapsules = memoryCapsules,
             groups = groups,
+            stories = storyWorldStore.stories(userId),
             // Legacy endpoint URLs can contain credentials in their query or path.
             settings = ExportSettings()
         )

@@ -104,7 +104,9 @@ class BackupRestoreUseCase @Inject constructor(
             skipped = imported.messagesSkipped + imported.charactersSkipped,
             rebound = imported.ownerRebound,
             safetySnapshotId = safetySnapshotId,
-            groupsImported = imported.groupsImported
+            groupsImported = imported.groupsImported,
+            storiesImported = imported.storiesImported,
+            storiesSkipped = imported.storiesSkipped
         )
     }
 
@@ -192,7 +194,8 @@ class BackupRestoreUseCase @Inject constructor(
             protection = BackupFormat.PROTECTION_DEVICE,
             messageCount = current.messages.size,
             characterCount = current.characters.size,
-            memoryCapsuleCount = current.memoryCapsules.size
+            memoryCapsuleCount = current.memoryCapsules.size,
+            storyCount = current.stories.size
         )
         trashStore.write(name, archive, meta)
         try {
@@ -229,7 +232,9 @@ sealed interface RestoreOutcome {
         val skipped: Int,
         val rebound: Boolean,
         val safetySnapshotId: String?,
-        val groupsImported: Int = 0
+        val groupsImported: Int = 0,
+        val storiesImported: Int = 0,
+        val storiesSkipped: Int = 0
     ) : RestoreOutcome
 
     data class Failure(val message: String) : RestoreOutcome

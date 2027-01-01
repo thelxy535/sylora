@@ -53,6 +53,7 @@ internal class CharacterRehearsal(private val card: CustomCharacter, private val
             val focus = PersonalLife.focus(card, now, state, input, continuing, clock.zone,
                 previousReply = previousReply.ifBlank { lastAssistantReply }, justAsked = justAsked)
             if (!continuing && last != null) appendLine("相隔已有一段时间，旧的动作、位置不代表现在。")
+            ConversationContinuityGuard.forQuery(input).takeIf(String::isNotBlank)?.let { appendLine(it) }
             appendLine("先回应这句话，别例行反问。动作可省略，另起一行写[动作: ...]；仅在真实转场时另写[场景: 地点=...; 房间=...; 姿态=...; 穿着=...; 手持=...]。")
             appendLine(book.buildInjection(card.characterBook, input).block)
             val felt = next.copy(energy = state.energy)

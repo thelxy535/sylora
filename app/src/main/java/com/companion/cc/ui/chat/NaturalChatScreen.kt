@@ -81,6 +81,8 @@ import com.companion.cc.ui.chat.components.EmotionalTimelineDialog
 import com.companion.cc.ui.voice.VoicePlaybackBar
 import com.companion.cc.ui.voice.rememberChatVoice
 import com.companion.cc.ui.components.ActionCaption
+import com.companion.cc.ui.components.ReturnToLatest
+import com.companion.cc.ui.components.followConversation
 import com.companion.cc.ui.components.TagSelectionDialog
 import com.companion.cc.ui.components.TagManagementDialog
 import com.companion.cc.ui.components.V9PMDialogSurface
@@ -675,31 +677,27 @@ internal fun ChatConversation(
     val listState = key(userId, companionId) { rememberLazyListState() }
     val latest = messages.lastOrNull()
     val latestId = latest?.id
-    var lastListId by remember(userId, companionId) { mutableStateOf(latestId) }
     val currentTurn = latest?.takeIf { it.companionId == companionId && it.userId == userId }
     val stream = activeStream?.takeIf {
         userId != null && it.companionId == companionId && (latest == null || currentTurn != null)
     }
-    val nearLatest by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
-    var leftList by remember(userId, companionId) { mutableStateOf(false) }
-    var wasFocused by remember(userId, companionId) { mutableStateOf(false) }
     val typingItem = focusId == null && shouldShowTyping && stream?.text.isNullOrBlank()
-    LaunchedEffect(focusId, immersive, latestId, typingItem) {
-        if (focusId != null) {
-            immersive = false
-            wasFocused = true
-            val index = messages.indexOfLast { it.id == focusId }
-            if (index >= 0) listState.scrollToItem(messages.lastIndex - index)
-        } else if (immersive) {
-            leftList = true
-        } else {
-            if (wasFocused || latestId != lastListId && (nearLatest || leftList || latest?.role == MessageRole.USER) ||
-                typingItem && nearLatest) listState.scrollToItem(0)
-            lastListId = latestId
-            leftList = false
-            wasFocused = false
-        }
+    val trace = onTraceClick?.takeIf { focusId == null && !shouldShowTyping && currentTurn?.role == MessageRole.ASSISTANT && currentTurn.origin == "chat" }
+    val focusIndex = remember(messages, focusId) {
+        focusId?.let { id -> messages.asReversed().indexOfFirst { it.id == id } }
     }
+    LaunchedEffect(focusId) { if (focusId != null) immersive = false }
+    val transient = remember(stream?.assistantMessageId, messages, userId, companionId, focusId) {
+        if (stream != null && userId != null && focusId == null && messages.none { it.id == stream.assistantMessageId }) {
+            Message(stream.assistantMessageId, userId, companionId, MessageRole.ASSISTANT, "", latest?.timestamp ?: 0L)
+        } else null
+    }
+    val leading = when {
+        typingItem -> "typing"
+        trace != null -> "trace"
+        else -> transient?.id
+    }
+    val readingHistory = listState.followConversation(latestId, currentTurn?.role == MessageRole.USER, leading, immersive, focusIndex)
 
     val motion = auroraMotionEnabled()
     val editing = ime.getBottom(density) > 0
@@ -806,15 +804,7 @@ internal fun ChatConversation(
                 // Room can still hold the previous owner's snapshot while the new query starts.
                 // Dispose its lazy composition immediately, including cached trace and message actions.
                 if (portrait != null) PortraitStage(portrait, emotion, shouldShowTyping, currentTurn)
-                if (focusId != null || !nearLatest) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (focusId != null) "历史消息" else "正在查看较早消息", Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = {
-                            if (focusId != null) onLatest?.invoke() else exitScope.launch { listState.scrollToItem(0) }
-                        }) { Text("回到最新") }
-                    }
-                }
+                if (readingHistory) ReturnToLatest(listState, onLatest.takeIf { focusId != null })
                 LazyColumn(
                     state = listState,
                     modifier = conversationArea,
@@ -822,7 +812,12 @@ internal fun ChatConversation(
                     reverseLayout = true
                 ) {
                     if (typingItem) {
-                        item(contentType = "typing") { TypingIndicator() }
+                        item(key = "status:typing", contentType = "typing") { TypingIndicator() }
+                    } else if (transient != null && !stream?.text.isNullOrBlank()) {
+                        item(key = "message:${transient.id}", contentType = MessageRole.ASSISTANT) {
+                            MessageBubble(transient, name, userAvatar, onLongPress = { focus.clearFocus() },
+                                shouldStream = true, streamText = stream?.text)
+                        }
                     }
                     if (latest == null && stream == null && !isLoading && !typingItem && !editing &&
                         !isOffline && !drafting && portrait?.album?.visible != true && userId != null) {
@@ -839,15 +834,13 @@ internal fun ChatConversation(
                         }
                     }
                     // A trace identifies a retrieval, not a message or a count of cited memories.
-                    val traceAction = onTraceClick
-                    if (traceAction != null && !shouldShowTyping && currentTurn?.role == MessageRole.ASSISTANT &&
-                        currentTurn.origin == "chat") {
-                        item(contentType = "trace") {
+                    if (trace != null) {
+                        item(key = "status:trace", contentType = "trace") {
                             CompactGlassSurface(
                                 modifier = Modifier.padding(start = 14.dp, top = 2.dp, bottom = 2.dp)
                                     .heightIn(min = 48.dp),
                                 shape = CircleShape,
-                                onClick = traceAction
+                                onClick = trace
                             ) {
                                 Row(
                                     modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
@@ -862,7 +855,7 @@ internal fun ChatConversation(
                             }
                         }
                     }
-                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id },
+                    itemsIndexed(messages.asReversed(), key = { _, message -> "message:${message.id}" },
                         contentType = { _, message -> message.role }) { index, message ->
                         if (message.userId != userId || message.companionId != companionId) return@itemsIndexed
                         // A Room placeholder stays blank even after the first stream chunk arrives.

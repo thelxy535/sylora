@@ -25,6 +25,7 @@ class LocalModelMigrationTest {
             try {
                 original.messageDao().insertMessage(MessageEntity("m", "user", "companion", "user", "hello", 1))
                 original.openHelper.writableDatabase.apply {
+                    execSQL("DROP TABLE story_worlds")
                     execSQL("DROP TABLE local_models")
                     execSQL("DROP TABLE life_entries")
                     execSQL("DROP TABLE group_lines")
@@ -35,7 +36,7 @@ class LocalModelMigrationTest {
             } finally {
                 original.close()
             }
-            val db = builder().addMigrations(APP_MIGRATION_20_21, APP_MIGRATION_21_22, APP_MIGRATION_22_23).build()
+            val db = builder().addMigrations(APP_MIGRATION_20_21, APP_MIGRATION_21_22, APP_MIGRATION_22_23, APP_MIGRATION_23_24).build()
             try {
                 assertEquals("hello", db.messageDao().getAllMessagesOnce("user", "companion").single().content)
                 val dao = db.localModelDao()

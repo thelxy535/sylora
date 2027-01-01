@@ -17,9 +17,10 @@ class GroupMigrationTest {
 
     @Test
     fun `group chat migrations reach the current schema`() {
-        assertEquals(23, APP_DATABASE_VERSION)
         assertEquals(22, APP_MIGRATION_22_23.startVersion)
-        assertEquals(APP_DATABASE_VERSION, APP_MIGRATION_22_23.endVersion)
+        assertEquals(23, APP_MIGRATION_22_23.endVersion)
+        assertEquals(APP_MIGRATION_22_23.endVersion, APP_MIGRATION_23_24.startVersion)
+        assertEquals(APP_DATABASE_VERSION, APP_MIGRATION_23_24.endVersion)
         assertEquals(21, APP_MIGRATION_21_22.startVersion)
         assertEquals(22, APP_MIGRATION_21_22.endVersion)
     }
@@ -33,6 +34,7 @@ class GroupMigrationTest {
             val original = builder().build()
             try {
                 original.openHelper.writableDatabase.apply {
+                    execSQL("DROP TABLE story_worlds")
                     execSQL("DROP TABLE life_entries")
                     execSQL("DROP TABLE group_lines")
                     execSQL("DROP TABLE group_members")
@@ -45,7 +47,7 @@ class GroupMigrationTest {
                     version = 22
                 }
             } finally { original.close() }
-            val db = builder().addMigrations(APP_MIGRATION_22_23).build()
+            val db = builder().addMigrations(APP_MIGRATION_22_23, APP_MIGRATION_23_24).build()
             try {
                 val store = GroupStore(db)
                 assertEquals(false, store.rooms("u").first().single().autonomous)
@@ -70,6 +72,7 @@ class GroupMigrationTest {
                     MessageEntity("m", "user", "companion", "user", "existing chat", 1L)
                 )
                 original.openHelper.writableDatabase.apply {
+                    execSQL("DROP TABLE story_worlds")
                     execSQL("DROP TABLE life_entries")
                     execSQL("DROP TABLE group_lines")
                     execSQL("DROP TABLE group_members")
@@ -80,7 +83,7 @@ class GroupMigrationTest {
                 original.close()
             }
 
-            val migrated = builder().addMigrations(APP_MIGRATION_21_22, APP_MIGRATION_22_23).build()
+            val migrated = builder().addMigrations(APP_MIGRATION_21_22, APP_MIGRATION_22_23, APP_MIGRATION_23_24).build()
             try {
                 assertEquals(
                     "existing chat",

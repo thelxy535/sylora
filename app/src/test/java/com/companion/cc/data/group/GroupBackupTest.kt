@@ -1,6 +1,19 @@
 package com.companion.cc.data.group
 
 import androidx.room.Room
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.companion.cc.data.story.StoryWorldStore
+import com.companion.cc.domain.story.StoryLimits
+import com.companion.cc.domain.story.storyFixture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import com.companion.cc.data.backup.RoomDatabaseTransaction
 import com.companion.cc.data.local.SettingsManager
 import com.companion.cc.data.local.database.AppDatabase
@@ -34,6 +47,9 @@ import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class GroupBackupTest {
+    @get:Rule val files = TemporaryFolder()
+    private val legacyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var stories: StoryWorldStore
     private lateinit var database: AppDatabase
     private lateinit var store: GroupStore
     private lateinit var repository: MessageRepository
@@ -50,6 +66,9 @@ class GroupBackupTest {
             AppDatabase::class.java
         ).allowMainThreadQueries().build()
         store = GroupStore(database)
+        stories = StoryWorldStore(database, PreferenceDataStoreFactory.create(scope = legacyScope) {
+            File(files.root, "legacy.preferences_pb")
+        })
         repository = mock { onBlocking { saveMessagesIgnoringExisting(emptyList()) } doReturn 0 }
         settings = mock()
         characters = mock()
@@ -59,6 +78,7 @@ class GroupBackupTest {
 
     @After
     fun tearDown() {
+        runBlocking { legacyScope.coroutineContext.job.cancelAndJoin() }
         database.close()
     }
 
@@ -96,6 +116,8 @@ class GroupBackupTest {
         whenever(characters.getCharactersByUser("old")).thenReturn(flowOf(emptyList()))
         whenever(memoryCapsules.scopesForUser("old")).thenReturn(emptyList())
 
+        stories.create("old", storyFixture())
+        stories.create("other", storyFixture().copy(id = "private"))
         val oldRoom = store.create("old", "旧群", listOf("a", "b"), GroupMode.CHAT)
         val beforeJoin = store.append("old", oldRoom, "a", "甲", "丙入群前")
         store.remember("old", oldRoom, beforeJoin.id, true)
@@ -109,6 +131,9 @@ class GroupBackupTest {
         val imported = importer().restoreStrict(backup, "new")
 
         assertEquals(1, imported.groupsImported)
+        assertEquals(1, imported.storiesImported)
+        assertEquals(listOf(storyFixture()), stories.stories("new"))
+        assertEquals(listOf(storyFixture()), stories.stories("old"))
         assertTrue(imported.ownerRebound)
         assertTrue(store.rooms("old").first().isEmpty())
         assertTrue(store.privateMemories("old", "a").isEmpty())
@@ -128,6 +153,8 @@ class GroupBackupTest {
         // Restoring the same backup again skips the existing room without duplicating lines.
         val repeated = importer().restoreStrict(backup, "new")
         assertEquals(0, repeated.groupsImported)
+        assertEquals(0, repeated.storiesImported)
+        assertEquals(1, repeated.storiesSkipped)
         assertEquals(2, store.lines("new", oldRoom, 20).first().size)
     }
 
@@ -227,7 +254,26 @@ class GroupBackupTest {
         assertEquals(listOf("新话题"), store.context("u1", room, "c").lines.map { it.text })
     }
 
-    private fun exporter() = ExportDataUseCase(repository, settings, characters, memoryCapsules, store)
+    @Test fun `story capacity failure rolls back groups already inserted in this restore`() = runTest {
+        whenever(settings.userIdFlow).thenReturn(flowOf("new"))
+        repeat(StoryLimits.WORLDS) { stories.create("new", storyFixture().copy(id = "local-$it")) }
+        val existing = stories.stories("new")
+        val room = store.create("old", "跨设备", listOf("a", "b"), GroupMode.CHAT)
+        val groups = store.export("old")
+        store.delete("old", room)
+        val payload = ExportData(exportDate = "today", userId = "old", messages = emptyList(),
+            settings = com.companion.cc.domain.model.ExportSettings(), groups = groups, stories = listOf(storyFixture()))
+        val failure = runCatching { importer().restoreStrict(payload, "new") }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException && failure.message.orEmpty().contains("上限"))
+        assertTrue(store.rooms("new").first().isEmpty())
+        assertEquals(existing, stories.stories("new"))
+        stories.delete("new", existing.first().id)
+        val restored = importer().restoreStrict(payload, "new")
+        assertEquals(1, restored.storiesImported)
+        assertEquals(room, store.rooms("new").first().single().id)
+    }
+
+    private fun exporter() = ExportDataUseCase(repository, settings, characters, memoryCapsules, store, stories)
 
     private fun importer() = ImportDataUseCase(
         repository,
@@ -235,6 +281,7 @@ class GroupBackupTest {
         characters,
         memoryImporter,
         RoomDatabaseTransaction(database),
-        store
+        store,
+        stories
     )
 }

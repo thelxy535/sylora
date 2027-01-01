@@ -2,9 +2,12 @@ package com.companion.cc.domain.usecase
 
 import com.companion.cc.data.backup.DatabaseTransaction
 import com.companion.cc.data.local.SettingsManager
+import com.companion.cc.data.story.StoryRestoreReport
+import com.companion.cc.data.story.StoryWorldStore
 import com.companion.cc.domain.model.ExportData
 import com.companion.cc.domain.repository.CustomCharacterRepository
 import com.companion.cc.domain.repository.MessageRepository
+import com.companion.cc.domain.story.StoryWorld
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -24,7 +27,8 @@ class ImportDataUseCaseTest {
     private val settings = mock<SettingsManager>()
     private val characters = mock<CustomCharacterRepository>()
     private val memoryImporter = mock<com.companion.cc.data.local.repository.MemoryCapsuleV2Importer>()
-    private val importer = ImportDataUseCase(repository, settings, characters, memoryImporter, DirectTransaction, mock())
+    private val storyStore = mock<StoryWorldStore>()
+    private val importer = ImportDataUseCase(repository, settings, characters, memoryImporter, DirectTransaction, mock(), storyStore)
     private suspend fun restore(text: String) = importer.restoreStrict(json.decodeFromString<ExportData>(text), "local-user")
 
     @Test
@@ -158,7 +162,8 @@ class ImportDataUseCaseTest {
             characters,
             memoryImporter,
             DirectTransaction,
-            mock()
+            mock(),
+            storyStore
         )
         val exportData = json.decodeFromString<ExportData>(payloadWithMemory("local-user"))
 
@@ -197,7 +202,8 @@ class ImportDataUseCaseTest {
             characters,
             memoryImporter,
             transaction,
-            mock()
+            mock(),
+            storyStore
         )
         val exportData = json.decodeFromString<ExportData>(payload("local-user"))
 
@@ -230,7 +236,8 @@ class ImportDataUseCaseTest {
             characters,
             memoryImporter,
             DirectTransaction,
-            mock()
+            mock(),
+            storyStore
         )
         val exportData = json.decodeFromString<ExportData>(duplicatePayload)
 
@@ -244,11 +251,134 @@ class ImportDataUseCaseTest {
         verify(settings, never()).saveCloudConfig(any(), any(), any())
     }
 
+    @Test
+    fun olderBackupsWithoutStoriesWriteNothingToTheStoryStore() = runTest {
+        whenever(settings.userIdFlow).thenReturn(flowOf("local-user"))
+        whenever(repository.saveMessagesIgnoringExisting(any())).thenReturn(1)
+
+        val result = restore(payload(owner = "local-user"))
+
+        assertEquals(0, result.storiesImported)
+        assertEquals(0, result.storiesSkipped)
+        verify(storyStore, never()).restore(any(), any())
+    }
+
+    @Test
+    fun legacyStoryBlobIsDrainedBeforeTheRestoreTransaction() = runTest {
+        whenever(settings.userIdFlow).thenReturn(flowOf("local-user"))
+        whenever(repository.saveMessagesIgnoringExisting(any())).thenReturn(1)
+        var insideTransaction = false
+        val transaction = object : DatabaseTransaction {
+            override suspend fun <T> run(block: suspend () -> T): T {
+                insideTransaction = true
+                try {
+                    return block()
+                } finally {
+                    insideTransaction = false
+                }
+            }
+        }
+        val strict = ImportDataUseCase(repository, settings, characters, memoryImporter, transaction, mock(), storyStore)
+
+        strict.restoreStrict(json.decodeFromString<ExportData>(payload(owner = "local-user")), "local-user")
+
+        verify(storyStore).ensureLegacyImported("local-user")
+        verify(storyStore, never()).restore(any(), any())
+    }
+
+    @Test
+    fun storiesAreReboundToTheCurrentUserAndCounted() = runTest {
+        whenever(settings.userIdFlow).thenReturn(flowOf("local-user"))
+        whenever(repository.saveMessagesIgnoringExisting(any())).thenReturn(1)
+        whenever(storyStore.restore(any(), any())).thenReturn(StoryRestoreReport(imported = 2, skippedLocal = 1))
+
+        val result = restore(payload(owner = "other-user").replace("\"settings\": {", "\"stories\": [$STORY], \"settings\": {"))
+
+        assertTrue(result.ownerRebound)
+        assertEquals(2, result.storiesImported)
+        assertEquals(1, result.storiesSkipped)
+        val restored = argumentCaptor<List<StoryWorld>>()
+        verify(storyStore).restore(eq("local-user"), restored.capture())
+        assertEquals(listOf("world"), restored.firstValue.map { it.id })
+        assertEquals("灯塔", restored.firstValue.single().scene.location)
+        assertEquals("我点亮灯", restored.firstValue.single().pending?.text)
+        assertEquals(listOf("灯亮时潮水退去"), restored.firstValue.single().lore.map { it.text })
+    }
+
+    @Test
+    fun duplicateStoryIdsAreRejectedBeforeAnyWrite() = runTest {
+        val duplicate = "$STORY,$STORY".replace("\n", " ")
+        val data = json.decodeFromString<ExportData>(
+            payload(owner = "local-user").replace("\"settings\": {", "\"stories\": [$duplicate], \"settings\": {")
+        )
+
+        val error = runCatching { importer.restoreStrict(data, "local-user") }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException && error.message.orEmpty().contains("故事"))
+        verify(repository, never()).saveMessagesIgnoringExisting(any())
+        verify(storyStore, never()).restore(any(), any())
+        verify(storyStore, never()).ensureLegacyImported(any())
+    }
+
+    @Test
+    fun storiesBeyondTheCapacityLimitAreRejectedBeforeAnyWrite() = runTest {
+        val many = (0..com.companion.cc.domain.story.StoryLimits.WORLDS).joinToString(",") {
+            STORY.replace("\"id\": \"world\"", "\"id\": \"world-$it\"")
+        }
+        val data = json.decodeFromString<ExportData>(
+            payload(owner = "local-user").replace("\"settings\": {", "\"stories\": [$many], \"settings\": {")
+        )
+
+        val error = runCatching { importer.restoreStrict(data, "local-user") }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException && error.message.orEmpty().contains("故事"))
+        verify(storyStore, never()).restore(any(), any())
+    }
+
+    @Test fun invalidSceneOrDuplicateActionCannotReachStorage() = runTest {
+        val payload = json.decodeFromString<ExportData>(payload("local-user"))
+        val story = json.decodeFromString<StoryWorld>(STORY)
+        val pending = requireNotNull(story.pending)
+        val turn = com.companion.cc.domain.story.StoryTurn(pending, listOf(com.companion.cc.domain.story.StoryBeat(null, "天亮了")))
+        val invalid = listOf(story.copy(turns = listOf(turn)),
+            story.copy(scene = story.scene.copy(present = listOf("guide", "guide"))),
+            story.copy(scene = story.scene.copy(present = listOf("missing"))),
+            story.copy(pending = pending.copy(targetId = "guest")),
+            story.copy(cast = story.cast.map { it.copy(id = " "+it.id) }),
+            story.copy(lore = listOf(story.lore.single().copy(keys = emptyList()))))
+        for (bad in invalid) {
+            val error = runCatching { importer.restoreStrict(payload.copy(stories = listOf(bad)), "local-user") }.exceptionOrNull()
+            assertTrue(error is IllegalArgumentException)
+        }
+        verify(repository, never()).saveMessagesIgnoringExisting(any())
+        verify(storyStore, never()).ensureLegacyImported(any())
+    }
+
     private object DirectTransaction : DatabaseTransaction {
         override suspend fun <T> run(block: suspend () -> T): T = block()
     }
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val STORY = """
+        {
+          "id": "world",
+          "title": "潮下城",
+          "setting": "城只在落潮时露出",
+          "opening": "灯塔亮起",
+          "cast": [
+            {"id": "guide", "name": "阿棠", "description": "看守灯塔"},
+            {"id": "guest", "name": "小舟", "description": ""}
+          ],
+          "protagonistId": "guide",
+          "playerId": "guest",
+          "turns": [],
+          "pending": {"id": "p1", "actorId": "guest", "text": "我点亮灯", "intent": "ACT"},
+          "updatedAt": 11,
+          "lore": [{"id": "l1", "keys": ["灯塔"], "text": "灯亮时潮水退去"}],
+          "scene": {"location": "灯塔", "time": "夜", "present": ["guide", "guest"]}
+        }
+    """.trimIndent()
 
     private fun payloadWithMemory(owner: String): String = """
         {

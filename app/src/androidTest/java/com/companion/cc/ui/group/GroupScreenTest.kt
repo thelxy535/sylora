@@ -2,6 +2,7 @@ package com.companion.cc.ui.group
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -32,6 +33,31 @@ class GroupScreenTest {
     private val second = ChatCharacter.Custom("two", "白夜", null, "习惯晚睡", "冷静", "owner")
     private val chat = GroupRoom("room", "夜航", listOf("one", "two"), GroupMode.CHAT, 1)
     private val emptyChat = GroupState(owner = "owner", rooms = listOf(chat), selected = chat.id, ready = true)
+
+    @Test fun changingGroupSpeakersDoesNotStealTheReadingPosition() {
+        var state by mutableStateOf(emptyChat.copy(lines = List(40) { GroupLine("r$it", null, "我", "消息 $it", it.toLong()) }))
+        compose.setContent {
+            AppVisualTheme(false, "normal", VisualCustomization.default()) {
+                Column(Modifier.width(320.dp).height(400.dp)) {
+                    GroupTimeline(state, GroupMode.CHAT, emptyList(), {}) {
+                        if (state.generating) item("stream") { Text("正在回复") }
+                        items(state.lines.asReversed(), key = { it.id }) { Text(it.text, Modifier.height(60.dp)) }
+                    }
+                    GroupComposer(state, {}, {}, {}, {})
+                }
+            }
+        }
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("消息 39"))).performScrollToIndex(20)
+        compose.onNodeWithText("消息 19").assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(generating = true, speaker = "one") }
+        compose.onNodeWithText("消息 19").assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(speaker = "two", lines = state.lines + GroupLine("a", "one", "甲", "新回复", 41L)) }
+        compose.onNodeWithText("消息 19").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").performClick()
+        compose.onNodeWithText("正在回复").assertIsDisplayed()
+        compose.onNodeWithText("新回复").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertDoesNotExist()
+    }
 
     @Test fun streetNoticeOnlyAppearsInChatAndLeavesSpaceForMessagesAndComposer() {
         var mode by mutableStateOf(GroupMode.STORY)

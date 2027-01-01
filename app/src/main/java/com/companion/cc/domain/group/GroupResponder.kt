@@ -171,6 +171,9 @@ class GroupResponder @Inject constructor(
             appendLine()
             appendLine(modeGuidance(room.mode, speakerName))
             if (room.mode == GroupMode.CHAT) {
+                val rhythm = GroupTurnRhythm.of(selected.map { GroupTurnRhythm.Line(it.senderId, it.visibleText) }, speakerId)
+                GroupTurnRhythm.guidance(rhythm, rhythm.peerId?.let(::memberLabel).orEmpty())
+                    .takeIf(String::isNotBlank)?.let { appendLine(it) }
                 val questionLine = selected.lastOrNull()?.takeIf {
                     !context.spontaneous && it.isUser && !it.recalled && !it.remembered && it.index == context.lines.lastIndex
                 }?.let { context.lines[it.index] }?.takeIf { it.createdAt in 1..now && now - it.createdAt < RecentActivity.WINDOW_MS }
@@ -468,6 +471,7 @@ class GroupResponder @Inject constructor(
         val index: Int,
         val rendered: String,
         val visibleText: String,
+        val senderId: String? = null,
         val isUser: Boolean,
         val remembered: Boolean,
         val recalled: Boolean
@@ -524,7 +528,7 @@ class GroupResponder @Inject constructor(
                     else -> ""
                 }
                 val rendered = "${timestamp(line.createdAt, now)} $continuity$label：$text"
-                add(TranscriptEntry(index, rendered, text, sender == null, line.remembered, recalled))
+                add(TranscriptEntry(index, rendered, text, sender, sender == null, line.remembered, recalled))
             }
         }
     }

@@ -16,6 +16,7 @@ data class BackupMeta(
     val messageCount: Int = 0,
     val characterCount: Int = 0,
     val memoryCapsuleCount: Int = 0,
+    val storyCount: Int = 0,
     val sizeBytes: Long = 0L
 )
 

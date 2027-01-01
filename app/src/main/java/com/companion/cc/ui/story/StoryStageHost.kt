@@ -1,5 +1,7 @@
 package com.companion.cc.ui.story
 
+import com.companion.cc.domain.model.ChatCharacter
+import com.companion.cc.domain.story.StoryScene
 import com.companion.cc.domain.story.StoryIntent
 import com.companion.cc.domain.story.StoryPace
 import com.companion.cc.domain.story.StoryPov
@@ -10,7 +12,6 @@ import com.companion.cc.domain.story.StoryPov
  */
 internal class StoryStageHost(
     val submit: (StoryIntent, String, String?) -> Unit = { _, _, _ -> },
-    val letCharactersAct: (String) -> Unit = {},
     val retry: () -> Unit = {},
     val stop: () -> Unit = {},
     val undoLastTurn: () -> Unit = {},
@@ -28,7 +29,17 @@ internal class StoryStageHost(
     val removeLore: (String) -> Unit = {},
     val toggleLore: (String) -> Unit = {},
     val branch: (String?) -> Unit = {},
-    val enterScene: (String) -> Unit = {},
-    val exitScene: (String) -> Unit = {},
-    val saveScene: (String, String) -> Unit = { _, _ -> }
+    val saveScene: (StoryScene) -> Unit,
+    val addExisting: (ChatCharacter) -> Unit,
+    val addOriginal: (String, String) -> Unit
+)
+
+internal fun StoryWorldViewModel.stageHost() = StoryStageHost(
+    submit = { intent, text, target -> submit(intent, text, target) }, retry = ::retry, stop = ::stop,
+    undoLastTurn = ::undoLastTurn, rewindBefore = ::rewindBefore, switchRole = ::switchRole,
+    discardPending = ::discardPending, reviseAndRetry = ::reviseAndRetry, deleteWorld = ::deleteWorld,
+    saveDetails = ::saveDetails, transcript = ::transcript, markExported = ::markExported,
+    consumeDraftAction = ::consumeDraftAction, saveDirective = ::saveDirective, addLore = ::addLore,
+    removeLore = ::removeLore, toggleLore = ::toggleLore, branch = ::branchFrom,
+    saveScene = ::saveScene, addExisting = ::addExisting, addOriginal = ::addOriginal
 )
