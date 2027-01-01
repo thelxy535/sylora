@@ -15,7 +15,10 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,22 +42,27 @@ internal fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, host
     }
     dialog?.let { StoryDialogs(it, turnId, world, state, host) { next -> show(next) } }
 
+    val largeText = LocalDensity.current.fontScale > 1.2f
+    val scene = remember(world.scene, world.cast) {
+        listOf(world.scene.location, world.scene.time, "在场 ${world.presentActors().size} 人")
+            .filter { it.isNotBlank() }.joinToString(" · ")
+    }
+    val source = if (state.usingLocal) "本机续写" else "云端续写"
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("我演 · $player", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val scene = remember(world.scene, world.cast) {
-                listOf(world.scene.location, world.scene.time, "在场 ${world.presentActors().size} 人")
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-            }
-            Text(scene, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(if (largeText) source else scene, style = MaterialTheme.typography.labelMedium,
+                color = if (largeText) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(if (state.usingLocal) "本机续写" else "云端续写", style = MaterialTheme.typography.labelMedium,
+        if (!largeText) Text(source, style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 4.dp))
         TextButton(onClick = { show(StoryDialog.SCENE) }, enabled = editable, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("场面") }
         V9PMIconButton(Icons.Outlined.MoreVert, "更多", { show(StoryDialog.MENU) }, enabled = !state.busy)
     }
 
+    if (largeText) Text(scene, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
     val accent = storyAccent(world)
     val lastChapter = world.turns.size + if (pending == null) 0 else 1
     val list = rememberLazyListState(initialFirstVisibleItemIndex = lastChapter)
@@ -68,7 +76,7 @@ internal fun ColumnScope.StoryStage(world: StoryWorld, state: StoryWorldUi, host
         previous = currentId
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list, contentPadding = PaddingValues(bottom = 8.dp)) {
             item(key = "opening") {
                 Column {
                     Text(world.opening.ifBlank { world.setting }, style = MaterialTheme.typography.bodyLarge,
@@ -124,8 +132,10 @@ private fun Chapter(index: Int, turn: StoryTurn, roles: Map<String, String>, acc
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(turn.action.caption(roles), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = accent)
             if (editable) {
-                if (canBranch) TextButton(onClick = branch, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("分支") }
-                TextButton(onClick = rewrite, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("改写") }
+                if (canBranch) TextButton(onClick = branch, modifier = Modifier.semantics { contentDescription = "从第 $index 回分支" },
+                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text("分支") }
+                TextButton(onClick = rewrite, modifier = Modifier.semantics { contentDescription = "改写第 $index 回" },
+                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text("改写") }
             }
         }
         Text(turn.action.text, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
